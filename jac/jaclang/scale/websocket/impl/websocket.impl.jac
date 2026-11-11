@@ -284,25 +284,17 @@ impl _ws_close_stream(
     result: any, abandon: Callable[[], None], stream_context: contextvars.Context
 ) -> None {
     try {
-        if isgenerator(result) {
-            def close_in_context {
-                stream_context.run(result.close);
-            }
-            await asyncio.get_running_loop().run_in_executor(None, close_in_context);
-        } else {
-            await result.aclose();
-        }
-    } except BaseException as e {
+        closed = await close_stream(result, stream_context);
+    } except BaseException {
+        abandon();
+        raise;
+    }
+    if not closed {
         logger.warning(
-            f"WS stream could not be closed ({type(e).__name__}: {e}); aborting "
-            "its request's work so the request scope does not commit it. A "
-            "stream still running in its thread can write again before the "
-            "scope closes."
+            "WS stream could not be closed; aborting its request's work so the "
+            "request scope does not commit it"
         );
         abandon();
-        if not isinstance(e, Exception) {
-            raise;
-        }
     }
 }
 
