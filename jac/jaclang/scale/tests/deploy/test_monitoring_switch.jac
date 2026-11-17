@@ -4,6 +4,7 @@ handed the deployer, so a configured `false` was overridden and a configured
 `true` alone never reached the deployer at all. Real config objects, no mocks:
 `gateway_config` is injected as a plain dict, which is the same seam
 `_gateway_cfg` reads in production."""
+import json;
 import re;
 import tempfile;
 import yaml;
@@ -716,5 +717,26 @@ test "a data claim is the app's own, asks for the configured size and class, and
     ] {
         got = padded._claim_size(capacity, requested, asked);
         assert got == want , (capacity, requested, asked, got);
+    }
+}
+
+
+test "grafana queries the metric prefix the app pods export" {
+    for (given, want) in [
+        ({}, "jaclang_scale"),
+        ({"metrics_namespace": "jac_shop"}, "jac_shop")
+    ] {
+        values: dict[str, any] = {"app_name": "t", "namespace": "t-ns"};
+        values.update(given);
+        config = KubernetesConfig.from_dict(KubernetesConfig, values);
+        deployer = MonitoringDeployer(k8s_config=config);
+        dashboard = json.loads(deployer._app_dashboard_json());
+        prefixes: set[str] = set();
+        for panel in dashboard["panels"] {
+            for target in panel["targets"] {
+                prefixes.update(re.findall(r"(\w+?)_http_request", target["expr"]));
+            }
+        }
+        assert prefixes == {want} , (given, prefixes);
     }
 }
