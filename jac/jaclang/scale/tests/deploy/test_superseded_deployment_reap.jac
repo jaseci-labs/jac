@@ -872,16 +872,24 @@ test "a deployed fleet is found by the Deployments the builder emitted" {
     legacy = _rollout(generation=1, observed=1, replicas=1, updated=1, available=1);
     legacy.metadata.name = "shop";
     legacy.metadata.labels = _legacy_deployment("shop").metadata.labels;
-    # (label, fleet, Deployment scaled)
-    cases: list[tuple[str, list[any], str]] = [
+    # (label, fleet, service passed to scale, Deployment scaled)
+    cases: list[tuple[str, list[any], str, str]] = [
         (
             "a solo app and its gateway",
             [member("shop"), member(GATEWAY_NAME)],
+            "",
             "shop-deployment"
+        ),
+        (
+            "a workspace service named by its [apps] key",
+            [member("web"), member("products_app"), member(GATEWAY_NAME)],
+            "products_app",
+            "products-app-deployment"
         ),
         (
             "a pre-0.34.9 Deployment beside another app's fleet",
             [legacy, member("orders"), member(GATEWAY_NAME)],
+            "",
             "shop"
         )
     ];
@@ -889,14 +897,14 @@ test "a deployed fleet is found by the Deployments the builder emitted" {
     with unittest.mock.patch(
         "jaclang.scale.deploy.target.kubernetes.kubernetes_target.k8s_cluster_config"
     ) {
-        for (label, fleet, scaled) in cases {
+        for (label, fleet, service, scaled) in cases {
             apps = FakeAppsV1(items=fleet);
             with unittest.mock.patch(
                 "jaclang.scale.deploy.target.kubernetes.kubernetes_target.client.AppsV1Api",
                 return_value=apps
             ) {
                 try {
-                    _target("shop", "shop").scale("shop", 3);
+                    _target("shop", "shop").scale("shop", 3, service);
                 } except Exception as e {
                     wrong.append(f"{label}: scale raised {e}");
                 }
@@ -910,7 +918,7 @@ test "a deployed fleet is found by the Deployments the builder emitted" {
             (
                 "a workspace with no member named after the app",
                 [member("web"), member(GATEWAY_NAME)],
-                "web"
+                "pass service as one of ['gateway', 'web']"
             ),
             (
                 "a pre-0.34.9 Deployment and another app's member both labelled shop",
