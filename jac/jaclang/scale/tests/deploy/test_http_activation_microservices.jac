@@ -601,7 +601,7 @@ test "_apply_or_replace sends patch_body, not the full manifest, to update when 
 }
 
 
-test "_apply_or_replace's create path gets the full manifest, replicas included, even when patch_body omits it" {
+test "_apply_or_replace creates with the full manifest, replicas included, only when the read is a 404" {
     mock_api = unittest.mock.MagicMock();
     mock_api.read_namespaced_deployment.side_effect = ApiException(status=404);
     manifest = {
@@ -622,6 +622,24 @@ test "_apply_or_replace's create path gets the full manifest, replicas included,
         namespace="t-ns", body=manifest
     );
     mock_api.patch_namespaced_deployment.assert_not_called();
+
+    failing_api = unittest.mock.MagicMock();
+    failing_api.read_namespaced_deployment.side_effect = ApiException(status=500);
+    raised = False;
+    try {
+        _target()._apply_or_replace(
+            failing_api,
+            "read_namespaced_deployment",
+            "patch_namespaced_deployment",
+            "create_namespaced_deployment",
+            "t-ns",
+            manifest
+        );
+    } except ApiException as e {
+        raised = e.status == 500;
+    }
+    assert raised , "an API error other than 404 must reach the caller";
+    failing_api.create_namespaced_deployment.assert_not_called();
 }
 
 
