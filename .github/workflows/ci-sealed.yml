@@ -8,6 +8,8 @@ name: CI (sealed)
 # (ci.yml); these lanes run:
 #   - every 6 hours on main (schedule),
 #   - on demand (Actions > CI (sealed) > Run workflow),
+#   - in the daily release rehearsal (release-rehearsal.yml calls this
+#     workflow, so a failure here keeps main's `release-rehearsal` check red),
 #   - on a pull request carrying the `ci:sealed` label: ci.yml calls this
 #     workflow, so its result gates that PR's Everything Passed.
 
@@ -531,6 +533,8 @@ jobs:
         run: |
           Xvfb :99 -screen 0 1280x800x24 &
           XVFB_PID=$!
+          for i in $(seq 1 50); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 0.2; done
+          [ -S /tmp/.X11-unix/X99 ] || { echo "::error::Xvfb did not start on :99"; exit 1; }
           DISPLAY=:99 GDK_BACKEND=x11 timeout 600s ./jaclang-launch.sh > /tmp/site-desktop.log 2>&1 &
           APP_PID=$!
           for i in $(seq 1 110); do
@@ -1062,7 +1066,13 @@ jobs:
           printf '\n[client.react_native]\nrelease = true\nproject_dir = ".jac/mobile-rn"\n\n[toolchains]\nsystem = false\n' >> "$RUNNER_TEMP/mobile-app/jac.toml"
           cd "$RUNNER_TEMP/mobile-app"
           jac setup --toolchain android
-          jac build --platform android mobile
+          # Gradle resolves its plugins from public repositories on every
+          # fresh SDK, and one unreachable repository fails the whole build.
+          for attempt in 1 2 3; do
+            jac build --platform android mobile && break
+            [ "$attempt" = 3 ] && exit 1
+            sleep $((attempt * 30))
+          done
           test -n "$(find .jac/mobile-rn/android/app/build/outputs/apk -name '*.apk' -print -quit)"
       - name: Upload the generated APK
         uses: actions/upload-artifact@v4
