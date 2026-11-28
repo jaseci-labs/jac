@@ -8,7 +8,6 @@ obj IngressDeployer {
 
     def _resolve_ingress_class(app_name: str, namespace: str) -> str;
     def _domain_rules(http_block: dict[str, any], domain: str) -> list[dict[str, any]];
-
     def _install_cert_manager(
         app_name: str,
         namespace: str,
