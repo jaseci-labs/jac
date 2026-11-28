@@ -1092,6 +1092,7 @@ impl NaIRGenPass._codegen_method(
         return;
     }
 
+    self._fn_def_nodes[func.name] = method;
     state = self._enter_function(func);
     try {
         self._self_arch = arch_name;
@@ -1434,6 +1435,7 @@ impl NaIRGenPass._codegen_no_sig_method(arch_name: str, method: uni.Ability) -> 
         return;
     }
 
+    self._fn_def_nodes[func.name] = method;
     state = self._enter_function(func);
     try {
         self._self_arch = arch_name;
@@ -2949,7 +2951,8 @@ impl NaIRGenPass._codegen_method_call_inner(nd: uni.FuncCall) -> (ir.Value | Non
         _fld_opt = self._opt_payload_of(_fld_ty);
         if self._closure_struct_of(_fld_opt if _fld_opt is not None else _fld_ty)
             is not None
-            or _fld_ty == self.jacval_type {
+            or _fld_ty == self.jacval_type
+            or _fld_ty == ir.IntType(8).as_pointer() {
             callable_value = self._codegen_expr(trailer);
             if callable_value is not None {
                 return self._codegen_callable_value(nd, callable_value, []);
