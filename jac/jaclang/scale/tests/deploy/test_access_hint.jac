@@ -133,7 +133,11 @@ test "a bundle built with an enabled ingress block carries its manifest, shaped 
             == {"name": "gateway-service", "port": {"number": 8000}} , label;
         assert spec.get("ingressClassName") == ingress_class , label;
         assert manifest["metadata"].get("annotations") == annotations , label;
-        assert spec.get("tls") == tls , label;
+        if tls is None {
+            assert "tls" not in spec , label;
+        } else {
+            assert spec["tls"] == tls , label;
+        }
         assert manifest["metadata"]["labels"]["jac-scale.role"] == "gateway" , label;
     }
 
