@@ -41,13 +41,13 @@ import from jaclang.scale.runtime.transport.http_forward { raw_forward, stream_f
 glob VARIANT: str = os.environ.get("BENCH_VARIANT", "?");
 glob RID_RE: any = re.compile(b"r[0-9a-f]{12}");
 
-def emit(row: dict) {
+def emit(row: dict[str, any]) {
     row["variant"] = VARIANT;
     print("RESULT " + json.dumps(row), flush=True);
 }
 
 def make_app(srv_name: str) -> ServingApp {
-    def tags(request: Request) -> dict {
+    def tags(request: Request) -> dict[str, str] {
         return {"x-rid": request.headers.get("x-rid") or "", "x-srv": srv_name};
     }
     def echo(request: Request) -> Response {
@@ -86,14 +86,14 @@ def make_app(srv_name: str) -> ServingApp {
     return app;
 }
 
-def start_backend(srv_name: str) -> dict {
+def start_backend(srv_name: str) -> dict[str, any] {
     server = ServingServer(app=make_app(srv_name), host="127.0.0.1", port=0);
     stop = server.serve_background();
     return {"name": srv_name, "port": server.bound_port, "stop": stop};
 }
 
-def start_lb(pool: list) -> dict {
-    lb: dict = {"backends": pool, "opened": collections.Counter(), "port": 0};
+def start_lb(pool: list[dict[str, any]]) -> dict[str, any] {
+    lb: dict[str, any] = {"backends": pool, "opened": collections.Counter(), "port": 0};
     rng = random.Random(7);
     async def pipe(reader: any, writer: any) {
         try {
@@ -145,15 +145,15 @@ def new_rid -> str {
     return "r" + uuid.uuid4().hex[:12];
 }
 
-def lower_keys(h: dict) -> dict {
-    out: dict = {};
+def lower_keys(h: dict[str, any]) -> dict[str, str] {
+    out: dict[str, str] = {};
     for (k, v) in h.items() {
         out[str(k).lower()] = str(v);
     }
     return out;
 }
 
-async def one_buffered(base: str, method: str, path: str, want: int) -> tuple {
+async def one_buffered(base: str, method: str, path: str, want: int) -> tuple[str, str, str] {
     rid = new_rid();
     payload = rid.encode() if method in ("POST", "PUT") else b"";
     got: any = await raw_forward(method, base + path, {"x-rid": rid}, payload, 10);
@@ -172,7 +172,7 @@ async def one_buffered(base: str, method: str, path: str, want: int) -> tuple {
     return ("ok", h.get("x-srv", ""), "");
 }
 
-async def one_stream(base: str, abort: bool) -> tuple {
+async def one_stream(base: str, abort: bool) -> tuple[str, str, str] {
     rid = new_rid();
     try {
         res: any = await stream_forward("GET", base + "/stream", {"x-rid": rid}, b"", 10);
@@ -183,7 +183,7 @@ async def one_stream(base: str, abort: bool) -> tuple {
         return ("failed", "", "none");
     }
     h = lower_keys(res.headers);
-    parts: list = [];
+    parts: list[bytes] = [];
     try {
         async for chunk in res._resp.aiter_raw() {
             parts.append(chunk);
@@ -206,7 +206,7 @@ async def one_stream(base: str, abort: bool) -> tuple {
     return ("ok", h.get("x-srv", ""), "");
 }
 
-glob KINDS: list = [
+glob KINDS: list[tuple[str, str, int]] = [
     ("GET", "/echo", 200),
     ("POST", "/echo", 200),
     ("PUT", "/echo", 200),
@@ -219,16 +219,16 @@ glob KINDS: list = [
     ("STREAM", "abort", 200)
 ];
 
-async def run_kind(base: str, k: tuple) -> tuple {
+async def run_kind(base: str, k: tuple[str, str, int]) -> tuple[str, str, str] {
     if k[0] == "STREAM" {
         return await one_stream(base, k[1] == "abort");
     }
     return await one_buffered(base, k[0], k[1], k[2]);
 }
 
-async def correctness(base: str) -> dict {
-    stats: dict = collections.Counter();
-    samples: list = [];
+async def correctness(base: str) -> dict[str, any] {
+    stats: any = collections.Counter();
+    samples: list[str] = [];
     async def worker(wid: int) {
         rng = random.Random(wid);
         for i in range(150) {
@@ -246,8 +246,8 @@ async def correctness(base: str) -> dict {
     return {"stats": dict(stats), "samples": samples};
 }
 
-async def steady(base: str, workers: int, seconds: float) -> dict {
-    share: dict = collections.Counter();
+async def steady(base: str, workers: int, seconds: float) -> dict[str, int] {
+    share: any = collections.Counter();
     t_end = time.monotonic() + seconds;
     async def worker(wid: int) {
         while time.monotonic() < t_end {
@@ -260,10 +260,10 @@ async def steady(base: str, workers: int, seconds: float) -> dict {
     return dict(share);
 }
 
-async def scale_up(base: str, lb: dict, scale_at: float, seconds: float) -> dict {
-    buckets: dict = {};
+async def scale_up(base: str, lb: dict[str, any], scale_at: float, seconds: float) -> dict[str, any] {
+    buckets: dict[int, any] = {};
     t0 = time.monotonic();
-    added: dict = {"done": False};
+    added: dict[str, bool] = {"done": False};
     async def worker(wid: int) {
         while time.monotonic() - t0 < seconds {
             (verdict, srv, note) = await one_buffered(base, "GET", "/echo", 200);
@@ -280,7 +280,7 @@ async def scale_up(base: str, lb: dict, scale_at: float, seconds: float) -> dict
         added["done"] = True;
     }
     await asyncio.gather(scaler(), *[worker(w) for w in range(8)]);
-    rows: list = [];
+    rows: list[dict[str, any]] = [];
     for (b, c) in sorted(buckets.items()) {
         total = sum(c.values());
         rows.append({"t": b, "total": total, "new_share": round((c.get("s1", 0) + c.get("s2", 0)) / max(total, 1), 3), "failed": total - c.get("s0", 0) - c.get("s1", 0) - c.get("s2", 0)});
@@ -288,10 +288,10 @@ async def scale_up(base: str, lb: dict, scale_at: float, seconds: float) -> dict
     return {"buckets": rows, "opened": dict(lb["opened"])};
 }
 
-async def restarts(base: str, lb: dict, rounds: int, every: float) -> dict {
-    stats: dict = collections.Counter();
-    samples: list = [];
-    state: dict = {"running": True, "restarted": 0};
+async def restarts(base: str, lb: dict[str, any], rounds: int, every: float) -> dict[str, any] {
+    stats: any = collections.Counter();
+    samples: list[str] = [];
+    state: dict[str, any] = {"running": True, "restarted": 0};
     async def worker(wid: int) {
         rng = random.Random(100 + wid);
         while state["running"] {
@@ -323,7 +323,7 @@ async def restarts(base: str, lb: dict, rounds: int, every: float) -> dict {
     return {"stats": dict(stats), "restarts": state["restarted"], "samples": samples};
 }
 
-def phase(backend_names: list) -> tuple {
+def phase(backend_names: list[str]) -> tuple[dict[str, any], str] {
     pool = [start_backend(n) for n in backend_names];
     lb = start_lb(pool);
     return (lb, f"http://127.0.0.1:{lb['port']}");
@@ -333,7 +333,7 @@ with entry {
     (lb, base) = phase(["s0", "s1", "s2"]);
     t = time.monotonic();
     res: any = asyncio.run(correctness(base));
-    row: dict = {"test": "correctness", "seconds": round(time.monotonic() - t, 1)};
+    row: dict[str, any] = {"test": "correctness", "seconds": round(time.monotonic() - t, 1)};
     row.update(res);
     emit(row);
 
@@ -387,7 +387,8 @@ for variant in nopool main pr; do
     grep '^RESULT ' "${RUNNER_TEMP:-/tmp}/${variant}.log" | sed 's/^RESULT //' | tee -a "${OUT}"
     if [ "${rc}" -ne 0 ]; then
         echo "### ${variant}: driver exited ${rc}"
-        tail -60 "${RUNNER_TEMP:-/tmp}/${variant}.log"
+        grep -E -A1 "error\[E|Traceback|Error:" "${RUNNER_TEMP:-/tmp}/${variant}.log" | head -120
+        tail -30 "${RUNNER_TEMP:-/tmp}/${variant}.log"
         status=1
     fi
 done
