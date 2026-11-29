@@ -32,6 +32,8 @@ def boxed_identity {
     b: any = inc;
     c: any = dec;
     print(a is b, a is c, a is not b);
+    shown: any = 7;
+    print(shown);
 }
 
 def run -> int {
