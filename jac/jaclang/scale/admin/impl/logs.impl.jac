@@ -147,7 +147,14 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
 
         try {
             (lines, logql) = await _fetch_log_lines(
-                service, level, search, trace, start_ns, end_ns, limit, False
+                service=service,
+                level=level,
+                search=search,
+                trace_id=trace,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                limit=limit,
+                ascending=False
             );
         } except ConnectionError as e {
             logger.warning(f"Loki query failed: {e}");
@@ -207,7 +214,14 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
 
         try {
             (lines, _) = await _fetch_log_lines(
-                "", "", "", trace_id, start_ns, now_ns, 500, True
+                service="",
+                level="",
+                search="",
+                trace_id=trace_id,
+                start_ns=start_ns,
+                end_ns=now_ns,
+                limit=500,
+                ascending=True
             );
         } except ConnectionError as e {
             logger.warning(f"Loki trace query failed: {e}");
