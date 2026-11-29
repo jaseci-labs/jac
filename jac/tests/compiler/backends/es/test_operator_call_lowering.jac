@@ -247,7 +247,6 @@ console.log(JSON.stringify(out));
 }
 
 glob TIMES_SRC = """
-def times_list(n: int, xs: list[int]) -> list[int] { return n * xs; }
 def times_str(n: int, s: str) -> str { return n * s; }
 def tick(log: list[str], tag: str) -> list[str] { log.append(tag); return log; }
 def times_order() -> list[str] {
@@ -255,6 +254,8 @@ def times_order() -> list[str] {
     len(tick(log, "n")) * tick(log, "xs");
     return log;
 }
+async def one() -> int { return 1; }
+async def times_awaited(n: int) -> list[int] { return n * [await one()]; }
 """;
 
 test "a number times a sequence repeats it in Python order" {
@@ -263,9 +264,9 @@ test "a number times a sequence repeats it in Python order" {
         testskip("node not on PATH");
     }
     probe = """
-console.log(JSON.stringify([
-    times_list(2, [1, 2]), times_str(3, "ab"), times_str(-1, "ab"), times_order()
-]));
+times_awaited(2).then((xs) => console.log(JSON.stringify([
+    xs, times_str(3, "ab"), times_str(-1, "ab"), times_order()
+])));
 """;
-    assert run_probe(js, probe) == [[1, 2, 1, 2], "ababab", "", ["n", "xs"]] , js;
+    assert run_probe(js, probe) == [[1, 1], "ababab", "", ["n", "xs"]] , js;
 }

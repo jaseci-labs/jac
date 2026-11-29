@@ -572,20 +572,17 @@ impl EsastGenPass.exit_binary_expr with uni.BinaryExpr exit {
     if op_name == Tok.STAR_MUL
         and self._expr_type_name(here.left) in ("int", "bool")
         and self._expr_type_name(here.right) in ("str", "bytes", "list", "tuple") {
-        count = left if isinstance(left, es.Literal) else es.Identifier(name="__jac_n");
-        repeated = self._try_primitive_op(here.right, "op_mul", right, count, here);
-        if repeated is not None {
-            if count is not left {
-                repeated = es.CallExpression(
-                    callee=es.ArrowFunctionExpression(
-                        params=[count], body=repeated, expression=True
-                    ),
-                    arguments=[left]
-                );
-            }
-            here.gen.es_ast = self.sync_loc(repeated, jac_node=here);
-            return;
-        }
+        unparser = JSCodeGenerator();
+        operands = [
+            self._operand_str(unparser, left),
+            self._operand_str(unparser, right)
+        ];
+        self.needs_jac_runtime = True;
+        here.gen.es_ast = self.sync_loc(
+            es.RawCode(code="_jac.builtin.rmul(" + ", ".join(operands) + ")"),
+            jac_node=here
+        );
+        return;
     }
 
     here.gen.es_ast = self._lower_binop(op_name, here, here.left, left, right, here);
