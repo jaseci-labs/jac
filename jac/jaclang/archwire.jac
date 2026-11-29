@@ -15535,6 +15535,7 @@ graph import server {
             ClientRequestNotSent
         },
         identity.policy | sv_client._http_spawn { request_sync },
+        settings.ServeSettings.warnings { IDLE_TIMEOUT },
         sv_client._http_call { post_stream_aware_sync },
     ]
     serving.coerce ++> endpoints.walkers { is_upload_type }
