@@ -877,6 +877,20 @@ jobs:
     if: contains(github.event.pull_request.labels.*.name, 'ci:sealed')
     uses: ./.github/workflows/ci-sealed.yml
 
+  bench-connection-age:
+    needs: [changes, dev-kit, dev-precompile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pin the runtime cache outside $HOME
+        run: echo "XDG_CACHE_HOME=$RUNNER_TEMP/.cache" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/jac-kit
+        with:
+          dev: "true"
+      - name: Scale-up spread by MAX_CONNECTION_AGE
+        run: bash scripts/bench_connection_age.sh
+
   everything-passed:
     name: Everything Passed
     if: always()
