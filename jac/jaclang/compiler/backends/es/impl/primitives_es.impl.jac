@@ -704,7 +704,7 @@ impl ESStrEmitter.emit_op_add(
 impl ESStrEmitter.emit_op_mul(
     self: ESStrEmitter, ctx: ESEmitCtx, target: str, args: list[str]
 ) -> (str | None) {
-    return _mcall(target, "repeat", [args[0]]);
+    return _mcall(target, "repeat", ["Math.max(0, " + args[0] + ")"]);
 }
 
 impl ESStrEmitter.emit_op_mod(
