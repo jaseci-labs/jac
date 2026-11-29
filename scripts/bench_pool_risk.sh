@@ -153,6 +153,34 @@ def lower_keys(h: dict[str, any]) -> dict[str, str] {
     return out;
 }
 
+def expected_body(method: str, path: str, rid: str, srv: str) -> bytes {
+    if method == "HEAD" or path == "/nocontent" {
+        return b"";
+    }
+    if path == "/big" {
+        return (("x" * 200000) + f" {rid} {srv}").encode();
+    }
+    if path == "/stream" {
+        return (f"{rid} {srv}\n" * 1600).encode();
+    }
+    return f"{rid} {srv}".encode();
+}
+
+def judge(rid: str, h: dict[str, str], data: bytes, expected: bytes, prefix: bool) -> tuple[str, str] {
+    ids = set(RID_RE.findall(data));
+    if any(i != rid.encode() for i in ids) or h.get("x-rid", rid) != rid {
+        return ("mismatch", f"sent {rid} got header {h.get('x-rid')} body {sorted(ids)[:3]}");
+    }
+    if "x-rid" not in h {
+        return ("incomplete", "no x-rid header");
+    }
+    whole = expected.startswith(data) and len(data) > 0 if prefix else data == expected;
+    if not whole {
+        return ("incomplete", f"body {len(data)} bytes, expected {len(expected)}");
+    }
+    return ("ok", "");
+}
+
 async def one_buffered(base: str, method: str, path: str, want: int) -> tuple[str, str, str] {
     rid = new_rid();
     payload = rid.encode() if method in ("POST", "PUT") else b"";
@@ -162,14 +190,13 @@ async def one_buffered(base: str, method: str, path: str, want: int) -> tuple[st
     }
     (status, headers, body) = got;
     h = lower_keys(headers);
-    ids = set(RID_RE.findall(body or b""));
-    if h.get("x-rid", rid) != rid or any(i != rid.encode() for i in ids) {
-        return ("mismatch", h.get("x-srv", ""), f"{method} {path} sent {rid} got {h.get('x-rid')} {sorted(ids)[:3]}");
+    srv = h.get("x-srv", "");
+    data: bytes = body or b"";
+    (verdict, note) = judge(rid, h, data, expected_body(method, path, rid, srv), False);
+    if verdict == "ok" and status != want {
+        return ("failed", srv, f"{method} {path} status {status}");
     }
-    if status != want {
-        return ("failed", h.get("x-srv", ""), f"status {status}");
-    }
-    return ("ok", h.get("x-srv", ""), "");
+    return (verdict, srv, f"{method} {path} {note}");
 }
 
 async def one_stream(base: str, abort: bool) -> tuple[str, str, str] {
@@ -183,6 +210,7 @@ async def one_stream(base: str, abort: bool) -> tuple[str, str, str] {
         return ("failed", "", "none");
     }
     h = lower_keys(res.headers);
+    srv = h.get("x-srv", "");
     parts: list[bytes] = [];
     try {
         async for chunk in res._resp.aiter_raw() {
@@ -193,17 +221,15 @@ async def one_stream(base: str, abort: bool) -> tuple[str, str, str] {
         }
     } except Exception as e {
         await res.cleanup();
-        return ("failed", h.get("x-srv", ""), type(e).__name__);
+        return ("failed", srv, type(e).__name__);
     }
     await res.cleanup();
-    ids = set(RID_RE.findall(b"".join(parts)));
-    if h.get("x-rid", rid) != rid or any(i != rid.encode() for i in ids) {
-        return ("mismatch", h.get("x-srv", ""), f"stream sent {rid} got {h.get('x-rid')} {sorted(ids)[:3]}");
+    data = b"".join(parts);
+    (verdict, note) = judge(rid, h, data, expected_body("GET", "/stream", rid, srv), abort);
+    if verdict == "ok" and res.status != 200 {
+        return ("failed", srv, f"stream status {res.status}");
     }
-    if res.status != 200 or not ids {
-        return ("failed", h.get("x-srv", ""), f"stream status {res.status} ids {len(ids)}");
-    }
-    return ("ok", h.get("x-srv", ""), "");
+    return (verdict, srv, f"stream {note}");
 }
 
 glob KINDS: list[tuple[str, str, int]] = [
