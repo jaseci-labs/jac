@@ -5545,6 +5545,9 @@ graph import compiler {
             native_runtime_probe_name
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_test { native_test_symbol },
+        backends.native.na_ir_gen_pass.NaIRGenPass._declare_clib_definitions {
+            native_body_symbol
+        },
         backends.native.na_ir_gen_pass.NaIRGenPass._default_repr_fn { native_safe_sym },
         backends.native.na_ir_gen_pass.NaIRGenPass._demote_native_test {
             native_test_symbol
@@ -5595,7 +5598,8 @@ graph import compiler {
             | passes.layout_pass.record_interface_twins
             | types.types.ClassDetailsShared.same_class { bundled_stdlib_module_of },
         backends.native.na_ir_gen_pass.NaIRGenPass._maybe_declare_ability {
-            NativeModuleLayout
+            NativeModuleLayout,
+            native_body_symbol
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._native_imports
             | driver.program.JacProgram.stamp_boundary_facts {

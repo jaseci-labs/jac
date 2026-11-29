@@ -162,7 +162,9 @@ impl NaIRGenPass._maybe_declare_ability(
             and self._exports_bare(_def_m, _is_pub)
             and self._carries_jac_str(fnty);
         func = ir.Function(
-            self.llvm_module, fnty, name=f"{_c_name}.jac" if _c_entry else _c_name
+            self.llvm_module,
+            fnty,
+            name=native_body_symbol(_c_name) if _c_entry else _c_name
         );
         func.calling_convention = self._calling_convention_of(nd.decorators);
     }
