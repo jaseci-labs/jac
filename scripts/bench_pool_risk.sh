@@ -29,6 +29,7 @@ import json;
 import os;
 import random;
 import re;
+import socket;
 import threading;
 import time;
 import uuid;
@@ -86,8 +87,16 @@ def make_app(srv_name: str) -> ServingApp {
     return app;
 }
 
-def start_backend(srv_name: str) -> dict[str, any] {
-    server = ServingServer(app=make_app(srv_name), host="127.0.0.1", port=0);
+def start_backend(srv_name: str, nodelay: bool = False) -> dict[str, any] {
+    listener: any = None;
+    if nodelay {
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP);
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1);
+        listener.bind(("127.0.0.1", 0));
+        listener.listen(256);
+        listener.setblocking(False);
+    }
+    server = ServingServer(app=make_app(srv_name), host="127.0.0.1", port=0, sock=listener);
     stop = server.serve_background();
     return {"name": srv_name, "port": server.bound_port, "stop": stop};
 }
@@ -349,13 +358,23 @@ async def restarts(base: str, lb: dict[str, any], rounds: int, every: float) -> 
     return {"stats": dict(stats), "restarts": state["restarted"], "samples": samples};
 }
 
-def phase(backend_names: list[str]) -> tuple[dict[str, any], str] {
-    pool = [start_backend(n) for n in backend_names];
+def phase(backend_names: list[str], nodelay: bool = False) -> tuple[dict[str, any], str] {
+    pool = [start_backend(n, nodelay) for n in backend_names];
     lb = start_lb(pool);
     return (lb, f"http://127.0.0.1:{lb['port']}");
 }
 
-with entry {
+def nodelay_check {
+    for nodelay in (False, True) {
+        for w in (1, 8) {
+            (lb, base) = phase(["s0", "s1", "s2"], nodelay);
+            share: any = asyncio.run(steady(base, w, 20.0));
+            emit({"test": "nodelay", "server_nodelay": nodelay, "workers": w, "requests": sum(share.values()), "share": share});
+        }
+    }
+}
+
+def full_suite {
     (lb, base) = phase(["s0", "s1", "s2"]);
     t = time.monotonic();
     res: any = asyncio.run(correctness(base));
@@ -380,6 +399,14 @@ with entry {
     row = {"test": "restarts"};
     row.update(res);
     emit(row);
+}
+
+with entry {
+    if os.environ.get("BENCH_MODE", "") == "nodelay" {
+        nodelay_check();
+    } else {
+        full_suite();
+    }
 }
 EOF
 
@@ -408,7 +435,7 @@ for variant in nopool main pr; do
         main) [ "${pool}" -gt 0 ] && [ "${ka}" -gt 0 ] && [ "${safe}" -eq 0 ] ;;
         pr) [ "${pool}" -gt 0 ] && [ "${ka}" -gt 0 ] && [ "${safe}" -gt 0 ] ;;
     esac || { echo "### ${variant}: loaded client does not match its label"; status=1; continue; }
-    BENCH_VARIANT="${variant}" timeout 1500 jac run "${DRIVER}" > "${RUNNER_TEMP:-/tmp}/${variant}.log" 2>&1
+    BENCH_MODE="${BENCH_MODE:-nodelay}" BENCH_VARIANT="${variant}" timeout 1500 jac run "${DRIVER}" > "${RUNNER_TEMP:-/tmp}/${variant}.log" 2>&1
     rc=$?
     grep '^RESULT ' "${RUNNER_TEMP:-/tmp}/${variant}.log" | sed 's/^RESULT //' | tee -a "${OUT}"
     if [ "${rc}" -ne 0 ]; then
