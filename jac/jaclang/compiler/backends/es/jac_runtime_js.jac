@@ -1400,6 +1400,10 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       if (typeof seq === "string") return seq.repeat(n);
       return seq instanceof Uint8Array ? _jac.bytes.mul(seq, n) : _jac.list.repeat(seq, n);
     },
+    radix(x, base, prefix) {
+      const n = typeof x === "boolean" ? Number(x) : x;
+      return n < 0 ? "-" + prefix + (-n).toString(base) : prefix + n.toString(base);
+    },
     repr(obj) { return _jac.fw.stringify(obj); },
     pow(base, exp, mod) {
       let result = Math.pow(base, exp);

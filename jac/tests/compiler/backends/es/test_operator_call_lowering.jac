@@ -271,3 +271,17 @@ times_awaited(2).then((xs) => console.log(JSON.stringify([
 """;
     assert run_probe(js, probe) == [[1, 1], "ababab", "", "", ["n", "xs"]] , js;
 }
+
+glob RADIX_SRC = """
+def radix_texts(n: int) -> list[str] { return [bin(n), hex(n), oct(n)]; }
+""";
+
+test "bin hex oct keep the minus sign before the prefix" {
+    js = compile_client(RADIX_SRC);
+    if not shutil.which("node") {
+        testskip("node not on PATH");
+    }
+    probe = "console.log(JSON.stringify([radix_texts(-255), radix_texts(10)]));";
+    assert run_probe(js, probe)
+        == [["-0b11111111", "-0xff", "-0o377"], ["0b1010", "0xa", "0o12"]] , js;
+}
