@@ -204,6 +204,7 @@ async def _pooled_pair(origin: tuple[str, str, int]) -> tuple[any, any] {
 async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     origin = ("http", "svc", 80);
     peers: list[any] = [];
+    stale: any = None;
     if scenario == "pool full" {
         for _ in range(MAX_IDLE_PER_ORIGIN) {
             (other, other_peer) = await _pooled_pair(origin);
@@ -235,6 +236,8 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     await asyncio.sleep(0.05);
     taken = _take_idle(("http", "other", 80) if scenario == "other origin" else origin);
     closed = conn.writer.is_closing();
+    gone = ("http", "gone", 80) not in _idle_pool();
+    swept = gone and (stale is None or stale.writer.is_closing());
     leftovers = [conn] + [c for bucket in _idle_pool().values() for c in bucket];
     if taken is not None {
         leftovers.append(taken);
@@ -245,7 +248,7 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     for p in peers {
         p.close();
     }
-    return (taken is conn and ("http", "gone", 80) not in _idle_pool(), closed);
+    return (taken is conn and swept, closed);
 }
 
 
