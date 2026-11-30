@@ -38,9 +38,9 @@ def dict_churn(n: int) -> int {
 }
 
 def print_twice {
-    shown: list[any] = [1, "abcdef"];
-    print(shown[1]);
-    print(shown[1]);
+    shown: any = "abcdef";
+    print(shown);
+    print(shown);
 }
 
 with entry {
