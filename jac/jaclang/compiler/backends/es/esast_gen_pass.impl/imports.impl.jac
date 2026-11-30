@@ -609,14 +609,14 @@ impl EsastGenPass._import_item_named(
     at = near;
     while at is not None {
         scopes.append(at);
-        at = at.parent;
+        at = at.decl_parent;
     }
     (best, best_depth) = (None, len(scopes) + 1);
     for imp in self.module.get_all_sub_nodes(uni.Import) {
         if imp.from_loc is None {
             continue;
         }
-        owner = imp.find_parent_of_type(uni.Ability) or self.module;
+        owner = imp.enclosing_decl(uni.Ability) or self.module;
         depth = scopes.index(owner) if owner in scopes else len(scopes);
         for item in imp.items {
             if not isinstance(item, uni.ModuleItem) {
