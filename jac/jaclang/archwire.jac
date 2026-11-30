@@ -3665,7 +3665,10 @@ graph import byllm {
         schema | types { TypeAdapter },
     ]
     config_loader ++> llm | mtir { get_byllm_config }
-    deadline ++> llm | mtir { CallDeadline }
+    deadline ++> [
+        llm { CallDeadline, StreamWatch },
+        mtir { CallDeadline },
+    ]
     exceptions ++> [
         deadline { LLMTimeout },
         lib {

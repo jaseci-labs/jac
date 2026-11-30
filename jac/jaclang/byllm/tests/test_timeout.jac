@@ -1,4 +1,4 @@
-"""The call timeout (#9622, #9760): one deadline for a whole `by llm()` call, and LLMTimeout."""
+"""The call timeout (#9622, #9760, #10550): one deadline for a whole `by llm()` call, and LLMTimeout."""
 
 import asyncio;
 import time;
@@ -9,7 +9,8 @@ import from jaclang.byllm.lib { MockLLM, Model, ModelPool }
 import from jaclang.byllm.llm {
     _NO_FORCED_TOOL_MODELS,
     _is_timeout_error,
-    _is_transient_error
+    _is_transient_error,
+    _streaming_config
 }
 import from jaclang.testing.requires { require_module }
 import from support { call, mk_run, say, text_chunk }
@@ -124,12 +125,34 @@ test "a stalled request raises LLMTimeout after one request on every transport" 
 }
 
 
-"""A fake provider: request n runs `steps[n]` (wait, fail, answer or stream), notes any
-request given more time than the call had left, and keeps every stream it hands out."""
+glob _SSE_START = (
+         'event: message_start\ndata: {"type": "message_start", "message": {"id": "m", '
+         '"type": "message", "role": "assistant", "model": "m", "content": [], '
+         '"stop_reason": null, "usage": {"input_tokens": 1, "output_tokens": 1}}}\n\n'
+     ).encode(),
+     _SSE_PING = b'event: ping\ndata: {"type": "ping"}\n\n';
+
+
+"""An SSE response whose body is `body`, as the provider's HTTP client returns it."""
+def _sse(body: any, request: any) -> any {
+    import httpx;
+    return httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=body,
+        request=request
+    );
+}
+
+
+"""A fake provider: request n runs `steps[n]` (wait, fail, answer, stream or pings),
+notes any request given more time than the call had left, and keeps every stream it
+hands out."""
 obj _Provider {
     has budget: float,
         steps: list[any],
         real: any,
+        areal: any = None,
         started: float = 0.0,
         closed: int = 0,
         open_after: int = 0,
@@ -163,6 +186,8 @@ obj _Provider {
                 return self.real(
                     model="gpt-4o-mini", messages=kwargs["messages"], mock_response=arg
                 );
+            } elif act == "pings" {
+                return self.pinged(arg, kwargs);
             } else {
                 self.held.append(self.stream(arg, kwargs["timeout"].read));
                 return self.held[-1];
@@ -171,9 +196,85 @@ obj _Provider {
     }
 
     async def acompletion(**kwargs: any) -> any {
-        self.record(kwargs["timeout"]);
+        for (act, arg) in self.record(kwargs["timeout"]) {
+            if act == "pings" {
+                return await self.apinged(arg, kwargs);
+            }
+        }
         self.held.append(self.astream());
         return self.held[-1];
+    }
+
+    # A real LiteLLM stream from an Anthropic endpoint that sends nothing but keep-alive
+    # pings for `seconds`: LiteLLM drops each one inside its own read loop. Only the
+    # response holds the body, as with a real connection, so it is released only when
+    # byLLM closes the lines LiteLLM reads; `held` just counts it.
+    def pinged(seconds: float, kwargs: dict[str, any]) -> any {
+        import httpx;
+        self.held.append("pings");
+        body = self.pings(seconds);
+
+        def send(_client: any, request: any, **_kw: any) -> any {
+            return _sse(body, request);
+        }
+
+        with mock.patch.object(httpx.Client, "send", send) {
+            return self.real(
+                model="anthropic/test-model",
+                api_key="sk-test",
+                messages=kwargs["messages"],
+                stream=True,
+                num_retries=0,
+                timeout=kwargs["timeout"]
+            );
+        }
+    }
+
+    async def apinged(seconds: float, kwargs: dict[str, any]) -> any {
+        import httpx;
+        self.held.append("apings");
+        body = self.apings(seconds);
+
+        async def send(_client: any, request: any, **_kw: any) -> any {
+            return _sse(body, request);
+        }
+
+        with mock.patch.object(httpx.AsyncClient, "send", send) {
+            return await self.areal(
+                model="anthropic/test-model",
+                api_key="sk-test",
+                messages=kwargs["messages"],
+                stream=True,
+                num_retries=0,
+                timeout=kwargs["timeout"]
+            );
+        }
+    }
+
+    def pings(seconds: float) -> any {
+        try {
+            yield _SSE_START;
+            end = time.monotonic() + seconds;
+            while time.monotonic() < end {
+                time.sleep(0.1);
+                yield _SSE_PING;
+            }
+        } finally {
+            self.closed += 1;
+        }
+    }
+
+    async def apings(seconds: float) -> any {
+        try {
+            yield _SSE_START;
+            end = time.monotonic() + seconds;
+            while time.monotonic() < end {
+                await asyncio.sleep(0.1);
+                yield _SSE_PING;
+            }
+        } finally {
+            self.closed += 1;
+        }
     }
 
     # With an error, waits out the read timeout it was given, as httpx would.
@@ -284,25 +385,79 @@ test "one deadline covers everything a call does" {
     slow_fail = [("wait", 0.8), ("fail", reset)];
     late = [("wait", 1.2), ("fail", rejected)];
     (stall, chunks) = ([("stream", stalled)], [("stream", None)]);
+    pings = [("pings", 3.0)];
     # Each row sends one request per step list, gives no request more time than the
-    # call has left, and leaves no provider stream open.
-    # (label, mode, budget, each request's steps, outcome)
-    for (label, mode, budget, steps, outcome) in [
-        ("a retry gets only the time left", "call", 30.0, [fail, ok], "ok"),
-        ("no time left to retry", "call", 1.5, [slow_fail], "APIConnectionError"),
-        ("a tool past the deadline ends the call", "tool", 0.4, [[]], "LLMTimeout"),
-        ("the fallback gets only the time left", "forced", 2.0, [late, ok], "ok"),
-        ("no time left for the fallback", "forced", 1.0, [late], "LLMTimeout"),
-        ("a silent stream is cut off", "stream", 0.5, [stall], "Timeout"),
-        ("a cut-off stream is closed", "stream", 0.5, [chunks], "LLMTimeout"),
-        ("a cut-off async stream is closed", "astream", 0.5, [chunks], "LLMTimeout")
+    # call has left, leaves no provider stream open, and if the deadline ends the call,
+    # ends it within a second. A read_timeout of None keeps the 90 s default.
+    # (label, mode, budget, read_timeout, each request's steps, outcome)
+    for (label, mode, budget, read, steps, outcome) in [
+        ("a retry gets only the time left", "call", 30.0, None, [fail, ok], "ok"),
+        ("no time left to retry", "call", 1.5, None, [slow_fail], "APIConnectionError"),
+        (
+            "a tool past the deadline ends the call",
+            "tool",
+            0.4,
+            None,
+            [[]],
+            "LLMTimeout"
+        ),
+        ("the fallback gets only the time left", "forced", 2.0, None, [late, ok], "ok"),
+        ("no time left for the fallback", "forced", 1.0, None, [late], "LLMTimeout"),
+        ("a silent stream is cut off", "stream", 0.5, None, [stall], "Timeout"),
+        ("a cut-off stream is closed", "stream", 0.5, None, [chunks], "LLMTimeout"),
+        (
+            "a cut-off async stream is closed",
+            "astream",
+            0.5,
+            None,
+            [chunks],
+            "LLMTimeout"
+        ),
+        (
+            "pings stall a stream",
+            "stream",
+            30.0,
+            0.5,
+            [pings, chunks],
+            "read to the end"
+        ),
+        (
+            "pings stall an async stream",
+            "astream",
+            30.0,
+            0.5,
+            [pings, chunks],
+            "read to the end"
+        ),
+        (
+            "pings do not outlast the deadline",
+            "stream",
+            0.4,
+            None,
+            [pings],
+            "LLMTimeout"
+        )
     ] {
-        fake = _Provider(budget=budget, steps=steps, real=litellm.completion);
-        got = _run_row(mode, budget, fake);
+        fake = _Provider(
+            budget=budget,
+            steps=steps,
+            real=litellm.completion,
+            areal=litellm.acompletion
+        );
+        started = time.monotonic();
+        with mock.patch.dict(
+            _streaming_config, {"read_timeout": read} if read else {}
+        ) {
+            got = _run_row(mode, budget, fake);
+        }
+        took = time.monotonic() - started;
         assert got == outcome , f"{label}: got {got!r}";
         assert len(fake.sent) == len(steps) , f"{label}: {len(fake.sent)} requests";
         assert not fake.overgiven , f"{label}: {fake.overgiven[0]}";
         assert fake.open_after == 0 , f"{label}: a provider stream was left open";
+        if outcome == "LLMTimeout" {
+            assert took < budget + 1.0 , f"{label}: ended {took - budget:.1f}s late";
+        }
     }
 }
 

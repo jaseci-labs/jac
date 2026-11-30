@@ -48,6 +48,24 @@ def _close_stream(stream: any);
 async def _aclose_stream(stream: any);
 
 
+obj _WatchedEvents {
+    has events: Iterator[object],
+        watch: StreamWatch;
+
+    def __iter__ -> _WatchedEvents;
+    def __next__ -> object;
+    def close;
+}
+
+
+def _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None];
+
+
+async def _awatched(
+    stream: any, deadline: CallDeadline
+) -> AsyncGenerator[object, None];
+
+
 def _is_prompt_caching_eligible(model_name: str) -> bool;
 
 
@@ -1224,7 +1242,7 @@ impl BaseLLM.dispatch_streaming(
         response: any = None;
         try {
             response = self.model_call_with_stream(params);
-            for chunk in response {
+            for chunk in _watched(response, deadline) {
                 deadline.check();
                 if mt_run._call_kind == "final_answer_restream" {
                     mt_run._last_stream_chunks.append(chunk);
@@ -1334,7 +1352,7 @@ impl BaseLLM.dispatch_streaming_with_tools(
         _stream_resp: any = None;
         try {
             _stream_resp = self.model_call_with_stream(params);
-            for chunk in _stream_resp {
+            for chunk in _watched(_stream_resp, deadline) {
                 deadline.check();
                 chunks.append(chunk);
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -1570,7 +1588,7 @@ impl BaseLLM.adispatch_streaming(mt_run: MTRuntime) -> AsyncIterator[str] {
         response: any = None;
         try {
             response = await self.model_call_with_stream_async(params);
-            async for chunk in response {
+            async for chunk in _awatched(response, deadline) {
                 deadline.check();
                 stream_model = chunk?.model or stream_model;
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -3211,11 +3229,63 @@ impl _images_from_response(response: dict[str, any]) -> list[Image] {
 
 impl _close_stream(stream: any) {
     source = stream?.completion_stream or stream;
-    close = source?.close;
+    close = source?.close or source?.streaming_response?.close;
     if callable(close) {
         try {
             close();
         } except Exception {}
+    }
+}
+
+impl _WatchedEvents.__iter__ -> _WatchedEvents {
+    return self;
+}
+
+impl _WatchedEvents.__next__ -> object {
+    self.watch.check();
+    return next(self.events);
+}
+
+impl _WatchedEvents.close {
+    _close_stream(self.events);
+}
+
+impl _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None] {
+    watch = StreamWatch(
+        deadline=deadline, idle=float(_streaming_config.get("read_timeout", 90.0))
+    );
+    events = stream?.completion_stream;
+    if isinstance(events, Iterator) {
+        stream.completion_stream = _WatchedEvents(events=events, watch=watch);
+    }
+    watch.waiting();
+    for chunk in stream {
+        yield chunk;
+        watch.waiting();
+    }
+}
+
+impl _awatched(stream: any, deadline: CallDeadline) -> AsyncGenerator[object, None] {
+    import asyncio;
+    watch = StreamWatch(
+        deadline=deadline, idle=float(_streaming_config.get("read_timeout", 90.0))
+    );
+    chunks = aiter(stream);
+    while True {
+        watch.waiting();
+        try {
+            async with asyncio.timeout(watch.left()) as limit {
+                chunk = await anext(chunks);
+            }
+        } except StopAsyncIteration {
+            break;
+        } except TimeoutError as e {
+            if limit.expired() {
+                raise watch.expired() from e;
+            }
+            raise;
+        }
+        yield chunk;
     }
 }
 
