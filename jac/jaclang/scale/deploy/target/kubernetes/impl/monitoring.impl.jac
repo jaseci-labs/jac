@@ -1326,7 +1326,8 @@ impl MonitoringDeployer._tempo_config -> str {
     if store {
         url: str = store['object_store_endpoint_url'];
         region: str = store['object_store_region'];
-        prefix: str = store['object_store_prefix'] or self.k8s_config.app_name;
+        prefix: str = store['object_store_prefix']
+            or f"{self.k8s_config.namespace}/{self.k8s_config.app_name}";
         host: str = url.split('://', 1)[-1] if url else f"s3.{region}.amazonaws.com";
         blocks = [
             "    backend: s3",
@@ -2702,6 +2703,9 @@ impl MonitoringDeployer._object_store_secret_problem(
         found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
     } except ApiException as e {
         if e.status != 404 {
+            self._object_store_secret_unread(
+                name, e.reason, "checked before deploying"
+            );
             return "";
         }
         return (
@@ -2709,7 +2713,8 @@ impl MonitoringDeployer._object_store_secret_problem(
             f"which is not in the namespace {namespace!r}. Create it first, with "
             "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in it"
         );
-    } except Exception {
+    } except HTTPError as e {
+        self._object_store_secret_unread(name, e, "checked before deploying");
         return "";
     }
     missing: list[str] = [
@@ -2735,9 +2740,27 @@ impl MonitoringDeployer._object_store_secret_version(
     }
     try {
         found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
-        return str(found.metadata.resource_version or "");
-    } except Exception {
+    } except ApiException as e {
+        if e.status != 403 {
+            raise;
+        }
+        self._object_store_secret_unread(
+            name, e.reason, "read, so keys rotated in it will not restart Tempo"
+        );
         return "";
+    }
+    return str(found.metadata.resource_version or "");
+}
+
+impl MonitoringDeployer._object_store_secret_unread(
+    name: str, reason: any, what: str
+) -> None {
+    if self.logger {
+        self.logger.warn(
+            f"The Secret {name!r} that [scale.monitoring] object_store_secret names "
+            f"could not be {what} ({reason}). If it is missing or lacks a key, "
+            "Tempo's new pod cannot start."
+        );
     }
 }
 

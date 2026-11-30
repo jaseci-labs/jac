@@ -231,11 +231,12 @@ def _tempo_pod(
 
 
 obj _Secrets {
-    has found: (dict[str, str] | None) = None;
+    has found: (dict[str, str] | None) = None,
+        status: int = 404;
 
     def read_namespaced_secret(name: str, namespace: str) -> any {
         if self.found is None {
-            raise k8s.ApiException(status=404);
+            raise k8s.ApiException(status=self.status);
         }
         return k8s.V1Secret(
             data=self.found, metadata=k8s.V1ObjectMeta(resource_version="7")
@@ -305,10 +306,11 @@ test "with storage on, each data volume is a claim the pod can write to, the rol
     }
     assert hashes[0] and hashes[1] and hashes[0] != hashes[1] , hashes;
     # Tempo reads its config once too. With a bucket its blocks leave the
-    # volume and the write-ahead log stays on it. A store that is not AWS is
-    # reached by host, and without TLS only when its URL says http. The keys
-    # come from a Secret jac-scale does not own, and a new version of it
-    # restarts the pod as a new config does.
+    # volume and the write-ahead log stays on it, under a folder of the app's
+    # own: the same app in two namespaces must not share one. A store that is
+    # not AWS is reached by host, and without TLS only when its URL says http.
+    # The keys come from a Secret jac-scale does not own, and a new version of
+    # it restarts the pod as a new config does.
     local = {"backend": "local", "local": {"path": "/var/tempo/blocks"}};
     wal = {"wal": {"path": "/var/tempo/wal"}};
     (store, plain_meta, box) = _tempo_pod(_stored(True));
@@ -324,7 +326,7 @@ test "with storage on, each data volume is a claim the pod can write to, the rol
                 "bucket": "acme-observability",
                 "endpoint": "s3.us-east-2.amazonaws.com",
                 "region": "us-east-2",
-                "prefix": "t/tempo"
+                "prefix": "t-ns/t/tempo"
             }
         }
             | wal , store;
@@ -558,6 +560,11 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     assert named._object_store_secret_version("t-ns", _Secrets(found={})) == "7";
     assert _stored(True, _BUCKET)._object_store_secret_problem("t-ns", _Secrets())
         == "";
+    # A deployer that may not read the Secret still deploys, since the pod
+    # reads it itself. It only cannot tell when the keys were rotated.
+    denied = _Secrets(status=403);
+    assert named._object_store_secret_problem("t-ns", denied) == "";
+    assert named._object_store_secret_version("t-ns", denied) == "";
     # A claim on a class the cluster lacks stays Pending after Recreate has
     # stopped the old pod, so the class is checked first.
     for (wanted, classes, refused) in [
@@ -590,7 +597,16 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     assert deployer._storage_classes(storage_v1) is None;
     assert deployer._cluster_storage_problem("t", "t-ns", core_v1, storage_v1) == "";
     assert named._object_store_secret_problem("t-ns", core_v1) == "";
-    assert named._object_store_secret_version("t-ns", core_v1) == "";
+    # A version that could not be read is not taken to be "no version": that
+    # would change the hash and restart Tempo for a dropped connection.
+    for broken in [core_v1, _Secrets()] {
+        try {
+            version = named._object_store_secret_version("t-ns", broken);
+        } except Exception {
+            version = "not read";
+        }
+        assert version == "not read" , version;
+    }
     # The observability step runs after the app is applied, inside a try that
     # turns any error into a warning, so the deploy asks first and stops. An
     # app that asked for no stack has nothing to refuse. A request is checked

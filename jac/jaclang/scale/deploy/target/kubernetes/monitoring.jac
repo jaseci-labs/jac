@@ -77,6 +77,7 @@ obj MonitoringDeployer {
     def _object_store_problems -> list[str];
     def _object_store_secret_problem(namespace: str, core_v1: any) -> str;
     def _object_store_secret_version(namespace: str, core_v1: any) -> str;
+    def _object_store_secret_unread(name: str, reason: any, what: str) -> None;
     def _requests(part: str) -> dict[str, str];
     def _request_problems -> list[str];
     def _apply_requests(deployment: dict[str, any], part: str) -> dict[str, any];

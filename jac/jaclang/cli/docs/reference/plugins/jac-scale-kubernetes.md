@@ -744,7 +744,7 @@ Scale can deploy a full observability stack (Prometheus + Grafana + kube-state-m
 | `object_store` | `""` | Where Tempo keeps its trace blocks: empty for its volume, `"s3"` for a bucket. See [Monitoring object storage](#monitoring-object-storage) |
 | `object_store_bucket`, `object_store_region` | `""` | The bucket and its region |
 | `object_store_endpoint_url` | `""` | URL of an S3-compatible store that is not AWS |
-| `object_store_prefix` | the app's name | Folder in the bucket to write under |
+| `object_store_prefix` | `<namespace>/<app>` | Folder in the bucket to write under |
 | `object_store_secret` | `""` | Name of an existing Secret that holds the access keys |
 
 **Defaults (`[scale.kubernetes]`):**
@@ -855,8 +855,8 @@ kubectl -n <namespace> create secret generic observability-s3 \
 
 - **It applies to Tempo.** Loki and Prometheus keep their files on the volume.
 - **The volume stays.** Tempo holds the newest traces in a write-ahead log and writes a block to the bucket about every 5 minutes. The log is on the volume, so `object_store` is refused without `storage_enabled`.
-- **The bucket has to exist.** It is not created, and `jac scale destroy` neither empties nor deletes it. Tempo writes under `<object_store_prefix>/tempo`, and the prefix defaults to the app's name, so several apps or environments can share a bucket. Do not change the prefix once data is written: the blocks under the old one are no longer found.
-- **The keys are read from a Secret you create.** `object_store_secret` names a Secret in the monitoring namespace that holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. jac-scale never creates, changes or deletes it, and the keys never pass through `jac.toml`. To rotate the keys, update the Secret: the next deploy restarts Tempo. With no Secret named, Tempo uses the pod's own AWS identity, which jac-scale does not set up.
+- **The bucket has to exist.** It is not created, and `jac scale destroy` neither empties nor deletes it. Tempo writes under `<object_store_prefix>/tempo`, and the prefix defaults to `<namespace>/<app>`, so several apps or environments in one cluster can share a bucket. Two deployments that share a prefix also share their traces and delete each other's blocks, so deployments in different clusters with the same namespace and app name each need their own `object_store_prefix`. Do not change the prefix once data is written: the blocks under the old one are no longer found.
+- **The keys are read from a Secret you create.** `object_store_secret` names a Secret in the monitoring namespace that holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. jac-scale never creates, changes or deletes it, and the keys never pass through `jac.toml`. To rotate the keys, update the Secret: the next deploy restarts Tempo. A deployer that is not allowed to read the Secret still deploys, with a warning, and Tempo then has to be restarted by hand after a rotation. With no Secret named, Tempo uses the pod's own AWS identity, which jac-scale does not set up.
 - **What the keys must allow:** `s3:PutObject`, `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`, `s3:GetObjectTagging` and `s3:PutObjectTagging`, on the bucket and on its objects.
 - **A store that is not AWS** is named with `object_store_endpoint_url`, such as `http://store.storage.svc:9000`. Give the scheme and no path. `http://` turns TLS off.
 - **The switch restarts Tempo once and hides what was on the other side.** After it, Tempo reads only the bucket, so up to 48 hours of traces written to the volume go out of view, and they are not cleaned from the volume. Switching back hides what is in the bucket in the same way.

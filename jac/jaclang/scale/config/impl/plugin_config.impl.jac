@@ -1210,7 +1210,7 @@ impl JacScalePluginConfig.get_config_schema -> dict[str, any] {
                     "object_store_prefix": {
                         "type": "string",
                         "default": "",
-                        "description": "Folder in the bucket to write under. Empty means the app's name, so apps and environments can share a bucket. Do not change it once data is written"
+                        "description": "Folder in the bucket to write under. Empty means the namespace and the app's name, so apps and environments in one cluster can share a bucket. Deployments in different clusters with the same namespace and app name need their own. Do not change it once data is written"
                     },
                     "object_store_secret": {
                         "type": "string",
