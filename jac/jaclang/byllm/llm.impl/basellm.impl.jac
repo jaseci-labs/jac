@@ -3243,11 +3243,12 @@ impl _close_stream(stream: any) {
 }
 
 impl _WatchedEvents.__next__ -> object {
+    event = next(self.events);
     if time.monotonic() >= self.until {
         self.deadline.check();
         raise _stalled(self.deadline, self.read);
     }
-    return next(self.events);
+    return event;
 }
 
 impl _WatchedEvents.arm {

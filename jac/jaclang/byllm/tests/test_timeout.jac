@@ -125,9 +125,9 @@ test "a stalled request raises LLMTimeout after one request on every transport" 
 }
 
 
-"""A fake provider: request n runs `steps[n]` (wait, fail, answer, stream or pings),
-notes any request given more time than the call had left, and keeps every stream it
-hands out."""
+"""A fake provider: request n runs `steps[n]` (wait, fail, answer, stream, pings
+or late), notes any request given more time than the call had left, and keeps every
+stream it hands out."""
 obj _Provider {
     has budget: float,
         steps: list[any],
@@ -165,7 +165,7 @@ obj _Provider {
                 return self.real(
                     model="gpt-4o-mini", messages=kwargs["messages"], mock_response=arg
                 );
-            } elif act == "pings" {
+            } elif act in ("pings", "late") {
                 return self.real(
                     **(kwargs | {"model": "anthropic/test-model", "api_key": "sk-test"})
                 );
@@ -191,16 +191,20 @@ obj _Provider {
         return httpx.Response(
             200,
             headers={"content-type": "text/event-stream"},
-            content=self.pings(),
+            content=self.pings(self.steps[len(self.sent) - 1][0][0] == "late"),
             request=request
         );
     }
 
-    def pings -> any {
+    # Late, it sends one ping, then text 0.8s in: after a 0.5s read_timeout.
+    def pings(late: bool) -> any {
+        ping = b'event: ping\ndata: {"type": "ping"}\n\n';
+        text = b'data: {"type": "content_block_delta", "delta": {"text": "x"}}\n\n';
+        frames = [(0.3, ping), (0.5, text)] if late else [(0.1, ping)] * 30;
         try {
-            for _ in range(30) {
-                time.sleep(0.1);
-                yield b'event: ping\ndata: {"type": "ping"}\n\n';
+            for (gap, event) in frames {
+                time.sleep(gap);
+                yield event;
             }
         } finally {
             self.closed += 1;
@@ -320,10 +324,10 @@ test "one deadline covers everything a call does" {
     slow_fail = [("wait", 0.8), ("fail", reset)];
     late = [("wait", 1.2), ("fail", rejected)];
     (stall, chunks) = ([("stream", stalled)], [("stream", None)]);
-    (pings, pinged) = ([("pings", None)], [("pings", 0.5)]);
+    (pings, pinged, late_text) = ([("pings", None)], [("pings", 0.5)], [("late", 0.5)]);
     # Each row sends one request per step list, gives no request more time than the
     # call has left, leaves no provider stream open, and if the deadline ends the call,
-    # ends it within a second. Rows that start with pinged use a 0.5s read_timeout.
+    # ends it within a second. pinged and late_text rows use a 0.5s read_timeout.
     # (label, mode, budget, each request's steps, outcome)
     for (label, mode, budget, steps, outcome) in [
         ("a retry gets only the time left", "call", 30.0, [fail, ok], "ok"),
@@ -342,10 +346,17 @@ test "one deadline covers everything a call does" {
             [pinged, chunks],
             "read to the end"
         ),
+        (
+            "text after read_timeout is a stall",
+            "stream",
+            30.0,
+            [late_text, chunks],
+            "read to the end"
+        ),
         ("pings do not outlast the deadline", "stream", 0.4, [pings], "LLMTimeout")
     ] {
         fake = _Provider(budget=budget, steps=steps, real=litellm.completion);
-        read = {"read_timeout": 0.5} if steps[0] == pinged else {};
+        read = {"read_timeout": 0.5} if steps[0] in [pinged, late_text] else {};
         started = time.monotonic();
         with mock.patch.dict(_streaming_config, read), mock.patch.object(
             httpx.Client, "send", fake.send
