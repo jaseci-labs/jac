@@ -104,8 +104,7 @@ impl OAuth2CodeProvider._token_request(fields: dict[str, str]) -> dict[str, any]
             'Content-Type': 'application/x-www-form-urlencoded',
             'Accept': 'application/json'
         },
-        data=urlencode(fields),
-        keep_alive=True
+        data=urlencode(fields)
     );
     if not resp.ok() {
         body: any = None;
@@ -148,8 +147,7 @@ impl OAuth2CodeProvider.revoke_token(token: str) -> bool {
         'POST',
         url,
         headers={'Content-Type': 'application/x-www-form-urlencoded'},
-        data=urlencode({'token': token}),
-        keep_alive=True
+        data=urlencode({'token': token})
     );
     return resp.ok();
 }
