@@ -37,8 +37,15 @@ def dict_churn(n: int) -> int {
     return total;
 }
 
+def print_twice {
+    shown: list[any] = [1, "abcdef"];
+    print(shown[1]);
+    print(shown[1]);
+}
+
 with entry {
     print(list_churn(200));
     print(dict_churn(200));
+    print_twice();
     print("done");
 }
