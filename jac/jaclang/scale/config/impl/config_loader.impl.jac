@@ -80,7 +80,13 @@ impl JacScaleConfig.get_default_config(self: JacScaleConfig) -> dict[str, any] {
             'prometheus_storage': '10Gi',
             'loki_storage': '10Gi',
             'tempo_storage': '5Gi',
-            'loki_retention': '168h'
+            'loki_retention': '168h',
+            'object_store': '',
+            'object_store_bucket': '',
+            'object_store_region': '',
+            'object_store_endpoint_url': '',
+            'object_store_prefix': '',
+            'object_store_secret': ''
         },
         'admin': {
             'enabled': True,
@@ -204,6 +210,16 @@ impl JacScaleConfig.get_kubernetes_config(self: JacScaleConfig) -> dict[str, any
         'tempo_memory_request'
     ] {
         k8s_config[key] = monitoring[key];
+    }
+    for key in [
+        'object_store',
+        'object_store_bucket',
+        'object_store_region',
+        'object_store_endpoint_url',
+        'object_store_prefix',
+        'object_store_secret'
+    ] {
+        k8s_config[f"monitoring_{key}"] = monitoring[key];
     }
 
     k8s_config['admin_username'] = self.get_admin_config().get('username', 'admin');
@@ -338,7 +354,15 @@ impl JacScaleConfig.get_monitoring_config(self: JacScaleConfig) -> dict[str, any
         'loki_cpu_request': monitoring_config.get('loki_cpu_request'),
         'loki_memory_request': monitoring_config.get('loki_memory_request'),
         'tempo_cpu_request': monitoring_config.get('tempo_cpu_request'),
-        'tempo_memory_request': monitoring_config.get('tempo_memory_request')
+        'tempo_memory_request': monitoring_config.get('tempo_memory_request'),
+        'object_store': monitoring_config.get('object_store', ''),
+        'object_store_bucket': monitoring_config.get('object_store_bucket', ''),
+        'object_store_region': monitoring_config.get('object_store_region', ''),
+        'object_store_endpoint_url': monitoring_config.get(
+            'object_store_endpoint_url', ''
+        ),
+        'object_store_prefix': monitoring_config.get('object_store_prefix', ''),
+        'object_store_secret': monitoring_config.get('object_store_secret', '')
     };
 }
 

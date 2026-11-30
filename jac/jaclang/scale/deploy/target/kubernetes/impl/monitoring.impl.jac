@@ -1316,8 +1316,67 @@ impl MonitoringDeployer._deploy_grafana(
     }
 }
 
+impl MonitoringDeployer._tempo_config -> str {
+    store: dict[str, str] = self._object_store();
+    blocks: list[str] = [
+        "    backend: local",
+        "    local:",
+        "      path: /var/tempo/blocks"
+    ];
+    if store {
+        url: str = store['object_store_endpoint_url'];
+        region: str = store['object_store_region'];
+        prefix: str = store['object_store_prefix'] or self.k8s_config.app_name;
+        host: str = url.split('://', 1)[-1] if url else f"s3.{region}.amazonaws.com";
+        blocks = [
+            "    backend: s3",
+            "    s3:",
+            '      bucket: "' + store['object_store_bucket'] + '"',
+            '      endpoint: "' + host + '"'
+        ];
+        if region {
+            blocks.append('      region: "' + region + '"');
+        }
+        blocks.append('      prefix: "' + prefix + '/tempo"');
+        if url.startswith('http://') {
+            blocks.append("      insecure: true");
+        }
+        if url {
+            blocks.append("      forcepathstyle: true");
+        }
+    }
+    return (
+        "server:\n"
+        "  http_listen_port: 3200\n"
+        "distributor:\n"
+        "  receivers:\n"
+        "    otlp:\n"
+        "      protocols:\n"
+        "        grpc:\n"
+        "          endpoint: 0.0.0.0:4317\n"
+        "        http:\n"
+        "          endpoint: 0.0.0.0:4318\n"
+        "ingester:\n"
+        "  trace_idle_period: 10s\n"
+        "  max_block_duration: 5m\n"
+        "compactor:\n"
+        "  compaction:\n"
+        "    block_retention: 48h\n"
+        "storage:\n"
+        "  trace:\n"
+    )
+        + "\n".join(blocks)
+        + (
+            "\n"
+            "    wal:\n"
+            "      path: /var/tempo/wal\n"
+            "usage_report:\n"
+            "  reporting_enabled: false\n"
+        );
+}
+
 impl MonitoringDeployer._tempo_deployment(
-    app_name: str, namespace: str
+    app_name: str, namespace: str, secret_version: str = ''
 ) -> dict[str, any] {
     tempo_name = f"{app_name}-tempo";
     tempo_sa_name = f"{tempo_name}-sa";
@@ -1384,6 +1443,17 @@ impl MonitoringDeployer._tempo_deployment(
             }
         }
     };
+    secret: str = self._object_store().get('object_store_secret', '');
+    deployment['spec']['template']['spec']['containers'][0]['envFrom'] = (
+        [{'secretRef': {'name': secret}}] if secret else None
+    );
+    if self.k8s_config.monitoring_storage_enabled {
+        deployment['spec']['template']['metadata']['annotations'] = {
+            'checksum/config': hashlib.md5(
+                (self._tempo_config() + secret_version).encode()
+            ).hexdigest()[:12]
+        };
+    }
     return self._apply_requests(self._apply_storage(deployment, 'tempo-data'), 'tempo');
 }
 
@@ -1393,33 +1463,7 @@ impl MonitoringDeployer._deploy_tempo(
     tempo_name = f"{app_name}-tempo";
     tempo_sa_name = f"{tempo_name}-sa";
 
-    tempo_config_yaml = (
-        "server:\n"
-        "  http_listen_port: 3200\n"
-        "distributor:\n"
-        "  receivers:\n"
-        "    otlp:\n"
-        "      protocols:\n"
-        "        grpc:\n"
-        "          endpoint: 0.0.0.0:4317\n"
-        "        http:\n"
-        "          endpoint: 0.0.0.0:4318\n"
-        "ingester:\n"
-        "  trace_idle_period: 10s\n"
-        "  max_block_duration: 5m\n"
-        "compactor:\n"
-        "  compaction:\n"
-        "    block_retention: 48h\n"
-        "storage:\n"
-        "  trace:\n"
-        "    backend: local\n"
-        "    local:\n"
-        "      path: /var/tempo/blocks\n"
-        "    wal:\n"
-        "      path: /var/tempo/wal\n"
-        "usage_report:\n"
-        "  reporting_enabled: false\n"
-    );
+    tempo_config_yaml = self._tempo_config();
     tempo_configmap = {
         'apiVersion': 'v1',
         'kind': 'ConfigMap',
@@ -1476,7 +1520,9 @@ impl MonitoringDeployer._deploy_tempo(
             apps_v1, core_v1, self._data_pvc(app_name, namespace, 'tempo')
         );
     }
-    tempo_deployment = self._tempo_deployment(app_name, namespace);
+    tempo_deployment = self._tempo_deployment(
+        app_name, namespace, self._object_store_secret_version(namespace, core_v1)
+    );
     try {
         apps_v1.patch_namespaced_deployment(
             name=tempo_name, namespace=namespace, body=tempo_deployment
@@ -2574,6 +2620,125 @@ impl MonitoringDeployer._claim_size(
         }
     }
     return smallest;
+}
+
+impl MonitoringDeployer._object_store -> dict[str, str] {
+    found: dict[str, str] = {};
+    for key in [
+        'object_store',
+        'object_store_bucket',
+        'object_store_region',
+        'object_store_endpoint_url',
+        'object_store_prefix',
+        'object_store_secret'
+    ] {
+        value: any = getattr(self.k8s_config, f"monitoring_{key}");
+        found[key] = '' if value is None else str(value).strip();
+    }
+    return found if found['object_store'] else {};
+}
+
+impl MonitoringDeployer._object_store_problems -> list[str] {
+    store: dict[str, str] = self._object_store();
+    if not store or 'tempo' not in self._data_parts() {
+        return [];
+    }
+    if store['object_store'] != 's3' {
+        return [
+            f"[scale.monitoring] object_store = {store['object_store']!r} must be "
+            "\"s3\" or left empty"
+        ];
+    }
+    forms: dict[str, tuple[str, str]] = {
+        'object_store_bucket': (
+            r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]',
+            'the name of a bucket, such as "acme-observability"'
+        ),
+        'object_store_region': (r'[a-z0-9-]+', 'a region, such as "us-east-2"'),
+        'object_store_endpoint_url': (
+            r'https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?',
+            'a URL with its scheme and no path, such as "http://store.svc:9000"'
+        ),
+        'object_store_prefix': (
+            r'[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*',
+            'a folder with no slash at either end, such as "team/dev"'
+        ),
+        'object_store_secret': (
+            r'[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?',
+            'the name of a Secret, such as "observability-s3"'
+        )
+    };
+    problems: list[str] = [];
+    for (key, (form, wanted)) in forms.items() {
+        text: str = store[key];
+        if (text or key == 'object_store_bucket')
+            and re.fullmatch(form, text) is None {
+            problems.append(f"[scale.monitoring] {key} = {text!r} must be {wanted}");
+        }
+    }
+    if not store['object_store_region'] and not store['object_store_endpoint_url'] {
+        problems.append(
+            "[scale.monitoring] object_store_region is needed to find the bucket, "
+            "unless object_store_endpoint_url names a store that is not AWS"
+        );
+    }
+    if not self.k8s_config.monitoring_storage_enabled {
+        problems.append(
+            "[scale.monitoring] object_store needs storage_enabled = true: what is "
+            "not yet written to the bucket is kept on the volume"
+        );
+    }
+    return problems;
+}
+
+impl MonitoringDeployer._object_store_secret_problem(
+    namespace: str, core_v1: any
+) -> str {
+    name: str = self._object_store().get('object_store_secret', '');
+    if not name or 'tempo' not in self._data_parts() {
+        return "";
+    }
+    try {
+        found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
+    } except ApiException as e {
+        if e.status != 404 {
+            return "";
+        }
+        return (
+            f"[scale.monitoring] object_store_secret names the Secret {name!r}, "
+            f"which is not in the namespace {namespace!r}. Create it first, with "
+            "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in it"
+        );
+    } except Exception {
+        return "";
+    }
+    missing: list[str] = [
+        key
+        for key in ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']
+        if key not in (found.data or {})
+    ];
+    if not missing {
+        return "";
+    }
+    return (
+        f"[scale.monitoring] object_store_secret names the Secret {name!r}, "
+        f"which has no {' or '.join(missing)}"
+    );
+}
+
+impl MonitoringDeployer._object_store_secret_version(
+    namespace: str, core_v1: any
+) -> str {
+    name: str = self._object_store().get('object_store_secret', '');
+    if not name {
+        return "";
+    }
+    try {
+        found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
+        return str(found.metadata.resource_version or "");
+    } except Exception {
+        return "";
+    }
 }
 
 impl MonitoringDeployer._requests(part: str) -> dict[str, str] {

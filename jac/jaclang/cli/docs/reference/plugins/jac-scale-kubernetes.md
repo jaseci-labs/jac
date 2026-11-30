@@ -741,6 +741,11 @@ Scale can deploy a full observability stack (Prometheus + Grafana + kube-state-m
 | `prometheus_cpu_request`, `prometheus_memory_request` | unset | CPU and memory requests for the Prometheus container. See [Monitoring resource requests](#monitoring-resource-requests) |
 | `loki_cpu_request`, `loki_memory_request` | unset | CPU and memory requests for the Loki container |
 | `tempo_cpu_request`, `tempo_memory_request` | unset | CPU and memory requests for the Tempo container |
+| `object_store` | `""` | Where Tempo keeps its trace blocks: empty for its volume, `"s3"` for a bucket. See [Monitoring object storage](#monitoring-object-storage) |
+| `object_store_bucket`, `object_store_region` | `""` | The bucket and its region |
+| `object_store_endpoint_url` | `""` | URL of an S3-compatible store that is not AWS |
+| `object_store_prefix` | the app's name | Folder in the bucket to write under |
+| `object_store_secret` | `""` | Name of an existing Secret that holds the access keys |
 
 **Defaults (`[scale.kubernetes]`):**
 
@@ -828,6 +833,35 @@ tempo_memory_request = "512Mi"
 - **Setting or changing a request replaces that pod once.** On `emptyDir` that loses its data one more time, so set requests and `storage_enabled` in the same deploy where you can.
 - **Removing a key leaves the old request in place.** The deploy stops sending it, and the Deployment keeps the value it has until you change it by hand or the stack is destroyed and deployed again.
 - **A value that cannot be applied refuses the deploy.** CPU is millicores or cores (`100m`, `1`, `0.5`). Memory is a whole number with a unit (`768Mi`, `1Gi`). The check runs before anything is applied, with `storage_enabled` on or off, and only for the parts a deploy runs. Only the form is checked: a request that no node can fit is accepted and leaves the new pod Pending, and with `storage_enabled` the old pod is already gone by then.
+
+#### Monitoring object storage
+
+With `storage_enabled` on, Tempo's trace blocks sit on one volume in one zone, and losing that volume loses them. `object_store` keeps the blocks in an S3-compatible bucket instead:
+
+```toml
+[scale.monitoring]
+storage_enabled = true
+object_store = "s3"
+object_store_bucket = "acme-observability"
+object_store_region = "us-east-2"
+object_store_secret = "observability-s3"
+```
+
+```bash
+kubectl -n <namespace> create secret generic observability-s3 \
+  --from-literal=AWS_ACCESS_KEY_ID=<key id> \
+  --from-literal=AWS_SECRET_ACCESS_KEY=<secret key>
+```
+
+- **It applies to Tempo.** Loki and Prometheus keep their files on the volume.
+- **The volume stays.** Tempo holds the newest traces in a write-ahead log and writes a block to the bucket about every 5 minutes. The log is on the volume, so `object_store` is refused without `storage_enabled`.
+- **The bucket has to exist.** It is not created, and `jac scale destroy` neither empties nor deletes it. Tempo writes under `<object_store_prefix>/tempo`, and the prefix defaults to the app's name, so several apps or environments can share a bucket. Do not change the prefix once data is written: the blocks under the old one are no longer found.
+- **The keys are read from a Secret you create.** `object_store_secret` names a Secret in the monitoring namespace that holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. jac-scale never creates, changes or deletes it, and the keys never pass through `jac.toml`. To rotate the keys, update the Secret: the next deploy restarts Tempo. With no Secret named, Tempo uses the pod's own AWS identity, which jac-scale does not set up.
+- **What the keys must allow:** `s3:PutObject`, `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`, `s3:GetObjectTagging` and `s3:PutObjectTagging`, on the bucket and on its objects.
+- **A store that is not AWS** is named with `object_store_endpoint_url`, such as `http://store.storage.svc:9000`. Give the scheme and no path. `http://` turns TLS off.
+- **The switch restarts Tempo once and hides what was on the other side.** After it, Tempo reads only the bucket, so up to 48 hours of traces written to the volume go out of view, and they are not cleaned from the volume. Switching back hides what is in the bucket in the same way.
+- **Tempo still keeps 48 hours.** The bucket makes those 48 hours survive the loss of the volume. It does not keep them longer.
+- **A setting that cannot be applied refuses the deploy:** an `object_store` other than `"s3"`, a bucket, region, URL, prefix or Secret name of the wrong form, a Secret that does not exist or lacks either key, and `object_store` without `storage_enabled`. A bucket that does not exist and keys the store rejects are not caught. Tempo then fails at startup and restarts in a loop while the deploy reports success, so check the pod after the first deploy with a bucket.
 
 **Prometheus scrape targets:**
 
@@ -1438,7 +1472,7 @@ A **Pod Logs** dashboard is added to Grafana automatically, with two panels: log
 | Alloy | DaemonSet | Per node; reads host `/var/log/pods` (read-only) |
 | Grafana | Deployment + ClusterIP Service | Cluster-internal in fleet mode (the `/grafana` ingress path is wired by the single-app target only); reach it with `kubectl port-forward svc/<app>-grafana-service 3000:3000` |
 
-> **Storage caveat.** Loki uses `emptyDir` unless `[scale.monitoring] storage_enabled` is set, and a replaced Loki pod then starts empty. S3-compatible object storage is planned.
+> **Storage caveat.** Loki uses `emptyDir` unless `[scale.monitoring] storage_enabled` is set, and a replaced Loki pod then starts empty. S3-compatible object storage is available for Tempo ([Monitoring object storage](#monitoring-object-storage)) and planned for Loki.
 
 <!-- -->
 
