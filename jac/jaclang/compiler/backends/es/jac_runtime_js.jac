@@ -1118,6 +1118,7 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       return r;
     },
     mul(b, n) {
+      n = Math.max(0, n);
       const r = new Uint8Array(b.length * n);
       for (let i = 0; i < n; i++) r.set(b, i * b.length);
       return r;
@@ -1394,6 +1395,11 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       return { __jacUnsafeHtml: String(html == null ? "" : html) };
     },
     hash(obj) { return _jac.builtin.id(obj); },
+    rmul(n, seq) {
+      n = Math.max(0, Number(n));
+      if (typeof seq === "string") return seq.repeat(n);
+      return seq instanceof Uint8Array ? _jac.bytes.mul(seq, n) : _jac.list.repeat(seq, n);
+    },
     repr(obj) { return _jac.fw.stringify(obj); },
     pow(base, exp, mod) {
       let result = Math.pow(base, exp);

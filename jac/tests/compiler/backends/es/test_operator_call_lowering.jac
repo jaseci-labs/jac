@@ -245,3 +245,29 @@ console.log(JSON.stringify(out));
             "io"
         ] , js;
 }
+
+glob TIMES_SRC = """
+def times_str(n: int, s: str) -> str { return n * s; }
+def str_times(s: str, n: int) -> str { return s * n; }
+def tick(log: list[str], tag: str) -> list[str] { log.append(tag); return log; }
+def times_order() -> list[str] {
+    log: list[str] = [];
+    len(tick(log, "n")) * tick(log, "xs");
+    return log;
+}
+async def one() -> int { return 1; }
+async def times_awaited(n: int) -> list[int] { return n * [await one()]; }
+""";
+
+test "a number times a sequence repeats it in Python order" {
+    js = compile_client(TIMES_SRC);
+    if not shutil.which("node") {
+        testskip("node not on PATH");
+    }
+    probe = """
+times_awaited(2).then((xs) => console.log(JSON.stringify([
+    xs, times_str(3, "ab"), times_str(-1, "ab"), str_times("ab", -1), times_order()
+])));
+""";
+    assert run_probe(js, probe) == [[1, 1], "ababab", "", "", ["n", "xs"]] , js;
+}
