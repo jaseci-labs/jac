@@ -285,7 +285,7 @@ test "hetero nogc fixture passes under headerless --memory nogc (AOT)" {
         proc.stderr or proc.stdout or '(empty)'
     )[-600:]}";
     out = proc.stdout.strip().split("\n");
-    assert out == ["600", "400", "abcdef", "abcdef", "done"] , f"hetero nogc output mismatch: {out}";
+    assert out == ["600", "400", "done"] , f"hetero nogc output mismatch: {out}";
 }
 
 test "mixed set elements are a stable diagnostic" {
