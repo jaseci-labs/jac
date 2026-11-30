@@ -35,37 +35,3 @@ impl CallDeadline.expired -> LLMTimeout {
         model=self.model
     );
 }
-
-impl StreamWatch.waiting {
-    self.since = time.monotonic();
-}
-
-impl StreamWatch.quiet_left -> float {
-    return self.idle - (time.monotonic() - self.since);
-}
-
-impl StreamWatch.left -> float {
-    total = self.deadline.remaining();
-    quiet = self.quiet_left();
-    return quiet if total is None else min(quiet, total);
-}
-
-impl StreamWatch.check {
-    if self.left() <= 0 {
-        raise self.expired();
-    }
-}
-
-impl StreamWatch.expired -> LLMTimeout {
-    total = self.deadline.remaining();
-    if total is not None and total <= self.quiet_left() {
-        return self.deadline.expired();
-    }
-    return LLMTimeout(
-        message=(
-            f"by llm() call to {self.deadline.model} received no chunk for "
-            f"{self.idle:g}s ([byllm.streaming] read_timeout)"
-        ),
-        model=self.deadline.model
-    );
-}
