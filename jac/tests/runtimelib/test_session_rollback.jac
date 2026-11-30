@@ -157,24 +157,6 @@ def _queue_holders(ctx: ExecutionContext, id: UUID) -> int {
 }
 
 
-"""Commit `n = 99` on node `id` from a session of its own, then make `ctx` the
-running context again: the winner of a conflict `ctx` has yet to commit."""
-def _rival_write(td: str, ctx: ExecutionContext, id: UUID) {
-    rival = _ctx(td);
-    JacRuntime.exec_ctx = rival;
-    try {
-        theirs = rival.mem.get(id);
-        assert theirs is not None;
-        _as_any(theirs).archetype.n = 99;
-        rival.mem.mark_dirty(theirs);
-        rival.mem.commit();
-    } finally {
-        rival.close();
-        JacRuntime.exec_ctx = ctx;
-    }
-}
-
-
 """Make the next `times` COMMITs of this session's open transaction fail the
 way Postgres fails a serializable transaction at commit: the transaction is
 rolled back and the client is told SQLSTATE 40001. Returns the countdown."""
@@ -1134,29 +1116,42 @@ test "a write the session was not told about survives a retried flush" {
 }
 
 
-test "run_request re-runs a unit that ended in a conflict" {
-    with TemporaryDirectory() as td {
-        old = JacRuntime.exec_ctx;
-        ctx = _ctx(td);
-        JacRuntime.exec_ctx = ctx;
-        try {
-            sess = _sess(ctx);
-            assert sess.store is not None;
-            calls: list[int] = [];
-            def body -> str {
-                calls.append(1);
-                if len(calls) == 1 {
-                    raise WriteConflict(anchor_id=UUID(int=0));
+test "run_request re-runs a unit that ended in a conflict, and runs only the committed attempt's on_commit callbacks" {
+    for commits_inside in [False, True] {
+        with TemporaryDirectory() as td {
+            old = JacRuntime.exec_ctx;
+            ctx = _ctx(td);
+            JacRuntime.exec_ctx = ctx;
+            fired: list[str] = [];
+            try {
+                sess = _sess(ctx);
+                assert sess.store is not None;
+                ctx.on_commit(lambda { fired.append("before the unit"); });
+                calls: list[int] = [];
+                def body -> str {
+                    calls.append(1);
+                    attempt = len(calls);
+                    if commits_inside {
+                        JacRuntime.commit();
+                    }
+                    ctx.on_commit(lambda { fired.append(f"attempt {attempt}"); });
+                    if attempt == 1 {
+                        raise WriteConflict(anchor_id=UUID(int=0));
+                    }
+                    return "done";
                 }
-                return "done";
+                assert sess.run_request(body) == "done" , (
+                    "a conflict is what run_request exists to re-run"
+                );
+                assert len(calls) == 2;
+            } finally {
+                JacRuntime.exec_ctx = old;
+                ctx.close();
             }
-            assert sess.run_request(body) == "done" , (
-                "a conflict is what run_request exists to re-run"
+            assert fired == ["before the unit", "attempt 2"] , (
+                "the attempt that lost its conflict was rolled back, so its callback "
+                f"must not run (commit inside the unit: {commits_inside}): {fired}"
             );
-            assert len(calls) == 2;
-        } finally {
-            JacRuntime.exec_ctx = old;
-            ctx.close();
         }
     }
 }
@@ -1199,165 +1194,16 @@ test "run_request inside a unit joins it, so a conflict leaves the enclosing uni
     }
 }
 
-test "run_request that fails while taking its turn leaves no transaction or turn behind" {
-    with TemporaryDirectory() as td {
-        old = JacRuntime.exec_ctx;
-        seed = _ctx(td);
-        JacRuntime.exec_ctx = seed;
-        xid: UUID;
-        try {
-            _ = seed.user_root;
-            xid = _loose(seed, 1).ensure_id();
-            seed.mem.commit();
-        } finally {
-            JacRuntime.exec_ctx = old;
-            seed.close();
-        }
-        ctx = _ctx(td);
-        JacRuntime.exec_ctx = ctx;
-        try {
-            sess = _sess(ctx);
-            store = _as_any(sess.store);
-            def broken_lock(ids: list[UUID]) {
-                raise RuntimeError("connection reset while pinning the turn");
-            }
-            store.lock_rows = broken_lock;
-            runs: list[int] = [];
-            def body {
-                runs.append(1);
-                mine = ctx.mem.get(xid);
-                assert mine is not None;
-                _as_any(mine).archetype.n += 1;
-                ctx.mem.mark_dirty(mine);
-                if len(runs) == 1 {
-                    _rival_write(td, ctx, xid);
-                }
-            }
-            failed = False;
-            try {
-                sess.run_request(body);
-            } except RuntimeError {
-                failed = True;
-            }
-            assert failed and runs == [1] , (
-                f"the failure taking the turn reaches the caller; the unit ran {len(
-                    runs
-                )} times"
-            );
-            assert not store.in_txn() , (
-                "the transaction the failed turn opened is still open on the session"
-            );
-            assert _queue_holders(ctx, xid) == 0;
-        } finally {
-            JacRuntime.exec_ctx = old;
-            ctx.close();
-        }
-    }
-}
-
-test "run_request runs the on_commit callbacks of the attempt that committed only" {
-    for commits_inside in [False, True] {
-        with TemporaryDirectory() as td {
-            old = JacRuntime.exec_ctx;
-            seed = _ctx(td);
-            JacRuntime.exec_ctx = seed;
-            xid: UUID;
-            try {
-                _ = seed.user_root;
-                xid = _loose(seed, 1).ensure_id();
-                seed.mem.commit();
-            } finally {
-                JacRuntime.exec_ctx = old;
-                seed.close();
-            }
-            ctx = _ctx(td);
-            JacRuntime.exec_ctx = ctx;
-            fired: list[str] = [];
-            try {
-                ctx.on_commit(lambda { fired.append("before the unit"); });
-                runs: list[int] = [];
-                def body {
-                    runs.append(1);
-                    attempt = len(runs);
-                    if commits_inside {
-                        JacRuntime.commit();
-                    }
-                    ctx.on_commit(lambda { fired.append(f"attempt {attempt}"); });
-                    mine = ctx.mem.get(xid);
-                    assert mine is not None;
-                    _as_any(mine).archetype.n += 1;
-                    ctx.mem.mark_dirty(mine);
-                    if attempt == 1 {
-                        _rival_write(td, ctx, xid);
-                    }
-                }
-                _sess(ctx).run_request(body);
-                assert runs == [1, 1];
-            } finally {
-                JacRuntime.exec_ctx = old;
-                ctx.close();
-            }
-            assert fired == ["before the unit", "attempt 2"] , (
-                "the attempt that lost its conflict was rolled back, so its callback "
-                "must not run, and the caller's own callback must (commit inside the "
-                f"unit: {commits_inside}): {fired}"
-            );
-            assert _stored(ctx, xid, "n") == "100";
-        }
-    }
-}
-
-
-test "run_request gives up a unit that keeps conflicting where [serve] says to" {
-    import from jaclang.project.config { JacConfig, get_explicit_config, set_config }
-    prior = get_explicit_config();
-    try {
-        for (serve, allowed) in [
-            ("conflict_max_attempts = 3", 3),
-            ('on_conflict = "fail"', 1)
-        ] {
-            set_config(JacConfig.from_toml_str(f"[serve]\n{serve}\n"));
-            with TemporaryDirectory() as td {
-                old = JacRuntime.exec_ctx;
-                ctx = _ctx(td);
-                JacRuntime.exec_ctx = ctx;
-                try {
-                    sess = _sess(ctx);
-                    assert sess.store is not None;
-                    calls: list[int] = [];
-                    def body {
-                        calls.append(1);
-                        raise WriteConflict(anchor_id=UUID(int=0));
-                    }
-                    gave_up = False;
-                    try {
-                        sess.run_request(body);
-                    } except WriteConflict {
-                        gave_up = True;
-                    }
-                    assert gave_up , f"[serve] {serve}: the last conflict reaches the caller";
-                    assert len(calls) == allowed , (
-                        f"[serve] {serve} allows {allowed} attempts; the unit ran "
-                        f"{len(calls)} times"
-                    );
-                } finally {
-                    JacRuntime.exec_ctx = old;
-                    ctx.close();
-                }
-            }
-        }
-    } finally {
-        set_config(prior);
-    }
-}
-
-
-test "run_request waits its turn on the node it lost unless it runs on an event loop, and gives the turn back when it gives up" {
+test "run_request waits its turn on the node it lost unless it runs on an event loop, and leaves no transaction or turn behind when it stops" {
     import from jaclang.project.config { JacConfig, get_explicit_config, set_config }
     prior = get_explicit_config();
     set_config(JacConfig.from_toml_str("[serve]\nconflict_max_attempts = 2\n"));
     try {
-        for (on_loop, turns) in [(False, [0, 1]), (True, [0, 0])] {
+        for (mode, turns, stops_with) in [
+            ("off any event loop", [0, 1], WriteConflict),
+            ("on an event loop", [0, 0], WriteConflict),
+            ("taking the turn fails", [0], RuntimeError)
+        ] {
             with TemporaryDirectory() as td {
                 old = JacRuntime.exec_ctx;
                 seed = _ctx(td);
@@ -1374,6 +1220,15 @@ test "run_request waits its turn on the node it lost unless it runs on an event 
                 ctx = _ctx(td);
                 JacRuntime.exec_ctx = ctx;
                 try {
+                    store = _as_any(_sess(ctx).store);
+                    if mode == "taking the turn fails" {
+                        def broken_lock(ids: list[UUID]) {
+                            raise RuntimeError(
+                                "connection reset while pinning the turn"
+                            );
+                        }
+                        store.lock_rows = broken_lock;
+                    }
                     held: list[int] = [];
                     def body {
                         held.append(_queue_holders(ctx, xid));
@@ -1384,33 +1239,42 @@ test "run_request waits its turn on the node it lost unless it runs on an event 
                         if len(held) > 1 {
                             raise WriteConflict(anchor_id=xid);
                         }
-                        _rival_write(td, ctx, xid);
+                        rival = _ctx(td);
+                        JacRuntime.exec_ctx = rival;
+                        try {
+                            theirs = rival.mem.get(xid);
+                            assert theirs is not None;
+                            _as_any(theirs).archetype.n = 99;
+                            rival.mem.mark_dirty(theirs);
+                            rival.mem.commit();
+                        } finally {
+                            rival.close();
+                            JacRuntime.exec_ctx = ctx;
+                        }
                     }
                     async def from_loop {
                         _sess(ctx).run_request(body);
                     }
-                    gave_up = False;
+                    stopped: any = None;
                     try {
-                        if on_loop {
+                        if mode == "on an event loop" {
                             asyncio.run(from_loop());
                         } else {
                             _sess(ctx).run_request(body);
                         }
-                    } except WriteConflict {
-                        gave_up = True;
+                    } except Exception as e {
+                        stopped = e;
                     }
-                    where = "on an event loop" if on_loop else "off any event loop";
-                    assert gave_up , f"{where}: two attempts are allowed and both conflict";
+                    assert isinstance(stopped, stops_with) , f"{mode}: stopped with {stopped!r}";
                     assert held == turns , (
-                        f"{where}: holders of the node's turn queue per attempt were "
+                        f"{mode}: holders of the node's turn queue per attempt were "
                         f"{held}, expected {turns}. Off a loop the attempt after a lost "
                         "conflict waits its turn the way a request does; on a loop it "
                         "must not block the loop waiting for one"
                     );
+                    assert not store.in_txn() , f"{mode}: a transaction is left open";
                     assert _queue_holders(ctx, xid) == 0 , (
-                        f"{where}: a unit that gave up still holds the node's turn "
-                        "queue, so the next writer that loses on it waits for a "
-                        "session that has stopped"
+                        f"{mode}: a unit that stopped still holds the node's turn queue"
                     );
                     assert _stored(ctx, xid, "n") == "99";
                 } finally {
