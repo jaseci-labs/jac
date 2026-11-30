@@ -38,8 +38,8 @@ def:pub Panel -> JsxElement {
 
     async def refresh {
         # `relay` from another app in this scope only (#10756).
-        import from ..feed_app { tick as relay }
-        label = await relay(label);
+        import from ..feed_app { relay }
+        label = (await relay(label)).text;
     }
 
     <div>{label}</div>

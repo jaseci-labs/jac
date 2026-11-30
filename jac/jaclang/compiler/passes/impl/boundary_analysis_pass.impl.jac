@@ -564,17 +564,20 @@ impl BoundaryAnalysisPass._register_client_bridged_import(nd: Import) -> None {
         }
         prior = manifest.bindings.get(local_name);
         key = local_name;
-        if prior is not None and prior.ast_node is not ability {
-            if prior.provider_app == provider_app {
-                self.ctx.emit(
-                    E2036,
-                    node_override=item,
-                    name=local_name,
-                    prior=f"import of '{prior.source_module}.{prior.name}'"
-                );
-                continue;
-            }
+        if prior is not None
+            and prior.ast_node is not ability
+            and prior.provider_app != provider_app {
             key = f"{local_name}@{provider_app or module_name}";
+            prior = manifest.bindings.get(key);
+        }
+        if prior is not None and prior.ast_node is not ability {
+            self.ctx.emit(
+                E2036,
+                node_override=item,
+                name=local_name,
+                prior=f"import of '{prior.source_module}.{prior.name}'"
+            );
+            continue;
         }
         (ret_type, param_types, param_names) = self._signature_of_decl(ability);
         manifest.bindings[key] = InteropBinding(

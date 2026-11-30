@@ -496,10 +496,19 @@ impl EsastGenPass._extract_return_type(
     ability_node: uni.Ability, func_name: str, manifest: (InteropManifest | None)
 ) -> str {
     if manifest is not None {
-        for b in manifest.server_exports_to_client {
-            if b.name == func_name {
-                return b.ret_type;
-            }
+        exports = manifest.server_exports_to_client;
+        matched = [
+            b
+            for b in exports
+            if b.ast_node is ability_node
+        ]
+            or [
+                b
+                for b in exports
+                if b.name == func_name
+            ];
+        if matched {
+            return matched[0].ret_type;
         }
     }
     if not isinstance(ability_node.signature, uni.FuncSignature) {
