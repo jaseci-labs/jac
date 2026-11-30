@@ -209,6 +209,41 @@ def _prometheus_args(deployer: MonitoringDeployer, volume_size: str = "") -> lis
 }
 
 
+glob _BUCKET: dict[str, any] = {
+         "monitoring_object_store": "s3",
+         "monitoring_object_store_bucket": "acme-observability",
+         "monitoring_object_store_region": "us-east-2"
+     };
+
+
+def _tempo_pod(
+    deployer: MonitoringDeployer, secret_version: str = ""
+) -> tuple[dict[str, any], dict[str, any], dict[str, any]] {
+    # Where Tempo keeps its blocks, the pod template's metadata, the container.
+    made = deployer._tempo_deployment("t", "t-ns", secret_version);
+    template = made["spec"]["template"];
+    return (
+        yaml.safe_load(deployer._tempo_config())["storage"]["trace"],
+        template["metadata"],
+        template["spec"]["containers"][0]
+    );
+}
+
+
+obj _Secrets {
+    has found: (dict[str, str] | None) = None;
+
+    def read_namespaced_secret(name: str, namespace: str) -> any {
+        if self.found is None {
+            raise k8s.ApiException(status=404);
+        }
+        return k8s.V1Secret(
+            data=self.found, metadata=k8s.V1ObjectMeta(resource_version="7")
+        );
+    }
+}
+
+
 test "with storage on, each data volume is a claim the pod can write to, the rollout cannot hang and the volume cannot fill" {
     for (component, spec, volume) in _data_pods(_stored(True)) {
         pod = spec["template"]["spec"];
@@ -269,6 +304,61 @@ test "with storage on, each data volume is a claim the pod can write to, the rol
         );
     }
     assert hashes[0] and hashes[1] and hashes[0] != hashes[1] , hashes;
+    # Tempo reads its config once too. With a bucket its blocks leave the
+    # volume and the write-ahead log stays on it. A store that is not AWS is
+    # reached by host, and without TLS only when its URL says http. The keys
+    # come from a Secret jac-scale does not own, and a new version of it
+    # restarts the pod as a new config does.
+    local = {"backend": "local", "local": {"path": "/var/tempo/blocks"}};
+    wal = {"wal": {"path": "/var/tempo/wal"}};
+    (store, plain_meta, box) = _tempo_pod(_stored(True));
+    assert store == local | wal and "envFrom" in box and box["envFrom"] is None , (
+        store,
+        box
+    );
+    (store, aws_meta, box) = _tempo_pod(_stored(True, _BUCKET));
+    assert store
+        == {
+            "backend": "s3",
+            "s3": {
+                "bucket": "acme-observability",
+                "endpoint": "s3.us-east-2.amazonaws.com",
+                "region": "us-east-2",
+                "prefix": "t/tempo"
+            }
+        }
+            | wal , store;
+    assert "envFrom" in box and box["envFrom"] is None , box;
+    other = _stored(
+        True,
+        _BUCKET
+            | {
+                "monitoring_object_store_region": "",
+                "monitoring_object_store_endpoint_url": "http://store.t-ns.svc:8333",
+                "monitoring_object_store_prefix": "team/dev",
+                "monitoring_object_store_secret": "observability-s3"
+            }
+    );
+    (store, other_meta, box) = _tempo_pod(other, "41");
+    assert store["s3"]
+        == {
+            "bucket": "acme-observability",
+            "endpoint": "store.t-ns.svc:8333",
+            "prefix": "team/dev/tempo",
+            "insecure": True,
+            "forcepathstyle": True
+        } , store;
+    assert box["envFrom"] == [{"secretRef": {"name": "observability-s3"}}] , box;
+    secure = _stored(
+        True,
+        _BUCKET | {"monitoring_object_store_endpoint_url": "https://s3.example.com"}
+    );
+    assert "insecure" not in _tempo_pod(secure)[0]["s3"];
+    hashes = [
+        meta.get("annotations", {}).get("checksum/config", "")
+        for meta in [plain_meta, aws_meta, other_meta, _tempo_pod(other, "42")[1]]
+    ];
+    assert all(hashes) and len(set(hashes)) == 4 , hashes;
 }
 
 
@@ -306,6 +396,26 @@ test "with storage off, the three pods are built as before: nothing storage set 
     }
     assert _prometheus_args(off) == _prometheus_args(_stored(True))[:-2];
     assert "compactor" not in yaml.safe_load(off._loki_config());
+    # Tempo's config is the one it had, and no Secret is read: a null, so one
+    # that was named and then taken out is cleared.
+    tempo = yaml.safe_load(off._tempo_config());
+    assert list(tempo)
+        == [
+            "server",
+            "distributor",
+            "ingester",
+            "compactor",
+            "storage",
+            "usage_report"
+        ] , tempo;
+    (store, _, box) = _tempo_pod(off);
+    assert store
+        == {
+            "backend": "local",
+            "local": {"path": "/var/tempo/blocks"},
+            "wal": {"path": "/var/tempo/wal"}
+        } , store;
+    assert "envFrom" in box and box["envFrom"] is None , box;
     # A request is sent for a key that is set and for no other. An empty
     # string is how a profile unsets one, and an unquoted number arrives as a
     # number.
@@ -350,7 +460,10 @@ def _storage_target(
             }
                 | (extra or {})
         ),
-        gateway_config={"logs": {"enabled": observability}},
+        gateway_config={
+            "logs": {"enabled": observability},
+            "tracing": {"enabled": observability}
+        },
         dry_run=True
     );
 }
@@ -398,6 +511,53 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
             key
         );
     }
+    # A bucket setting is written into Tempo's config, so its form is checked,
+    # and only while the bucket is on and Tempo is deployed. The bucket holds
+    # what was written out and the volume what was not yet, so it is refused
+    # without the volume.
+    assert _stored(True, _BUCKET)._object_store_problems() == [];
+    for (key, bad) in [
+        ("object_store", "gcs"),
+        ("object_store_bucket", ""),
+        ("object_store_bucket", "Acme_Logs"),
+        ("object_store_bucket", True),
+        ("object_store_region", "us east 2"),
+        ("object_store_region", ""),
+        ("object_store_endpoint_url", "store.t-ns.svc:8333"),
+        ("object_store_endpoint_url", "http://store.t-ns.svc:8333/path"),
+        ("object_store_prefix", "/team"),
+        ("object_store_secret", "Observability S3")
+    ] {
+        problems = _stored(
+            True, _BUCKET | {f"monitoring_{key}": bad}
+        )._object_store_problems();
+        assert len(problems) == 1 and key in problems[0] , (key, bad, problems);
+    }
+    problems = _stored(False, _BUCKET)._object_store_problems();
+    assert len(problems) == 1 and "storage_enabled" in problems[0] , problems;
+    unused = {"monitoring_object_store_bucket": "Acme_Logs"};
+    assert _stored(True, unused)._object_store_problems() == [];
+    assert _stored(
+        True, _BUCKET | unused | {"tracing_enabled": False}
+    )._object_store_problems()
+        == [];
+    # A Secret that is missing, or lacks a key, leaves the new pod unable to
+    # start after Recreate has stopped the old one.
+    named = _stored(
+        True, _BUCKET | {"monitoring_object_store_secret": "observability-s3"}
+    );
+    for (found, refused) in [
+        (None, True),
+        ({"AWS_ACCESS_KEY_ID": "eA=="}, True),
+        ({"AWS_ACCESS_KEY_ID": "eA==", "AWS_SECRET_ACCESS_KEY": "eQ=="}, False)
+    ] {
+        problem = named._object_store_secret_problem("t-ns", _Secrets(found=found));
+        assert bool(problem) == refused , (found, problem);
+        assert not refused or "observability-s3" in problem , problem;
+    }
+    assert named._object_store_secret_version("t-ns", _Secrets(found={})) == "7";
+    assert _stored(True, _BUCKET)._object_store_secret_problem("t-ns", _Secrets())
+        == "";
     # A claim on a class the cluster lacks stays Pending after Recreate has
     # stopped the old pod, so the class is checked first.
     for (wanted, classes, refused) in [
@@ -429,6 +589,8 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     assert deployer._existing_data_claims(core_v1, "t", "t-ns") is None;
     assert deployer._storage_classes(storage_v1) is None;
     assert deployer._cluster_storage_problem("t", "t-ns", core_v1, storage_v1) == "";
+    assert named._object_store_secret_problem("t-ns", core_v1) == "";
+    assert named._object_store_secret_version("t-ns", core_v1) == "";
     # The observability step runs after the app is applied, inside a try that
     # turns any error into a warning, so the deploy asks first and stops. An
     # app that asked for no stack has nothing to refuse. A request is checked
@@ -436,24 +598,33 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     # that never turned storage on is not refused for one.
     request = {"loki_memory_request": "768m"};
     unstored = {"monitoring_storage_enabled": False};
+    unnamed = {"monitoring_object_store_bucket": ""};
     for (retention, observability, extra, refused) in [
         ("2h", True, request, ["loki_retention", "loki_memory_request"]),
         ("168h", True, {}, []),
         ("2h", False, request, []),
         ("2h", True, unstored, []),
-        ("2h", True, unstored | request, ["loki_memory_request"])
+        ("2h", True, unstored | request, ["loki_memory_request"]),
+        ("168h", True, _BUCKET, []),
+        ("168h", True, _BUCKET | unnamed, ["object_store_bucket"]),
+        ("168h", True, unstored | _BUCKET, ["storage_enabled"])
     ] {
         refusal = _storage_target(
             retention, observability, extra
         )._monitoring_settings_refusal(
             "t", check_cluster=False
         );
-        named = [
+        told = [
             key
-            for key in ["loki_retention", "loki_memory_request"]
+            for key in [
+                "loki_retention",
+                "loki_memory_request",
+                "object_store_bucket",
+                "storage_enabled"
+            ]
             if key in refusal
         ];
-        assert named == refused and bool(refusal) == bool(refused) , (
+        assert told == refused and bool(refusal) == bool(refused) , (
             retention,
             observability,
             extra,
