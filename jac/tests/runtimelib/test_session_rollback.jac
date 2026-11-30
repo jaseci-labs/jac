@@ -1223,6 +1223,9 @@ test "run_request joins a unit or a run_request around it on its thread, so a co
                 worker.start();
                 worker.join();
             }
+            assert _stored(ctx, sess.run_request(other_body), "n") == "9" , (
+                "a run_request after an earlier one ended is a unit of its own again"
+            );
             sess.run_request(waits_for_other);
             assert committed == ["9"] , (
                 "a run_request on another thread is a unit of its own and commits "
