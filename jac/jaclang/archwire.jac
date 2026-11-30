@@ -13529,8 +13529,7 @@ graph import scale {
         DatabaseProvisioner
     }
     deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer
-        | tests.deploy.test_ingress_tls_preservation { IngressDeployer }
+        | tests.deploy.test_ingress_deployer { IngressDeployer }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -13554,7 +13553,6 @@ graph import scale {
             | tests.deploy.test_gateway_config_isolation
             | tests.deploy.test_http_activation_microservices
             | tests.deploy.test_ingress_deployer
-            | tests.deploy.test_ingress_tls_preservation
             | tests.deploy.test_memory_trigger_guard
             | tests.deploy.test_monitoring_switch
             | tests.deploy.test_ops_rbac
