@@ -248,6 +248,7 @@ console.log(JSON.stringify(out));
 
 glob TIMES_SRC = """
 def times_str(n: int, s: str) -> str { return n * s; }
+def str_times(s: str, n: int) -> str { return s * n; }
 def tick(log: list[str], tag: str) -> list[str] { log.append(tag); return log; }
 def times_order() -> list[str] {
     log: list[str] = [];
@@ -265,8 +266,8 @@ test "a number times a sequence repeats it in Python order" {
     }
     probe = """
 times_awaited(2).then((xs) => console.log(JSON.stringify([
-    xs, times_str(3, "ab"), times_str(-1, "ab"), times_order()
+    xs, times_str(3, "ab"), times_str(-1, "ab"), str_times("ab", -1), times_order()
 ])));
 """;
-    assert run_probe(js, probe) == [[1, 1], "ababab", "", ["n", "xs"]] , js;
+    assert run_probe(js, probe) == [[1, 1], "ababab", "", "", ["n", "xs"]] , js;
 }

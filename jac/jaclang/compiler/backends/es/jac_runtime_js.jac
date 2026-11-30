@@ -1118,6 +1118,7 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       return r;
     },
     mul(b, n) {
+      n = Math.max(0, n);
       const r = new Uint8Array(b.length * n);
       for (let i = 0; i < n; i++) r.set(b, i * b.length);
       return r;
