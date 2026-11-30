@@ -5508,9 +5508,9 @@ graph import compiler {
         backends.es.esast_gen_pass.EsastGenPass.prepare { ClientManifest },
         backends.native.link_glue.inject_heap_accounting { HDR_TOTAL },
         backends.native.link_plan { JAC_ENTRY_SYMBOL, kernel_unit_path },
-        backends.native.link_plan.LinkPlan.plan_digest | pkg_paths.package_host_edge {
-            native_unit_identity
-        },
+        backends.native.link_plan.LinkPlan.plan_digest
+            | backends.native.na_ir_gen_pass.NaIRGenPass._exports_bare
+            | pkg_paths.package_host_edge { native_unit_identity },
         backends.native.link_plan._build_link_plan
             | backends.native.na_ir_gen_pass.NaIRGenPass._is_kernel_unit
             | driver.program.JacProgram.prefers_native_codespace {
@@ -5546,6 +5546,9 @@ graph import compiler {
             native_runtime_probe_name
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_test { native_test_symbol },
+        backends.native.na_ir_gen_pass.NaIRGenPass._declare_clib_definitions {
+            native_body_symbol
+        },
         backends.native.na_ir_gen_pass.NaIRGenPass._default_repr_fn { native_safe_sym },
         backends.native.na_ir_gen_pass.NaIRGenPass._demote_native_test {
             native_test_symbol
@@ -5596,7 +5599,8 @@ graph import compiler {
             | passes.layout_pass.record_interface_twins
             | types.types.ClassDetailsShared.same_class { bundled_stdlib_module_of },
         backends.native.na_ir_gen_pass.NaIRGenPass._maybe_declare_ability {
-            NativeModuleLayout
+            NativeModuleLayout,
+            native_body_symbol
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._native_imports
             | driver.program.JacProgram.stamp_boundary_facts {
@@ -5640,7 +5644,6 @@ graph import compiler {
         backends.native.na_ir_gen_pass.NaIRGenPass._symbol_for {
             native_def_symbol,
             native_symbol_name,
-            native_unit_identity,
             native_unit_spelling
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._sys_stream_of {
