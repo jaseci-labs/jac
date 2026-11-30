@@ -165,6 +165,7 @@ obj Session(Memory) {
         _ro_units: int postinit,
         _ro_retry_raised: str | None postinit,
         _unit_stack: list[tuple[(str | None), bool]] postinit,
+        _rerun_threads: set[int] postinit,
         _snapshot_reads: set[UUID] postinit,
         _txn_gen: int postinit,
         _foreign_refs: set[UUID] postinit,

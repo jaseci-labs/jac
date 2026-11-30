@@ -374,6 +374,7 @@ impl Session.postinit -> None {
     self._ro_units = 0;
     self._ro_retry_raised = None;
     self._unit_stack = [];
+    self._rerun_threads = set();
     self._snapshot_reads = set();
     self._txn_gen = 0;
     self._foreign_refs = set();
@@ -1410,7 +1411,8 @@ impl Session._leave_queue -> None {
 impl Session.run_request(body: Callable) -> any {
     import asyncio;
     import time;
-    if self._active_units > 0 {
+    thread = threading.get_ident();
+    if self._active_units > 0 or thread in self._rerun_threads {
         return body();
     }
     import from jaclang { JacRuntimeInterface as JacRI }
@@ -1432,6 +1434,7 @@ impl Session.run_request(body: Callable) -> any {
         waits = True;
     }
     attempt = 0;
+    self._rerun_threads.add(thread);
     try {
         while True {
             attempt += 1;
@@ -1467,6 +1470,8 @@ impl Session.run_request(body: Callable) -> any {
             self._leave_queue();
         }
         raise;
+    } finally {
+        self._rerun_threads.discard(thread);
     }
 }
 
