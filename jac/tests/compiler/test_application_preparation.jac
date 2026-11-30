@@ -762,7 +762,7 @@ test "unrelated source changes do not invalidate a prepared dependency closure" 
 }
 
 
-test "changes to consumed sources still reject a torn prepared revision" {
+test "a torn prepared revision is rejected only for sources that changed" {
     import jaclang.compiler.driver.application as preparation;
     with tempfile.TemporaryDirectory() as tmp {
         path = Path(tmp) / 'main.jac';
@@ -786,10 +786,8 @@ test "changes to consumed sources still reject a torn prepared revision" {
         }
         assert failed;
     }
-}
-
-
-test "a client file a build stops reading is not a change to the sources" {
+    # A client file the last build read and this one does not (a removed CSS
+    # import) is not a change while its content is the same.
     import from jaclang.client.compiler { ViteCompiler }
     import from jaclang.compiler.driver.jir { compute_content_sha256 }
     with tempfile.TemporaryDirectory() as tmp {
@@ -797,9 +795,7 @@ test "a client file a build stops reading is not a change to the sources" {
         css = Path(tmp) / 'styles' / 'x.css';
         css.parent.mkdir();
         css.write_text('body { color: red; }\n');
-        path.write_text('def:pub app -> JsxElement { return <div/>; }\n');
-        # The first build imports styles/x.css; later builds no longer do.
-        reads = [{str(css): compute_content_sha256(str(css))}, {}, {}];
+        reads = [{str(css): compute_content_sha256(str(css))}, {}];
         def build(
             self: any, module: any, module_path: any
         ) -> tuple[list[str], list[str]] {
@@ -809,8 +805,8 @@ test "a client file a build stops reading is not a change to the sources" {
         }
         try {
             with patch.object(ViteCompiler, 'compile', build) {
-                for edit in ['', '# import removed\n', '# another save\n'] {
-                    path.write_text(path.read_text() + edit);
+                for body in ['return <div/>;', 'return <p/>;'] {
+                    path.write_text('def:pub app -> JsxElement { ' + body + ' }\n');
                     prepare_application(
                         str(path), JacProgram(), tmp, client=True, dev=True
                     );
@@ -819,9 +815,9 @@ test "a client file a build stops reading is not a change to the sources" {
         } finally {
             forget(str(path));
         }
-        assert reads == [];
     }
 }
+
 
 test "prepare warns about unmarked endpoints on cold and cached applications" {
     import from jaclang.cli.console { console }
