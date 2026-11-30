@@ -1,4 +1,4 @@
-"""The call timeout (#9622, #9760, #10550): one deadline for a whole `by llm()` call, and LLMTimeout."""
+"""The call timeout (#9622, #9760): one deadline for a whole `by llm()` call, and LLMTimeout."""
 
 import asyncio;
 import time;
@@ -177,14 +177,12 @@ obj _Provider {
     }
 
     async def acompletion(**kwargs: any) -> any {
-        self.held.append(self.astream(self.record(kwargs["timeout"])[0][0] == "pings"));
+        self.held.append(self.astream(self.record(kwargs["timeout"])[0][0] == "late"));
         return self.held[-1];
     }
 
-    # httpx's send for a "pings" step: an Anthropic SSE body of keep-alive pings only,
-    # which LiteLLM drops inside its own read loop. Only the response holds the body, as
-    # with a real connection, so it is released only when byLLM closes the lines LiteLLM
-    # reads; `held` just counts it.
+    # httpx's send: an Anthropic SSE body. Only the response holds it, as on a real
+    # connection, so it closes only when byLLM closes the lines LiteLLM reads.
     def send(request: any, **_kw: any) -> any {
         import httpx;
         self.held.append("pings");
@@ -196,7 +194,7 @@ obj _Provider {
         );
     }
 
-    # Late, it sends one ping, then text 0.8s in: after a 0.5s read_timeout.
+    # Pings LiteLLM drops; late, one ping, then text 0.8s in, past a 0.5s read_timeout.
     def pings(late: bool) -> any {
         ping = b'event: ping\ndata: {"type": "ping"}\n\n';
         text = b'data: {"type": "content_block_delta", "delta": {"text": "x"}}\n\n';
@@ -226,10 +224,10 @@ obj _Provider {
         }
     }
 
-    # Pinged, it sends byLLM nothing for 3s, as LiteLLM drops the pings.
-    async def astream(pinged: bool) -> any {
+    # Late, it sends byLLM nothing for 3s, as when LiteLLM drops pings.
+    async def astream(late: bool) -> any {
         try {
-            if pinged {
+            if late {
                 await asyncio.sleep(3.0);
             }
             for _ in range(10) {
@@ -312,7 +310,6 @@ def _run_row(mode: str, budget: float, fake: _Provider) -> str {
 
 test "one deadline covers everything a call does" {
     require_module("litellm");
-    import httpx;
     reset = litellm.APIConnectionError(
         message="connection reset", llm_provider="openai", model="gpt-4o-mini"
     );
@@ -324,10 +321,10 @@ test "one deadline covers everything a call does" {
     slow_fail = [("wait", 0.8), ("fail", reset)];
     late = [("wait", 1.2), ("fail", rejected)];
     (stall, chunks) = ([("stream", stalled)], [("stream", None)]);
-    (pings, pinged, late_text) = ([("pings", None)], [("pings", 0.5)], [("late", 0.5)]);
+    (pings, late_text) = ([("pings", None)], [("late", None)]);
     # Each row sends one request per step list, gives no request more time than the
     # call has left, leaves no provider stream open, and if the deadline ends the call,
-    # ends it within a second. pinged and late_text rows use a 0.5s read_timeout.
+    # ends it within a second. late_text rows use a 0.5s read_timeout.
     # (label, mode, budget, each request's steps, outcome)
     for (label, mode, budget, steps, outcome) in [
         ("a retry gets only the time left", "call", 30.0, [fail, ok], "ok"),
@@ -338,12 +335,11 @@ test "one deadline covers everything a call does" {
         ("a silent stream is cut off", "stream", 0.5, [stall], "Timeout"),
         ("a cut-off stream is closed", "stream", 0.5, [chunks], "LLMTimeout"),
         ("a cut-off async stream is closed", "astream", 0.5, [chunks], "LLMTimeout"),
-        ("pings stall a stream", "stream", 30.0, [pinged, chunks], "read to the end"),
         (
             "pings stall an async stream",
             "astream",
             30.0,
-            [pinged, chunks],
+            [late_text, chunks],
             "read to the end"
         ),
         (
@@ -356,10 +352,10 @@ test "one deadline covers everything a call does" {
         ("pings do not outlast the deadline", "stream", 0.4, [pings], "LLMTimeout")
     ] {
         fake = _Provider(budget=budget, steps=steps, real=litellm.completion);
-        read = {"read_timeout": 0.5} if steps[0] in [pinged, late_text] else {};
+        read = {"read_timeout": 0.5} if steps[0] == late_text else {};
         started = time.monotonic();
-        with mock.patch.dict(_streaming_config, read), mock.patch.object(
-            httpx.Client, "send", fake.send
+        with mock.patch.dict(_streaming_config, read), mock.patch(
+            "httpx.Client.send", fake.send
         ) {
             got = _run_row(mode, budget, fake);
         }
