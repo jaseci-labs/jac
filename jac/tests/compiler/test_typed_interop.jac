@@ -50,18 +50,11 @@ def compile_inline(code: str, prog: JacProgram | None = None) -> any {
 }
 
 """The snippets of `want` missing from each fixture's generated JavaScript,
-as {fixture: [snippet, ...]}. Empty output counts as missing "", and a
-fixture that fails to compile is reported as its error, not raised, so the
-other rows are still checked."""
+as {fixture: [snippet, ...]}; an empty output counts as missing ""."""
 def missing_js(want: dict[str, list[str]]) -> dict[str, list[str]] {
     missing: dict[str, list[str]] = {};
     for (fixture, snippets) in want.items() {
-        try {
-            js = compile_fixture(fixture).gen.js;
-        } except Exception as e {
-            missing[fixture] = [f"compile failed: {type(e).__name__}"];
-            continue;
-        }
+        js = compile_fixture(fixture).gen.js;
         gone = [
             s
             for s in snippets
