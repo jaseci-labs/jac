@@ -74,6 +74,8 @@ test "bytes_ops: every bytes operation returns its CPython value" {
             "in_true": 1,
             "in_false": 0,
             "in_nul": 1,
+            "in_nul_absent": 0,  # a NUL-led needle that is absent
+            "in_past_nul": 1,  # the match lies past the haystack's NUL
             "not_in_true": 1,
             "in_empty": 1,
             "iter_sum": 294,  # iteration yields int bytes
