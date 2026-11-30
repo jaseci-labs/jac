@@ -12,7 +12,7 @@ import from urllib.parse { urlencode, urlsplit }
 
 glob DEFAULT_TIMEOUT: float = 30.0,
      IDLE_TIMEOUT: float = 30.0,
-     MAX_CONNECTION_AGE: float = 120.0,
+     MAX_CONNECTION_AGE: float = 15.0,
      MAX_IDLE_PER_ORIGIN: int = 32,
      _SAFE_METHODS: set[str] = {'GET', 'HEAD', 'OPTIONS'};
 
