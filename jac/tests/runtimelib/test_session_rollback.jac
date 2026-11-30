@@ -25,6 +25,7 @@ transaction (the transaction is rolled back and the client gets SQLSTATE
 
 import asyncio;
 import os;
+import threading;
 import from pathlib { Path }
 import from tempfile { TemporaryDirectory }
 import from uuid { UUID }
@@ -1157,7 +1158,7 @@ test "run_request re-runs a unit that ended in a conflict, and runs only the com
 }
 
 
-test "run_request inside a unit joins it, so a conflict leaves the enclosing unit's writes to its own loop" {
+test "run_request joins a unit or a run_request around it on its thread, so a conflict re-runs the outer one with its writes" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         ctx = _ctx(td);
@@ -1186,6 +1187,46 @@ test "run_request inside a unit joins it, so a conflict leaves the enclosing uni
             sess.unit_exit();
             assert _stored(ctx, outer, "n") == "5" , (
                 "the nested conflict rolled back the enclosing unit's own write"
+            );
+
+            outers: list[UUID] = [];
+            inners: list[int] = [];
+            def inner_body {
+                inners.append(1);
+                if len(inners) == 1 {
+                    raise WriteConflict(anchor_id=UUID(int=0));
+                }
+            }
+            def outer_body {
+                outers.append(_loose(ctx, 7).ensure_id());
+                sess.run_request(inner_body);
+            }
+            sess.run_request(outer_body);
+            assert (len(outers), len(inners)) == (2, 2) , (
+                "an inner conflict re-runs the outer run_request from the top; outer "
+                f"ran {len(outers)} times, inner {len(inners)}"
+            );
+            assert _stored(ctx, outers[-1], "n") == "7" , (
+                "the inner run_request's conflict dropped the outer one's write"
+            );
+
+            committed: list[str | None] = [];
+            def other_body -> UUID {
+                return _loose(ctx, 9).ensure_id();
+            }
+            def other_thread {
+                id = sess.run_request(other_body);
+                committed.append(_stored(ctx, id, "n"));
+            }
+            def waits_for_other {
+                worker = threading.Thread(target=other_thread);
+                worker.start();
+                worker.join();
+            }
+            sess.run_request(waits_for_other);
+            assert committed == ["9"] , (
+                "a run_request on another thread is a unit of its own and commits "
+                f"before it returns: {committed}"
             );
         } finally {
             JacRuntime.exec_ctx = old;
