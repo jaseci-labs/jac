@@ -54,7 +54,6 @@ obj _WatchedEvents {
         read: float,
         until: float = 0.0;
 
-    def __iter__ -> _WatchedEvents;
     def __next__ -> object;
     def arm;
     def close;
@@ -3243,10 +3242,6 @@ impl _close_stream(stream: any) {
     }
 }
 
-impl _WatchedEvents.__iter__ -> _WatchedEvents {
-    return self;
-}
-
 impl _WatchedEvents.__next__ -> object {
     if time.monotonic() >= self.until {
         self.deadline.check();
@@ -3277,7 +3272,7 @@ impl _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, No
     guard = _WatchedEvents(
         events=stream?.completion_stream,
         deadline=deadline,
-        read=float(_streaming_config.get("read_timeout", 90.0))
+        read=_streaming_config.get("read_timeout", 90.0)
     );
     if isinstance(guard.events, Iterator) {
         stream.completion_stream = guard;
@@ -3291,7 +3286,7 @@ impl _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, No
 
 impl _awatched(stream: any, deadline: CallDeadline) -> AsyncGenerator[object, None] {
     import asyncio;
-    read = float(_streaming_config.get("read_timeout", 90.0));
+    read = _streaming_config.get("read_timeout", 90.0);
     chunks = aiter(stream);
     while True {
         try {

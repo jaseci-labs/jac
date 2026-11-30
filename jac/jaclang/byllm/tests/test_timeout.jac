@@ -125,22 +125,6 @@ test "a stalled request raises LLMTimeout after one request on every transport" 
 }
 
 
-glob _ANTHROPIC = {"model": "anthropic/test-model", "api_key": "sk-test"},
-     _SSE_PING = b'event: ping\ndata: {"type": "ping"}\n\n';
-
-
-"""An SSE response whose body is `body`, as the provider's HTTP client returns it."""
-def _sse(body: any, request: any) -> any {
-    import httpx;
-    return httpx.Response(
-        200,
-        headers={"content-type": "text/event-stream"},
-        content=body,
-        request=request
-    );
-}
-
-
 """A fake provider: request n runs `steps[n]` (wait, fail, answer, stream or pings),
 notes any request given more time than the call had left, and keeps every stream it
 hands out."""
@@ -148,7 +132,6 @@ obj _Provider {
     has budget: float,
         steps: list[any],
         real: any,
-        areal: any = None,
         started: float = 0.0,
         closed: int = 0,
         open_after: int = 0,
@@ -183,7 +166,9 @@ obj _Provider {
                     model="gpt-4o-mini", messages=kwargs["messages"], mock_response=arg
                 );
             } elif act == "pings" {
-                return self.real(**(kwargs | _ANTHROPIC));
+                return self.real(
+                    **(kwargs | {"model": "anthropic/test-model", "api_key": "sk-test"})
+                );
             } else {
                 self.held.append(self.stream(arg, kwargs["timeout"].read));
                 return self.held[-1];
@@ -192,10 +177,7 @@ obj _Provider {
     }
 
     async def acompletion(**kwargs: any) -> any {
-        if self.record(kwargs["timeout"])[0][0] == "pings" {
-            return await self.areal(**(kwargs | _ANTHROPIC));
-        }
-        self.held.append(self.astream());
+        self.held.append(self.astream(self.record(kwargs["timeout"])[0][0] == "pings"));
         return self.held[-1];
     }
 
@@ -204,31 +186,21 @@ obj _Provider {
     # with a real connection, so it is released only when byLLM closes the lines LiteLLM
     # reads; `held` just counts it.
     def send(request: any, **_kw: any) -> any {
+        import httpx;
         self.held.append("pings");
-        return _sse(self.pings(), request);
-    }
-
-    async def asend(request: any, **_kw: any) -> any {
-        self.held.append("pings");
-        return _sse(self.apings(), request);
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=self.pings(),
+            request=request
+        );
     }
 
     def pings -> any {
         try {
             for _ in range(30) {
                 time.sleep(0.1);
-                yield _SSE_PING;
-            }
-        } finally {
-            self.closed += 1;
-        }
-    }
-
-    async def apings -> any {
-        try {
-            for _ in range(30) {
-                await asyncio.sleep(0.1);
-                yield _SSE_PING;
+                yield b'event: ping\ndata: {"type": "ping"}\n\n';
             }
         } finally {
             self.closed += 1;
@@ -250,8 +222,12 @@ obj _Provider {
         }
     }
 
-    async def astream -> any {
+    # Pinged, it sends byLLM nothing for 3s, as LiteLLM drops the pings.
+    async def astream(pinged: bool) -> any {
         try {
+            if pinged {
+                await asyncio.sleep(3.0);
+            }
             for _ in range(10) {
                 yield text_chunk("x");
             }
@@ -344,10 +320,10 @@ test "one deadline covers everything a call does" {
     slow_fail = [("wait", 0.8), ("fail", reset)];
     late = [("wait", 1.2), ("fail", rejected)];
     (stall, chunks) = ([("stream", stalled)], [("stream", None)]);
-    (pings, slow_pings) = ([("pings", None)], [("pings", 0.5)]);
+    (pings, pinged) = ([("pings", None)], [("pings", 0.5)]);
     # Each row sends one request per step list, gives no request more time than the
     # call has left, leaves no provider stream open, and if the deadline ends the call,
-    # ends it within a second. A ("pings", s) step runs its row with read_timeout s.
+    # ends it within a second. Rows that start with pinged use a 0.5s read_timeout.
     # (label, mode, budget, each request's steps, outcome)
     for (label, mode, budget, steps, outcome) in [
         ("a retry gets only the time left", "call", 30.0, [fail, ok], "ok"),
@@ -358,37 +334,22 @@ test "one deadline covers everything a call does" {
         ("a silent stream is cut off", "stream", 0.5, [stall], "Timeout"),
         ("a cut-off stream is closed", "stream", 0.5, [chunks], "LLMTimeout"),
         ("a cut-off async stream is closed", "astream", 0.5, [chunks], "LLMTimeout"),
-        (
-            "pings stall a stream",
-            "stream",
-            30.0,
-            [slow_pings, chunks],
-            "read to the end"
-        ),
+        ("pings stall a stream", "stream", 30.0, [pinged, chunks], "read to the end"),
         (
             "pings stall an async stream",
             "astream",
             30.0,
-            [slow_pings, chunks],
+            [pinged, chunks],
             "read to the end"
         ),
         ("pings do not outlast the deadline", "stream", 0.4, [pings], "LLMTimeout")
     ] {
-        fake = _Provider(
-            budget=budget,
-            steps=steps,
-            real=litellm.completion,
-            areal=litellm.acompletion
-        );
-        read = {
-            "read_timeout": arg
-            for (act, arg) in steps[0]
-            if act == "pings" and arg
-        };
+        fake = _Provider(budget=budget, steps=steps, real=litellm.completion);
+        read = {"read_timeout": 0.5} if steps[0] == pinged else {};
         started = time.monotonic();
         with mock.patch.dict(_streaming_config, read), mock.patch.object(
             httpx.Client, "send", fake.send
-        ), mock.patch.object(httpx.AsyncClient, "send", fake.asend) {
+        ) {
             got = _run_row(mode, budget, fake);
         }
         took = time.monotonic() - started;
