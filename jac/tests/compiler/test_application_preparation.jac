@@ -789,6 +789,40 @@ test "changes to consumed sources still reject a torn prepared revision" {
 }
 
 
+test "a client file a build stops reading is not a change to the sources" {
+    import from jaclang.client.compiler { ViteCompiler }
+    import from jaclang.compiler.driver.jir { compute_content_sha256 }
+    with tempfile.TemporaryDirectory() as tmp {
+        path = Path(tmp) / 'main.jac';
+        css = Path(tmp) / 'styles' / 'x.css';
+        css.parent.mkdir();
+        css.write_text('body { color: red; }\n');
+        path.write_text('def:pub app -> JsxElement { return <div/>; }\n');
+        # The first build imports styles/x.css; later builds no longer do.
+        reads = [{str(css): compute_content_sha256(str(css))}, {}, {}];
+        def build(
+            self: any, module: any, module_path: any
+        ) -> tuple[list[str], list[str]] {
+            self.jac_client_compiler.input_files = reads.pop(0);
+            self.jac_client_compiler.client_modules = {};
+            return ([], []);
+        }
+        try {
+            with patch.object(ViteCompiler, 'compile', build) {
+                for edit in ['', '# import removed\n', '# another save\n'] {
+                    path.write_text(path.read_text() + edit);
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                }
+            }
+        } finally {
+            forget(str(path));
+        }
+        assert reads == [];
+    }
+}
+
 test "prepare warns about unmarked endpoints on cold and cached applications" {
     import from jaclang.cli.console { console }
     with tempfile.TemporaryDirectory() as tmp {
