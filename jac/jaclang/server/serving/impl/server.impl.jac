@@ -199,6 +199,12 @@ impl ServingServer.serve_background(
 impl ServingServer._handle_connection(
     reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) {
+    sock = writer.get_extra_info('socket');
+    if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6) {
+        try {
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1);
+        } except OSError {}
+    }
     task = asyncio.current_task();
     cap = self.settings.limits.max_connections;
     if cap > 0 and len(self._active) >= cap {
