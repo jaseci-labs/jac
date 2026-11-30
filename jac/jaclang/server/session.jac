@@ -5,7 +5,6 @@ import from collections.abc { Generator }
 import from uuid { UUID }
 
 glob logger = logging.getLogger(__name__),
-     MAX_RETRIES = 5,
      PIN_ATTEMPTS = 20,
      FIRST_LOCK_WAIT = '250ms',
      SESSION_THREADS = 16,
@@ -39,6 +38,7 @@ glob logger = logging.getLogger(__name__),
          'unit_writes_recorded',
          'record_unit_writes',
          'transient_db_error',
+         'conflict_policy',
          'SCRATCH_ENV',
          'SCRATCH_OWNER_ENV',
          'RETENTION_ENV',
@@ -56,6 +56,9 @@ def unit_writes_recorded(key: str) -> bool;
 
 
 def transient_db_error(e: Exception) -> bool;
+
+
+def conflict_policy -> tuple[int, int];
 
 
 def record_unit_writes(key: str);
@@ -122,6 +125,7 @@ obj UnflushedAnchor {
     has anchor: Anchor,
         stored: (dict[str, object] | None),
         hash: int,
+        known: (RowState | None) = None,
         written: int = 0;
 }
 
@@ -162,6 +166,7 @@ obj Session(Memory) {
         _ro_units: int postinit,
         _ro_retry_raised: str | None postinit,
         _unit_stack: list[tuple[(str | None), bool]] postinit,
+        _rerun_threads: set[int] postinit,
         _snapshot_reads: set[UUID] postinit,
         _txn_gen: int postinit,
         _foreign_refs: set[UUID] postinit,
@@ -258,7 +263,9 @@ obj Session(Memory) {
     def _materialize(row: AnchorRow) -> (Anchor | None);
     def _load_edges(nd: NodeAnchor) -> list[EdgeAnchor];
     def _serialize(
-        anchor: Anchor, stored: (dict[str, object] | None) = None
+        anchor: Anchor,
+        stored: (dict[str, object] | None) = None,
+        known: (RowState | None) = None
     ) -> AnchorRow;
 
     def _forget_loaded -> None;

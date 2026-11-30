@@ -500,9 +500,10 @@ impl ServeSettings.validate -> list[str] {
 
 
 impl ServeSettings.warnings -> list[str] {
+    found: list[str] = [];
     lockout = self.auth.lockout;
     if in_cluster() and lockout.max_attempts > 0 and not self.proxy.trusted {
-        return [
+        found.append(
             "[serve.auth.lockout] counts failed logins per source address and "
             "identity, but [serve.proxy] trusted is empty in a cluster, so every "
             "caller arrives from the ingress address and the limit is per identity: "
@@ -510,9 +511,20 @@ impl ServeSettings.warnings -> list[str] {
             f"account's login for {lockout.window_seconds} seconds. List the "
             "ingress in [serve.proxy] trusted (JAC_SERVE_PROXY_TRUSTED), or set "
             "[serve.auth.lockout] max_attempts = 0."
-        ];
+        );
     }
-    return [];
+    behind_gateway = os.environ.get('JAC_SV_NAME', '').strip()
+        not in ('', '__gateway__');
+    if behind_gateway and self.timeouts.keepalive <= IDLE_TIMEOUT {
+        found.append(
+            f"[serve.timeouts] keepalive ({ENV_PREFIX}KEEPALIVE_TIMEOUT) is "
+            f"{self.timeouts.keepalive:g} s, not longer than the gateway's "
+            f"{IDLE_TIMEOUT:g} s idle connection limit, so this service can close "
+            "a connection just as the gateway reuses it and the forwarded call "
+            f"fails with 502. Set it above {IDLE_TIMEOUT:g} s."
+        );
+    }
+    return found;
 }
 
 

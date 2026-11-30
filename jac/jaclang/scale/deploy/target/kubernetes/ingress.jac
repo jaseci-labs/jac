@@ -7,35 +7,7 @@ obj IngressDeployer {
         kubectl: KubectlCluster = KubectlCluster();
 
     def _resolve_ingress_class(app_name: str, namespace: str) -> str;
-    def _ingress_path(
-        path: str, svc: str, port: int, path_type: str = 'Prefix'
-    ) -> dict[str, any];
-
     def _domain_rules(http_block: dict[str, any], domain: str) -> list[dict[str, any]];
-    def _wait_for_nginx_ready(
-        app_name: str, namespace: str, apps_v1: any, max_wait: int = 180
-    ) -> None;
-
-    def _deploy_ingress_resource(
-        app_name: str,
-        namespace: str,
-        ingress_class: str,
-        service_port: int,
-        grafana_enabled: bool,
-        networking_v1: any,
-        core_v1: any
-    );
-
-    def finish_ingress(
-        app_name: str,
-        namespace: str,
-        service_port: int,
-        grafana_enabled: bool,
-        apps_v1: any,
-        core_v1: any,
-        networking_v1: any
-    );
-
     def _install_cert_manager(
         app_name: str,
         namespace: str,
