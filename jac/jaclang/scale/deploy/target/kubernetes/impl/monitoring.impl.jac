@@ -2623,7 +2623,7 @@ impl MonitoringDeployer._claim_size(
     return smallest;
 }
 
-impl MonitoringDeployer._object_store -> dict[str, str] {
+impl MonitoringDeployer._object_store_written -> dict[str, str] {
     found: dict[str, str] = {};
     for key in [
         'object_store',
@@ -2636,7 +2636,32 @@ impl MonitoringDeployer._object_store -> dict[str, str] {
         value: any = getattr(self.k8s_config, f"monitoring_{key}");
         found[key] = '' if value is None else str(value).strip();
     }
+    return found;
+}
+
+impl MonitoringDeployer._object_store -> dict[str, str] {
+    found: dict[str, str] = self._object_store_written();
     return found if found['object_store'] else {};
+}
+
+impl MonitoringDeployer._warn_object_store_unused -> None {
+    written: dict[str, str] = self._object_store_written();
+    unused: list[str] = [
+        key
+        for (key, value) in written.items()
+        if value
+    ];
+    if written['object_store']
+        or not unused
+        or 'tempo' not in self._data_parts()
+        or not self.logger {
+        return;
+    }
+    self.logger.warn(
+        f"[scale.monitoring] {', '.join(unused)} set while object_store is empty, so "
+        "nothing is written to a bucket: Tempo keeps its trace blocks on its own "
+        "disk. Set object_store = \"s3\" to turn the bucket on."
+    );
 }
 
 impl MonitoringDeployer._object_store_problems -> list[str] {

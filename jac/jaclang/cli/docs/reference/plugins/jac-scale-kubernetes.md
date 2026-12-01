@@ -862,6 +862,7 @@ kubectl -n <namespace> create secret generic observability-s3 \
 - **The switch restarts Tempo once and hides what was on the other side.** After it, Tempo reads only the bucket, so up to 48 hours of traces written to the volume go out of view, and they are not cleaned from the volume. Switching back hides what is in the bucket in the same way.
 - **Tempo still keeps 48 hours.** The bucket makes those 48 hours survive the loss of the volume. It does not keep them longer.
 - **A setting that cannot be applied refuses the deploy:** an `object_store` other than `"s3"`, a bucket, region, URL, prefix or Secret name of the wrong form, a Secret that does not exist or lacks either key, and `object_store` without `storage_enabled`. A bucket that does not exist and keys the store rejects are not caught. Tempo then fails at startup and restarts in a loop while the deploy reports success, so check the pod after the first deploy with a bucket.
+- **The other keys do nothing while `object_store` is empty.** A bucket, region, URL, prefix or Secret set without `object_store = "s3"` is ignored, and the deploy warns with the keys it ignored.
 
 **Prometheus scrape targets:**
 

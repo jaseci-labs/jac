@@ -245,6 +245,15 @@ obj _Secrets {
 }
 
 
+obj _Heard {
+    has said: list[str] = [];
+
+    def warn(message: str) {
+        self.said.append(message);
+    }
+}
+
+
 test "with storage on, each data volume is a claim the pod can write to, the rollout cannot hang and the volume cannot fill" {
     for (component, spec, volume) in _data_pods(_stored(True)) {
         pod = spec["template"]["spec"];
@@ -543,6 +552,34 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
         True, _BUCKET | unused | {"tracing_enabled": False}
     )._object_store_problems()
         == [];
+    # A bucket setting with the switch left empty changes nothing, which reads
+    # like a bucket that is on, so the deploy says which keys it ignored.
+    for (written, ignored) in [
+        ({}, []),
+        (_BUCKET, []),
+        (
+            unused | {"monitoring_object_store_secret": "s3-keys"},
+            ["object_store_bucket", "object_store_secret"]
+        )
+    ] {
+        heard: any = _Heard();
+        target = _storage_target("168h", True, written);
+        target.logger = heard;
+        assert target._monitoring_settings_refusal("t", check_cluster=False) == "";
+        told = [
+            said
+            for said in heard.said
+            if "object_store" in said
+        ];
+        assert len(told) == (1 if ignored else 0) , (written, told);
+        assert all(key in told[0] for key in ignored) , (written, told);
+        assert not told or "object_store_region" not in told[0] , told;
+    }
+    unheard: any = _Heard();
+    untraced = _stored(True, unused | {"tracing_enabled": False});
+    untraced.logger = unheard;
+    untraced._warn_object_store_unused();
+    assert unheard.said == [] , unheard.said;
     # A Secret that is missing, or lacks a key, leaves the new pod unable to
     # start after Recreate has stopped the old one.
     named = _stored(

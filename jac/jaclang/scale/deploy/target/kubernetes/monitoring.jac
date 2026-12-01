@@ -73,7 +73,9 @@ obj MonitoringDeployer {
         capacity: (str | None), requested: (str | None), asked: str
     ) -> str;
 
+    def _object_store_written -> dict[str, str];
     def _object_store -> dict[str, str];
+    def _warn_object_store_unused -> None;
     def _object_store_problems -> list[str];
     def _object_store_secret_problem(namespace: str, core_v1: any) -> str;
     def _object_store_secret_version(namespace: str, core_v1: any) -> str;
