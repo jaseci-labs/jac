@@ -1,9 +1,16 @@
 import json;
 import re;
 import uuid;
-import from types { SimpleNamespace }
 
-glob _TOOL_PROTOCOL_HEADER = "# Calling tools";
+glob _TOOL_PROTOCOL_HEADER = "# Calling tools",
+     _CALL_MARKER = "<\\|?/?tool_call\\|?>",
+     _CALL_WRAPPERS: list[str] = [
+         "<tool_call>",
+         "</tool_call>",
+         "<|tool_call|>",
+         "```json",
+         "```"
+     ];
 
 def _render_tool(tool: object) -> str;
 

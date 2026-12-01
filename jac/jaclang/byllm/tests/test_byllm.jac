@@ -1312,22 +1312,89 @@ test "an async by llm() call runs end to end through its model" {
 }
 
 
-test "recover_tool_calls handles an object-shaped reply" {
+test "recover_tool_calls recovers a reply that is a tool call, not one that names a tool" {
+    # A reply is a call when it carries a tool-call marker, or when nothing but
+    # the call is left once wrapper tags and code fences are removed. Prose
+    # that only names a tool must come back untouched with no call, or the
+    # tool runs although the model never called it (#11009).
+    import json;
     import from jaclang.byllm.tool_protocol { recover_tool_calls }
     import from litellm { Message as ProviderMessage }
 
-    msg = ProviderMessage(
-        role="assistant",
-        content="<tool_call>{\"name\": \"get_count\", \"arguments\": {}}</tool_call>"
-    );
-    out = recover_tool_calls(msg, ["get_count", "finish_tool"]);
-    assert isinstance(out, dict) , "must return a dict the ReAct loop can read";
-    tcs = out.get("tool_calls");
-    assert tcs , "the text tool call must be recovered into tool_calls";
-    assert tcs[0].function.name == "get_count";
-    assert "<tool_call>" not in (out.get("content") or "") , (
-        "the consumed call text must be stripped from content"
-    );
+    tagged = "<tool_call>{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}</tool_call>";
+    cases: list[tuple[str, str, dict | None, str]] = [
+        ("tagged", tagged, {"page": "a"}, ""),
+        (
+            "tagged after a preamble",
+            "Checking now.\n" + tagged,
+            {"page": "a"},
+            "Checking now."
+        ),
+        (
+            "bare json",
+            "{\"name\": \"look\", \"arguments\": {\"page\": \"b\"}}",
+            {"page": "b"},
+            ""
+        ),
+        (
+            "fenced json",
+            "```json\n{\"name\": \"look\", \"arguments\": {\"page\": \"c\"}}\n```",
+            {"page": "c"},
+            ""
+        ),
+        (
+            "tool_calls envelope",
+            "{\"tool_calls\": [{\"function\": {\"name\": \"look\", \"arguments\": {\"page\": \"d\"}}}]}",
+            {"page": "d"},
+            ""
+        ),
+        ("bare call", "look(page=\"e\")", {"page": "e"}, ""),
+        (
+            "gemma special tokens",
+            "<|tool_call>call:look{page:<|\"|>f<|\"|>}<tool_call|>",
+            {"page": "f"},
+            None
+        ),
+        (
+            "prose naming a call",
+            "The page is fine. You could also run look(page=\"settings\") later.",
+            None,
+            "The page is fine. You could also run look(page=\"settings\") later."
+        ),
+        (
+            "prose naming a brace call",
+            "Use look{page: \"g\"} to inspect it.",
+            None,
+            "Use look{page: \"g\"} to inspect it."
+        ),
+        (
+            "prose quoting a json call",
+            "Example: {\"name\": \"look\", \"arguments\": {\"page\": \"h\"}} calls it.",
+            None,
+            "Example: {\"name\": \"look\", \"arguments\": {\"page\": \"h\"}} calls it."
+        )
+    ];
+    for (why, content, args, left) in cases {
+        out = recover_tool_calls(
+            ProviderMessage(role="assistant", content=content), ["look", "finish_tool"]
+        );
+        assert isinstance(out, dict) , f"{why}: must return a dict the ReAct loop can read";
+        tcs = out.get("tool_calls") or [];
+        if args is None {
+            assert not tcs , f"{why}: a reply that names a tool must not call it, got {tcs}";
+        } else {
+            assert len(tcs) == 1 , f"{why}: expected one recovered call, got {tcs}";
+            fn = tcs[0]["function"];
+            assert fn["name"] == "look" and json.loads(fn["arguments"]) == args , (
+                f"{why}: got {fn}"
+            );
+            assert json.loads(json.dumps(tcs))[0]["id"] == tcs[0]["id"] , (
+                f"{why}: the recovered call must survive JSON encoding for the next request"
+            );
+        }
+        text = out.get("content");
+        assert left is None or text == left , f"{why}: content became {text!r}";
+    }
 }
 
 

@@ -464,6 +464,7 @@ impl recover_tool_calls(
     if not isinstance(content, str) or not content {
         return msg;
     }
+    marked = re.search(_CALL_MARKER, content) is not None;
 
     stripped = content.replace("<|\"|>", "\"").replace("<|'|>", "'");
     stripped = re.sub("<\\|[a-z_]+>[a-z]*", "", stripped);
@@ -477,6 +478,14 @@ impl recover_tool_calls(
     }
     call = _extract_first_tool_call(content, names);
     if call is None {
+        return msg;
+    }
+    rest = content.replace(str(call["raw"]), "");
+    for tag in _CALL_WRAPPERS {
+        rest = rest.replace(tag, "");
+    }
+    rest = rest.strip();
+    if rest and not marked {
         return msg;
     }
     args_raw = call.get("arguments");
@@ -493,20 +502,13 @@ impl recover_tool_calls(
             args = {};
         }
     }
-    tool_call = SimpleNamespace(
-        id="call_" + uuid.uuid4().hex[:12],
-        type="function",
-        function=SimpleNamespace(name=str(call["name"]), arguments=json.dumps(args))
-    );
-    msg["tool_calls"] = [tool_call];
-
-    raw = call.get("raw");
-    if isinstance(raw, str) and raw {
-        cleaned = str(content).replace(raw, "");
-        for tag in ["<tool_call>", "</tool_call>", "<|tool_call|>", "```json", "```"] {
-            cleaned = cleaned.replace(tag, "");
+    msg["tool_calls"] = [
+        {
+            "id": "call_" + uuid.uuid4().hex[:12],
+            "type": "function",
+            "function": {"name": str(call["name"]), "arguments": json.dumps(args)}
         }
-        msg["content"] = cleaned.strip();
-    }
+    ];
+    msg["content"] = rest;
     return msg;
 }
