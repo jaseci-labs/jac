@@ -25,7 +25,8 @@ Covers:
   22. _should_parallelize: default OFF, env var, per-call overrides
   23. make_model_params: tool description annotations + finish_tool untagged
   24. make_model_params: scheduling hint injection gating
-  25. Caller contextvars reach tools on every dispatch path, without cross-talk
+  25. Caller contextvars and the tool's own call id reach tools on every dispatch path,
+      without cross-talk
 """
 
 import contextvars;
@@ -48,7 +49,7 @@ import from jaclang.byllm.parallel {
 }
 import from jaclang.byllm.types { Message, MessageRole, Tool, MockToolCall }
 import from jaclang.byllm.llm { BaseLLM }
-import from jaclang.byllm.lib { Model }
+import from jaclang.byllm.lib { Model, current_tool_call_id }
 import from jaclang.byllm.config_loader { reset_byllm_config, get_byllm_config }
 import from support { mk_run }
 
@@ -753,7 +754,7 @@ test "parallel_hint=False suppresses hint even when parallel is on" {
 }
 
 # ---------------------------------------------------------------------------
-# 25. Caller context reaches tools on every dispatch path
+# 25. Caller context and the call id reach tools on every dispatch path
 # ---------------------------------------------------------------------------
 glob _PROBE_VAR: contextvars.ContextVar = contextvars.ContextVar(
          "byllm_probe", `default="<unset>"
@@ -765,38 +766,72 @@ def _ctx_probe -> str {
 }
 
 
-test "tools observe the caller's contextvars on every dispatch path" {
-    # Three paths reach a tool: inline (1 call), the worker pool (2+ calls) and
-    # the _call_sync timeout thread. Only the first inherits context for free.
+def _id_probe -> str {
+    return f"{_PROBE_VAR.get()}|{current_tool_call_id()}";
+}
+
+
+async def _id_probe_async -> str {
+    return f"{_PROBE_VAR.get()}|{current_tool_call_id()}";
+}
+
+
+def _id_probe_nested -> str {
+    inner = list(
+        dispatch_batch(
+            [MockToolCall(tool=_id_probe, args={}, call_id="inner").to_tool_call()]
+        )
+    );
+    return f"{inner[0][1].content}>{_PROBE_VAR.get()}|{current_tool_call_id()}";
+}
+
+
+def _probe_call(func: any, call_id: str, timeout: float | None = None) -> any {
+    tc = MockToolCall(tool=func, args={}, call_id=call_id).to_tool_call();
+    tool: any = tc.tool;
+    tool.timeout_sec = timeout;
+    return tc;
+}
+
+
+test "tools observe the caller's contextvars and their own call id on every dispatch path" {
+    # Paths that reach a tool: inline (1 call), the worker pool (2+ calls), the
+    # _call_sync timeout thread and asyncio.run for async tools. Only inline
+    # inherits context for free; each tool must also see its own call id, and a
+    # nested dispatch must hand the outer id back.
+    sync = "caller-value|{}";
+    cases: list[tuple[str, list[tuple[any, str, any]], dict[str, str]]] = [
+        ("inline", [(_id_probe, "c1", None)], {"c1": sync.format("c1")}),
+        ("inline async", [(_id_probe_async, "c1", None)], {"c1": sync.format("c1")}),
+        (
+            "pool",
+            [(_id_probe, "c1", None), (_id_probe, "c2", None)],
+            {"c1": sync.format("c1"), "c2": sync.format("c2")}
+        ),
+        (
+            "pool async",
+            [(_id_probe_async, "c1", None), (_id_probe_async, "c2", None)],
+            {"c1": sync.format("c1"), "c2": sync.format("c2")}
+        ),
+        ("timeout thread", [(_id_probe, "c1", 5.0)], {"c1": sync.format("c1")}),
+        (
+            "nested dispatch",
+            [(_id_probe_nested, "outer", None)],
+            {"outer": f"{sync.format('inner')}>{sync.format('outer')}"}
+        )
+    ];
     token = _PROBE_VAR.set("caller-value");
     try {
-        inline = list(
-            dispatch_batch([MockToolCall(tool=_ctx_probe, args={}).to_tool_call()])
-        );
-        assert "caller-value" in inline[0][1].content;
-
-        pooled = list(
-            dispatch_batch(
-                [
-                    MockToolCall(tool=_ctx_probe, args={}).to_tool_call(),
-                    MockToolCall(tool=_ctx_probe, args={}).to_tool_call()
-                ]
-            )
-        );
-        assert len(pooled) == 2;
-        for r in pooled {
-            assert "caller-value" in r[1].content , f"pool lost context: {r[
-                1
-            ].content}";
+        failures: list[str] = [];
+        for (label, calls, expected) in cases {
+            batch = [_probe_call(f, cid, t) for (f, cid, t) in calls];
+            got = {r[0].call_id: r[1].content for r in dispatch_batch(batch)};
+            if got != expected {
+                failures.append(f"{label}: got {got}, expected {expected}");
+            }
         }
-
-        timed = MockToolCall(tool=_ctx_probe, args={}).to_tool_call();
-        _timed_tool: any = timed.tool;
-        _timed_tool.timeout_sec = 5.0;
-        result = list(dispatch_batch([timed]));
-        assert "caller-value" in result[0][1].content , (
-            f"timeout thread lost context: {result[0][1].content}"
-        );
+        assert not failures , "\n".join(failures);
+        assert current_tool_call_id() == "";
     } finally {
         _PROBE_VAR.reset(token);
     }

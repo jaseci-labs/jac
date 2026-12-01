@@ -39,6 +39,7 @@ glob `by = JacRuntime.`by,
          'register_agent_callback',
          'register_llm_call_hook',
          'unregister_llm_call_hook',
+         'current_tool_call_id',
          'dispatch_batch',
          'mark_serialize'
      ];
