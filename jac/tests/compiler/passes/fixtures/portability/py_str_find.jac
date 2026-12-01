@@ -16,3 +16,9 @@ def use_str_find {
     k = s.find(pat, 2);
     print(i, j, k);
 }
+
+# an untyped receiver: the pass cannot resolve .find, so the string-argument
+# rule is what keeps it quiet
+def scan_untyped(src: any, needle: str) -> int {
+    return src.find(needle) + src.find("x");
+}
