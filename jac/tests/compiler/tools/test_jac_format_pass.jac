@@ -14,36 +14,27 @@ glob FIXTURES = os.path.join(JAC_ROOT, "tests", "compiler", "tools", "fixtures")
 def compare_files(
     original_file: str, formatted_file: str | None = None, auto_lint: bool = False
 ) {
-    try {
-        with open(original_file) as file {
-            original_file_content = file.read();
+    with open(original_file) as file {
+        original_file_content = file.read();
+    }
+    if formatted_file is None {
+        prog = JacProgram.jac_file_formatter(original_file, auto_lint=auto_lint);
+        formatted_content = prog.mod.main.gen.jac;
+    } else {
+        with open(formatted_file) as file {
+            formatted_content = file.read();
         }
-        if formatted_file is None {
-            prog = JacProgram.jac_file_formatter(original_file, auto_lint=auto_lint);
-            formatted_content = prog.mod.main.gen.jac;
-        } else {
-            with open(formatted_file) as file {
-                formatted_content = file.read();
-            }
-        }
-        diff = "\n".join(
-            unified_diff(
-                original_file_content.splitlines(),
-                formatted_content.splitlines(),
-                fromfile="original",
-                tofile="formatted" if formatted_file is None else formatted_file,
-            )
-        );
-        if diff {
-            print(f"Differences found in comparison:\n{diff}");
-            raise AssertionError("Files differ after formatting.");
-        }
-    } except FileNotFoundError {
-        print(f"File not found: {original_file} or {formatted_file}");
-        raise;
-    } except Exception as e {
-        print(f"Error comparing files: {e}");
-        raise;
+    }
+    diff = "\n".join(
+        unified_diff(
+            original_file_content.splitlines(),
+            formatted_content.splitlines(),
+            fromfile="original",
+            tofile="formatted" if formatted_file is None else formatted_file,
+        )
+    );
+    if diff {
+        raise AssertionError(f"Files differ after formatting:\n{diff}");
     }
 }
 
@@ -80,7 +71,7 @@ test "each formatter fixture formats to itself" {
             off[name] = str(err);
         }
     }
-    assert not off , off;
+    assert not off , "\n\n".join(f"{n}:\n{d}" for (n, d) in off.items());
 }
 
 test "each source formats to its expected text, idempotently" {
