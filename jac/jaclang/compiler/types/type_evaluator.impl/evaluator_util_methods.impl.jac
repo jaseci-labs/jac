@@ -9,6 +9,11 @@ impl TypeEvaluator._try_resolve_forward_ref(
     if not scope {
         return None;
     }
+    # A forward ref that is not a bare name ("Box[int]", "mod.Cls", "A | None")
+    # is parsed as a type expression; looking it up as one name would fail.
+    if not name.isidentifier() {
+        return self._resolve_string_type_expr(name, scope);
+    }
     symbol = lookup_symtab(scope, name, self.builtins_module);
     if not symbol {
         return None;
