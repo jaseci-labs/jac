@@ -11,6 +11,7 @@ import asyncio;
 import socket;
 import struct;
 import threading;
+import time;
 import from jaclang.server.serving.client {
     ClientConnectionError,
     ClientRequestNotSent,
@@ -20,6 +21,18 @@ import from jaclang.server.serving.client {
     request_sync,
     post_stream_aware_sync
 }
+import from jaclang.server.serving.client {
+    IDLE_TIMEOUT,
+    MAX_CONNECTION_AGE,
+    MAX_IDLE_PER_ORIGIN,
+    _PooledConn,
+    _idle_pool,
+    _release,
+    _take_idle
+}
+import from jaclang.server.serving.app { ServingApp }
+import from jaclang.server.serving.endpoint { HTTPMethod, JEndPoint }
+import from jaclang.server.serving.server { ServingServer }
 
 
 def _closed_port -> int {
@@ -175,6 +188,71 @@ test "retry-unsafe types are not OSErrors" {
     assert issubclass(ClientReadTimeout, ClientRequestSent);
     assert issubclass(ClientRequestSent, ClientConnectionError);
     assert issubclass(ClientRequestNotSent, ClientConnectionError);
+}
+
+
+async def _pooled_pair(origin: tuple[str, str, int]) -> tuple[any, any] {
+    (ours, peer) = socket.socketpair();
+    (reader, writer) = await asyncio.open_connection(sock=ours);
+    conn = _PooledConn(
+        origin=origin, reader=reader, writer=writer, opened=time.monotonic()
+    );
+    return (conn, peer);
+}
+
+
+async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
+    origin = ("http", "svc", 80);
+    peers: list[any] = [];
+    if scenario == "pool full" {
+        for _ in range(MAX_IDLE_PER_ORIGIN) {
+            (other, other_peer) = await _pooled_pair(origin);
+            peers.append(other_peer);
+            _release(other);
+        }
+    }
+    (conn, peer) = await _pooled_pair(origin);
+    peers.append(peer);
+    if scenario == "too old" {
+        conn.opened -= MAX_CONNECTION_AGE;
+    }
+    _release(conn);
+    if scenario == "idle too long" {
+        conn.idle_since -= IDLE_TIMEOUT;
+    } elif scenario == "unread bytes" {
+        peer.sendall(b"x");
+    } elif scenario == "peer closed" {
+        peer.close();
+    }
+    await asyncio.sleep(0.05);
+    taken = _take_idle(("http", "other", 80) if scenario == "other origin" else origin);
+    closed = conn.writer.is_closing();
+    leftovers = [conn] + [c for bucket in _idle_pool().values() for c in bucket];
+    if taken is not None {
+        leftovers.append(taken);
+    }
+    for c in leftovers {
+        c.writer.close();
+    }
+    for p in peers {
+        p.close();
+    }
+    return (taken is conn, closed);
+}
+
+
+test "the idle pool hands back only clean, recent connections" {
+    cases: dict[str, tuple[bool, bool]] = {
+        "fresh": (True, False),
+        "idle too long": (False, True),
+        "too old": (False, True),
+        "unread bytes": (False, True),
+        "peer closed": (False, True),
+        "other origin": (False, False),
+        "pool full": (False, True)
+    };
+    outcomes = {scenario: asyncio.run(_pool_outcome(scenario)) for scenario in cases};
+    assert outcomes == cases , outcomes;
 }
 
 
@@ -415,6 +493,203 @@ test "bodiless responses end at the head" {
             }
         } except asyncio.TimeoutError {
             failures.append(f"{name}: client kept waiting for a body");
+        } finally {
+            _stop_server(srv, held);
+        }
+    }
+    assert not failures , "\n".join(failures);
+}
+
+
+def _pong -> dict[str, any] {
+    return {"ok": True};
+}
+
+
+def _large -> str {
+    return "x" * 100000;
+}
+
+
+def _ticks -> Iterator[str] {
+    yield "ok";
+}
+
+
+def _app -> ServingApp {
+    app = ServingApp();
+    app.add_endpoint(JEndPoint(method=HTTPMethod.GET, path="/ping", callback=_pong));
+    app.add_endpoint(JEndPoint(method=HTTPMethod.GET, path="/large", callback=_large));
+    app.add_endpoint(JEndPoint(method=HTTPMethod.GET, path="/ticks", callback=_ticks));
+    return app;
+}
+
+
+async def _shelves_after(
+    port: int, method: str, path: str, mode: str
+) -> tuple[list[int], list[list[int]]] {
+    statuses: list[int] = [];
+    seen: list[any] = [];
+    shelves: list[list[int]] = [];
+    for i in range(2) {
+        resp: any = await arequest(
+            method,
+            f"http://127.0.0.1:{port}{path}",
+            headers={"Connection": "close"} if mode == "close" and i == 1 else None,
+            timeout=5.0,
+            stream=mode in ("stream", "partial"),
+            keep_alive=mode != "off"
+        );
+        if mode in ("stream", "partial") {
+            async for _ in resp.aiter_raw() {
+                if mode == "partial" {
+                    break;
+                }
+            }
+            await resp.aclose();
+        }
+        statuses.append(resp.status_code);
+        bucket = _idle_pool().get(("http", "127.0.0.1", port), []);
+        seen.extend(
+            conn
+            for conn in bucket
+            if all(conn is not s for s in seen)
+        );
+        shelves.append([[s is conn for s in seen].index(True) for conn in bucket]);
+    }
+    for conn in seen {
+        conn.writer.close();
+    }
+    return (statuses, shelves);
+}
+
+
+test "the client reuses a connection only after a complete keep-alive reply" {
+    cases: list[tuple[str, str, str, str, int, list[list[int]]]] = [
+        ("body read in full", "GET", "/ping", "body", 0, [[0], [0]]),
+        ("HEAD reply", "HEAD", "/ping", "body", 0, [[0], [0]]),
+        ("stream read to the end", "GET", "/ping", "stream", 0, [[0], [0]]),
+        ("chunked stream read to the end", "GET", "/ticks", "stream", 0, [[0], [0]]),
+        ("stream closed early", "GET", "/large", "partial", 0, [[], []]),
+        ("server closes at its budget", "GET", "/ping", "body", 2, [[0], []]),
+        ("caller asks to close", "GET", "/ping", "close", 0, [[0], [0]]),
+        ("keep-alive not requested", "GET", "/ping", "off", 0, [[], []])
+    ];
+    failures: list[str] = [];
+    for (name, method, path, mode, budget, shelves) in cases {
+        server = ServingServer(
+            app=_app(), host="127.0.0.1", port=0, request_budget=budget
+        );
+        stop = server.serve_background();
+        try {
+            outcome: any = asyncio.run(
+                _shelves_after(server.bound_port, method, path, mode)
+            );
+            if outcome != ([200, 200], shelves) {
+                failures.append(f"{name}: got {outcome!r}, expected {shelves!r}");
+            }
+        } finally {
+            try {
+                stop();
+            } except RuntimeError {}
+        }
+    }
+    assert not failures , "\n".join(failures);
+}
+
+
+glob _OK: bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+
+def _answer_then(action: str, listener: list[any]) -> any {
+    def handle(conn: any) {
+        if conn.recv(65536) and action != "drop fresh" {
+            conn.sendall(_OK);
+            if conn.recv(65536) and action == "stall" {
+                conn.recv(65536);
+            }
+        }
+        if action == "refuse" {
+            listener[0].close();
+        }
+        conn.close();
+    }
+    return handle;
+}
+
+
+async def _outcomes(port: int, methods: list[str]) -> list[any] {
+    outcomes: list[any] = [];
+    for method in methods {
+        try {
+            resp: any = await arequest(
+                method, f"http://127.0.0.1:{port}/x", timeout=1.0, keep_alive=True
+            );
+            outcomes.append(resp.body);
+        } except ClientConnectionError as e {
+            outcomes.append(type(e));
+        }
+    }
+    for conn in _idle_pool().pop(("http", "127.0.0.1", port), []) {
+        conn.writer.close();
+    }
+    return outcomes;
+}
+
+
+test "a dead pooled connection is retried only for safe methods" {
+    cases: list[tuple[str, list[str], str, list[any], int]] = [
+        ("GET is retried", ["GET", "GET"], "drop", [b"ok", b"ok"], 2),
+        (
+            "POST is not replayed",
+            ["GET", "POST"],
+            "drop",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        ("PUT is not replayed", ["GET", "PUT"], "drop", [b"ok", ClientRequestSent], 1),
+        (
+            "DELETE is not replayed",
+            ["GET", "DELETE"],
+            "drop",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        (
+            "GET whose retry cannot reconnect",
+            ["GET", "GET"],
+            "refuse",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        (
+            "GET dropped on a fresh connection",
+            ["GET"],
+            "drop fresh",
+            [ClientRequestSent],
+            1
+        ),
+        (
+            "pooled GET that times out",
+            ["GET", "GET"],
+            "stall",
+            [b"ok", ClientReadTimeout],
+            1
+        )
+    ];
+    failures: list[str] = [];
+    for (name, methods, action, expected, connections) in cases {
+        listener: list[any] = [];
+        (srv, held, port) = _start_server(_answer_then(action, listener));
+        listener.append(srv);
+        try {
+            outcomes = asyncio.run(_outcomes(port, methods));
+            if outcomes != expected or len(held) != connections {
+                failures.append(
+                    f"{name}: outcomes={outcomes!r} connections={len(held)}, "
+                    f"expected {expected!r} over {connections}"
+                );
+            }
         } finally {
             _stop_server(srv, held);
         }

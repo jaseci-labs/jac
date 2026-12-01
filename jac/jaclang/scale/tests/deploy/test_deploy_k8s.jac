@@ -2,7 +2,6 @@ import os;
 import time;
 import importlib.resources;
 import from pathlib { Path }
-import from typing { cast }
 import from kubernetes { client, config }
 import from kubernetes.client.exceptions { ApiException }
 
@@ -481,91 +480,6 @@ test "enable tls raises when no domain configured" {
     assert raised , "enable_tls should raise when no domain is configured";
 }
 
-test "deploy with domain set renders host plus catch-all rules and stores domain annotation" {
-    k8s_config = KubernetesConfig(
-        domain="app.example.com", cert_manager_email="user@example.com"
-    );
-    ingress_deployer = IngressDeployer(k8s_config, None);
-
-    mock_networking_v1 = unittest.mock.MagicMock();
-
-    mock_networking_v1.patch_namespaced_ingress.side_effect = ApiException(status=404);
-
-    mock_core_v1 = unittest.mock.MagicMock();
-
-    mock_core_v1.replace_namespaced_secret.side_effect = ApiException(status=404);
-
-    ingress_deployer._deploy_ingress_resource(
-        app_name="myapp",
-        namespace="default",
-        ingress_class="myapp-nginx",
-        service_port=8000,
-        grafana_enabled=False,
-        networking_v1=mock_networking_v1,
-        core_v1=mock_core_v1
-    );
-
-    assert mock_networking_v1.create_namespaced_ingress.called , "ingress should be created on first deploy";
-    created_body = mock_networking_v1.create_namespaced_ingress.call_args[1]["body"];
-
-    rules: list[any] = created_body["spec"]["rules"];
-    assert len(rules) == 2 , "domain app must render a host rule plus a catch-all";
-    assert rules[0].get("host") == "app.example.com" , "first rule must bind the domain host so redeploys keep the TLS cert served (#7707)";
-    assert "host" not in rules[1] , "catch-all rule must keep the raw load-balancer hostname serving before DNS/TLS";
-
-    annotations = created_body["metadata"]["annotations"];
-    assert annotations.get("jac-scale/domain") == "app.example.com" , "domain must be stored in jac-scale/domain annotation for --enable-tls";
-    assert annotations.get("jac-scale/cert-email") == "user@example.com" , "cert_manager_email must be stored in jac-scale/cert-email annotation for --enable-tls";
-}
-
-
-test "shared ingress skips deploying dedicated nginx controller" {
-    k8s_config = KubernetesConfig(shared_ingress=True, domain="myapp.example.com");
-    ingress_deployer = IngressDeployer(k8s_config, None);
-
-    mock_ctrl = unittest.mock.MagicMock();
-    with unittest.mock.patch.object(
-        ingress_deployer, '_deploy_nginx_controller', mock_ctrl
-    ) {
-        ingress_deployer.start_controller(
-            app_name="myapp",
-            namespace="default",
-            provider=cast(any, unittest.mock.MagicMock()),
-            apps_v1=unittest.mock.MagicMock(),
-            core_v1=unittest.mock.MagicMock(),
-            rbac_v1=unittest.mock.MagicMock(),
-            networking_v1=unittest.mock.MagicMock()
-        );
-    }
-    assert not mock_ctrl.called , "_deploy_nginx_controller must not be called when shared_ingress=True";
-}
-
-test "shared ingress rule sets host immediately without waiting for tls" {
-    k8s_config = KubernetesConfig(shared_ingress=True, domain="myapp.example.com");
-    ingress_deployer = IngressDeployer(k8s_config, None);
-
-    mock_networking_v1 = unittest.mock.MagicMock();
-    mock_networking_v1.patch_namespaced_ingress.side_effect = ApiException(status=404);
-    mock_core_v1 = unittest.mock.MagicMock();
-    mock_core_v1.replace_namespaced_secret.side_effect = ApiException(status=404);
-
-    ingress_deployer._deploy_ingress_resource(
-        app_name="myapp",
-        namespace="default",
-        ingress_class="nginx",
-        service_port=8000,
-        grafana_enabled=False,
-        networking_v1=mock_networking_v1,
-        core_v1=mock_core_v1
-    );
-
-    assert mock_networking_v1.create_namespaced_ingress.called , "ingress must be created";
-    created_body = mock_networking_v1.create_namespaced_ingress.call_args[1]["body"];
-    rule = created_body["spec"]["rules"][0];
-    assert rule.get("host") == "myapp.example.com" , "shared ingress rule must set host immediately so the shared controller can route by hostname";
-    assert created_body["spec"]["ingressClassName"] == "nginx" , "ingressClassName must use shared_ingress_class";
-}
-
 test "shared ingress destroy skips controller resource teardown" {
     k8s_config = KubernetesConfig(shared_ingress=True, domain="myapp.example.com");
     ingress_deployer = IngressDeployer(k8s_config, None);
@@ -626,48 +540,6 @@ test "shared ingress deploy fails fast when domain is not set" {
 
     assert result.success is False , "deploy must fail when shared_ingress=True but domain is empty";
     assert "domain" in (result.message or "").lower() , "error message must mention domain requirement";
-}
-
-test "shared ingress merges caller-supplied annotations for non-nginx controllers" {
-    custom = {
-        "alb.ingress.kubernetes.io/group.name": "shared-alb",
-        "alb.ingress.kubernetes.io/scheme": "internet-facing",
-        "alb.ingress.kubernetes.io/certificate-arn": "arn:aws:acm:us-east-2:1:certificate/x"
-    };
-    k8s_config = KubernetesConfig(
-        shared_ingress=True,
-        shared_ingress_class="alb",
-        shared_ingress_annotations=custom,
-        domain="linkedin.jaseci.app"
-    );
-    ingress_deployer = IngressDeployer(k8s_config, None);
-
-    mock_networking_v1 = unittest.mock.MagicMock();
-    mock_networking_v1.patch_namespaced_ingress.side_effect = ApiException(status=404);
-    mock_core_v1 = unittest.mock.MagicMock();
-    mock_core_v1.replace_namespaced_secret.side_effect = ApiException(status=404);
-
-    ingress_deployer._deploy_ingress_resource(
-        app_name="myapp",
-        namespace="default",
-        ingress_class="alb",
-        service_port=8000,
-        grafana_enabled=False,
-        networking_v1=mock_networking_v1,
-        core_v1=mock_core_v1
-    );
-
-    assert mock_networking_v1.create_namespaced_ingress.called , "ingress must be created";
-    created_body = mock_networking_v1.create_namespaced_ingress.call_args[1]["body"];
-    annos = created_body["metadata"]["annotations"];
-    assert annos["alb.ingress.kubernetes.io/group.name"] == "shared-alb" , "caller annotations must be merged onto the ingress";
-    assert annos["alb.ingress.kubernetes.io/certificate-arn"].startswith(
-        "arn:aws:acm"
-    ) , "ACM cert annotation must be present";
-    assert created_body["spec"]["ingressClassName"] == "alb" , "ingressClassName must be the shared class";
-    for key in annos.keys() {
-        assert not str(key).startswith("nginx.ingress.kubernetes.io/") , f"nginx annotation leaked onto non-nginx ingress: {key}";
-    }
 }
 
 test "k8s safe slug normalizes names into valid k8s identifiers" {

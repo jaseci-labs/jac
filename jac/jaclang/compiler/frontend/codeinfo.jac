@@ -132,6 +132,8 @@ def native_display_text(text: str) -> str;
 
 def native_def_symbol(name: str) -> str;
 
+def native_body_symbol(symbol: str) -> str;
+
 def module_dotted_name(mod_path: str, mod_name: str = "") -> str;
 
 def native_unit_root(directory: str) -> (str | None);
@@ -222,6 +224,19 @@ glob NATIVE_ERASED_IMPORTS: dict[str, frozenset[str]] = {
              | NATIVE_ERASED_IDENTITY_CALLS
              | NATIVE_ERASED_TYPE_MARKERS
              | NATIVE_ERASED_ANNOTATIONS
+     };
+
+glob NATIVE_PYTHON_ONLY_BUILTINS: set[str] = {
+         "breakpoint",
+         "compile",
+         "eval",
+         "exec",
+         "globals",
+         "locals",
+         "testfail",
+         "testraises",
+         "testskip",
+         "vars"
      };
 
 def native_erased_import_names(module_name: str, names: list[str]) -> bool;
