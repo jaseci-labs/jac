@@ -132,6 +132,14 @@ test "editing the module invalidates its cached artifact" {
     assert again is not None and "section" in again.js , (
         "the program that built the module served its pre-edit JS"
     );
+    warm = JacProgram();
+    (_, compiled) = _compiled_for(warm, widget);
+    assert compiled == [] , f"expected a warm cache hit, compiled {compiled}";
+    _edit(widget, _WIDGET_SRC);
+    reverted = _client_artifact(warm, widget);
+    assert reverted is not None and "section" not in reverted.js , (
+        "a program that loaded the JS from the cache served it after an edit"
+    );
     (_, widget) = _project();
     edits: list[str] = [];
     install = ModuleHub.install;

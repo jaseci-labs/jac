@@ -871,6 +871,12 @@ impl JacCompiler._get_client_artifact(
         actual_program.invalidate_module(full_target);
     }
     previous = actual_program.hub.client_artifacts.get(full_target);
+    observed: (tuple[tuple[str, int, int, int], ...] | None) = None;
+    if previous is None {
+        try {
+            observed = actual_program.hub.signature(full_target);
+        } except OSError {}
+    }
     stored = cached_client_artifact(full_target) if previous is None else None;
     seen = previous if previous is not None else stored;
     if seen is not None and not JacCompiler._client_deps_fresh(seen) {
@@ -899,6 +905,9 @@ impl JacCompiler._get_client_artifact(
     if held is not None {
         if client_artifact_current(held) {
             actual_program.hub.client_artifacts[full_target] = held;
+            if held is stored and observed is not None {
+                actual_program.hub.stamp(full_target, observed);
+            }
             return held;
         }
         actual_program.hub.client_artifacts.pop(full_target, None);
