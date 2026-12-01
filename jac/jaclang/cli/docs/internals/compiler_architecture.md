@@ -201,14 +201,7 @@ light edge works on a view (`light_edge_view`).
 
 Every module parses through the staged front end: the lexer and parser in
 `compiler/frontend/parser/`, then the ir-gen schedule pass by pass. The
-native scope (`compiler/native_scope.jac`) names the compiler modules the
-kernel links; each is a native unit whose interface (`SEC_NIFACE`) and
-object (`SEC_NOBJ`, materialized on demand) live in its module JIR, and `libjac_compiler` is the
-link plan's artifact over them (`compiler/backends/native/link_plan.jac`),
-resolved by `kernel_resolve.jac`. The kernel analyzes (`jc_analyze`) and
-compiles (`jc_compile`) whole modules from a snapshot of the inputs the host
-sends, and returns diagnostics and compile products as records; see
-`compiler/README.md` for the boundary.
+compiler itself always runs as Python bytecode.
 
 ---
 
@@ -220,14 +213,13 @@ native placement comes from a forced codespace or the placement solver's
 verdict. Every other plain `.jac` module goes through placement inference
 instead.
 
-The coercion helpers live in
-[`compiler.jac:_coerce_module`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/pipeline.jac#L250)
-and two wrappers around it:
+`JacProgram.parse_source` applies a declared codespace by calling
+`Module.set_code_context`:
 
-| Helper | Triggered by | What it does |
-|--------|--------------|--------------|
-| `_coerce_client_module` | `.jac` extension | Marks the module's nodes `CodeContext.CLIENT` |
-| `_coerce_native_module` | Forced placement (`CompileOptions(force_codespace='native')` -- set by `jac build <file> --native` -- or an AOT build under the native default codespace), else a passing placement-solver verdict | Marks the module's nodes `CodeContext.NATIVE` |
+| Codespace | Triggered by | What it does |
+|-----------|--------------|--------------|
+| `client` | `.jac` extension | Marks the module's nodes `CodeContext.CLIENT` |
+| `native` | Forced placement (`CompileOptions(force_codespace='native')` -- set by `jac build <file> --native` -- or an AOT build under the native default codespace), else a passing placement-solver verdict | Marks the module's nodes `CodeContext.NATIVE` |
 
 From this point on, every declaration carries a `CodeContext` enum value that
 downstream passes use to dispatch to the correct backend.
@@ -322,15 +314,8 @@ interfaces is checked (`E5116`). A refusal only the backend can see places
 the module on the server in place (`settle_native_module`): the tree was
 typed for no codespace, so the Python backend, which runs after the native
 one in the same schedule, emits it as it is. A backend exception is a
-compiler error (E9003, which blocks the module: neither its bytecode nor the
-JCIR the kernel hands the host survives it) and is never absorbed as a
-refusal, and so is a native unit the host fails to link after the kernel
-lowered it. Once the kernel is loaded its answer is final: the host compiles a
-program itself only when the program reaches something only the host can
-answer (`host_deferred`: another copy of the compiler, a native stdlib module
-the kernel has no interface for, third-party Python source). A kernel crash,
-or a kernel answer with no unit and no error, is an error, never a reason to
-compile the program again on the host. Nothing about a
+compiler error (E9003, which blocks the module) and is never absorbed as a
+refusal, and so is a native unit that fails to link. Nothing about a
 placement is stored between compiles beyond each module's summary.
 
 Between client and server code the same boundary rule judges what a request
@@ -400,8 +385,7 @@ on every compile's critical path, the ANALYSIS spec's `precheck` calls
 
 Every pass declares its contract on its own class:
 `static has contract: PassContract = PassContract(requires=..., provides=...)`,
-naming the `AnalysisFact`s it needs and supplies, and `kernel_safe=True` for
-the passes the native kernel runs while it parses. A scheduled pass with no
+naming the `AnalysisFact`s it needs and supplies. A scheduled pass with no
 contract is a scheduling error, and a schedule whose pass requires a fact no
 earlier pass or recorded fact provides is rejected before any pass runs.
 
@@ -410,8 +394,7 @@ One table, `PRODUCTS` in `pipeline.jac`, defines every schedule. Each
 the compiler can compile its own passes), its `bootstrap` variant, the
 modules it `loads`, the products whose tier it shares (`tier_with`), its
 import fallback, and whether a finished task is reused (`cached`). The
-facts a product guarantees are derived from its passes' contracts, and the
-kernel's early passes are the IR product's kernel-safe passes.
+facts a product guarantees are derived from its passes' contracts.
 
 There is one way to run passes: `require(program, module, product)`. It
 satisfies the product's needs first, resolves its schedule, and runs each
@@ -575,21 +558,19 @@ invisible to the Python codegen and vice versa.
 
 | Pass | Source | Output |
 |------|--------|--------|
-| `JcirGenPass` | [`compiler/passes/jcir_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/jcir_gen_pass.jac) (+ [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/impl/jcir_gen_pass.impl.jac)) | The compact codegen IR container (`module.gen.jcir`) |
-| `JcirBytecodeGenPass` | [`compiler/passes/jcir_bc_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/jcir_bc_gen_pass.jac) (+ [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/impl/jcir_bc_gen_pass.impl.jac)) | Python `ast.Module`, unparsed source, and `types.CodeType` via `compile()` |
+| `JcirGenPass` | [`compiler/backends/py/jcir_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/jcir_gen_pass.jac) (+ [impl](https://github.com/Jaseci-Labs/jaseci/tree/main/jac/jaclang/compiler/backends/py/jcir_gen_pass.impl)) | The module's Python `ast.Module` (`module.gen.py_tree`) |
+| `JcirBytecodeGenPass` | [`compiler/backends/py/jcir_bc_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/jcir_bc_gen_pass.jac) (+ [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/impl/jcir_bc_gen_pass.impl.jac)) | `module.gen.py_ast` and `types.CodeType` bytecode via `compile()` |
 
-`JcirGenPass` makes every lowering decision -- it just writes container
-opcodes instead of building `ast` objects directly. The container format is
-declared in [`compiler/driver/codegen_ir.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/codegen_ir.jac);
-`JcirBytecodeGenPass` is a thin seat over `transcribe` and `compile_ir` in
-[`compiler/driver/codegen_shim.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/codegen_shim.jac),
-which rebuild the Python AST, source, and code object from the container
-bytes.
+`JcirGenPass` makes every lowering decision. It builds a recipe tree of
+`CgNode` records (class name, field names, field values, one location) and
+turns the finished module recipe into real `ast` objects with
+`build_py_module`. `JcirBytecodeGenPass` compiles that tree and marshals the
+code object; `generated_python` in
+[`compiler/backends/py/codegen_shim.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/codegen_shim.jac)
+unparses it on demand for tooling.
 
-There are no longer any back-references from the Python AST to the Jac tree.
-The Python AST is reconstructed from the container inside
-`JcirBytecodeGenPass` and dies there, so nothing downstream holds a handle
-back to the originating nodes.
+There are no back-references from the Python AST to the Jac tree, so
+nothing downstream holds a handle back to the originating nodes.
 
 Archetype `has` fields use Jac object descriptors. Nonconstant defaults
 lower to internal `ObjectField(default_factory=lambda: …)` calls; constant
@@ -721,11 +702,10 @@ graph TD
     STR --> NaStr
 ```
 
-Thirteen emitter families are defined: one per primitive type (`int`,
+Twelve emitter families are defined: one per primitive type (`int`,
 `float`, `complex`, `str`, `bytes`, `list`, `dict`, `set`, `frozenset`,
 `tuple`, `range`), plus `BuiltinEmitter` for top-level functions like
-`print()`, `len()`, `range()`, `sorted()`, and `ExceptionEmitter` for the
-exception machinery. The codegen pass calls `StrEmitter.emit_op_add(...)`
+`print()`, `len()`, `range()` and `sorted()`. The codegen pass calls `StrEmitter.emit_op_add(...)`
 and the backend's subclass produces an ES `BinaryExpression` or an LLVM
 `call @str_concat`; the Python backend emits an ordinary `BinOp` whose
 semantics come from CPython directly.
@@ -789,9 +769,8 @@ bootstrap tier imports it before any `.jac` module can be compiled.
 
 Every compiler digest (one per checkout) names a **generation** directory, so
 several checkouts sharing one binary keep disjoint slots; the live generation
-is held by identity, never by age. The stub catalog (`jir-stubcat`), the
-native kernel units (`jir-kernel-units`) and the per-checkout compiler digests
-(`jir-digests`) are further buckets under `jir/` with the same 14-day
+is held by identity, never by age. The stub catalog (`jir-stubcat`) and the
+per-checkout compiler digests (`jir-digests`) are further buckets under `jir/` with the same 14-day
 last-use policy. Sweeps run opportunistically from each bucket's write path,
 at most once per process and once per day; `jac cache gc` runs them on
 demand.
@@ -896,14 +875,12 @@ A short index, organised by the role each file plays in the pipeline.
 
 **Server backend**
 
-- [`compiler/passes/jcir_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/jcir_gen_pass.jac)
-  / [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/impl/jcir_gen_pass.impl.jac)
-- [`compiler/passes/jcir_bc_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/jcir_bc_gen_pass.jac)
-  / [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/passes/impl/jcir_bc_gen_pass.impl.jac)
-- [`compiler/driver/codegen_ir.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/codegen_ir.jac)
-  -- the container format
-- [`compiler/driver/codegen_shim.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/codegen_shim.jac)
-  -- `transcribe` / `compile_ir`
+- [`compiler/backends/py/jcir_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/jcir_gen_pass.jac)
+  / [impl](https://github.com/Jaseci-Labs/jaseci/tree/main/jac/jaclang/compiler/backends/py/jcir_gen_pass.impl)
+- [`compiler/backends/py/jcir_bc_gen_pass.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/jcir_bc_gen_pass.jac)
+  / [impl](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/impl/jcir_bc_gen_pass.impl.jac)
+- [`compiler/backends/py/codegen_shim.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/py/codegen_shim.jac)
+  -- `generated_python`
 - [`compiler/backends/es/primitives_es.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/es/primitives_es.jac) and [`compiler/backends/native/primitives_native.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/backends/native/primitives_native.jac)
 - [`runtime/runtime.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/runtime/runtime.jac)
   -- `JacRuntimeInterface`
@@ -935,8 +912,8 @@ A short index, organised by the role each file plays in the pipeline.
 
 - [`compiler/driver/jir.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/jir.jac)
   -- section format
-- [`compiler/driver/bccache.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/bccache.jac)
-  -- cache layout
+- [`compiler/driver/annex_discovery.jac`](https://github.com/Jaseci-Labs/jaseci/blob/main/jac/jaclang/compiler/driver/annex_discovery.jac)
+  -- annex file discovery
 
 ---
 

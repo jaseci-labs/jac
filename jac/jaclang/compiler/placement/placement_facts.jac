@@ -5,13 +5,6 @@ glob SPACE_SERVER: str = 'server',
      SPACE_NATIVE: str = 'native';
 
 glob NATIVE_POLICY_DIR_REL: tuple[str, ...] = ("client/targets/desktop/native", );
-glob TOOLCHAIN_NATIVE_ONLY_REL: tuple[str, ...] = ("runtime", "na_stdlib"),
-     TOOLCHAIN_MIXED_NATIVE_REL: tuple[str, ...] = (
-         "client",
-         "targets",
-         "desktop",
-         "native"
-     );
 
 
 def native_placement_hard(prog: JacProgram, mod_path: str) -> bool;
@@ -64,8 +57,6 @@ def _toolchain_rel(source_path: str) -> (str | None);
 def variant_selected(source_path: str) -> (bool | None);
 
 def native_only(source_path: str) -> bool;
-
-def native_lowered(source_path: str) -> bool;
 
 def native_unit(
     source_path: str,

@@ -965,7 +965,9 @@ walker NaIRGenPass(CompilerPass) {
         args_idx: int,
         stored: ir.Value,
         bound_kind: (str | None),
-        required_kind: (str | None)
+        required_kind: (str | None),
+        erased: bool = False,
+        erased_want: (ir.Type | None) = None
     ) -> dict[str, any];
 
     def _emit_kw_spread_refusal(nd: uni.FuncCall) -> None;
@@ -974,8 +976,13 @@ walker NaIRGenPass(CompilerPass) {
         spread: ir.Value,
         helpers: dict[str, any],
         bind_records: list[dict[str, any]],
-        loc: str
+        loc: str,
+        deferred: (list[tuple[ir.Value, str]] | None) = None
     ) -> ir.Value;
+
+    def _kw_spread_fail(
+        is_error: ir.Value, msg: str, deferred: (list[tuple[ir.Value, str]] | None)
+    ) -> None;
 
     def _kw_spread_value_fits(value_type: ir.Type, slot_type: ir.Type) -> bool;
     def _consume_kw_spreads(
@@ -1112,6 +1119,7 @@ walker NaIRGenPass(CompilerPass) {
 
     def _closure_struct_of(val_type: ir.Type) -> (str | None);
     def _static_fn_closure(closure_name: str, fn: ir.Function) -> ir.Value;
+    def _adapt_closure(val: ir.Value, src_name: str, dst_name: str) -> ir.Value;
     def _fn_identity_struct -> str;
     def _fn_identity_slot(fn: ir.Function) -> (str | None);
     def _fn_value_env(fn: ir.Function) -> (ir.Value | None);
@@ -1337,6 +1345,7 @@ walker NaIRGenPass(CompilerPass) {
         name: str, owner: (uni.Module | None) = None, is_pub: bool = False
     ) -> str;
 
+    def _exports_bare(owner: (uni.Module | None), is_pub: bool) -> bool;
     def _record_export(
         name: str, symbol: str, kind: str, is_pub: bool = False
     ) -> None;
@@ -1536,6 +1545,7 @@ walker NaIRGenPass(CompilerPass) {
     def _box_to_jacval(value: ir.Value) -> ir.Value;
     def _ellipsis_jacval -> (ir.Value | None);
     def _jacval_pointer_tag(pointer_type: ir.Type) -> int;
+    def _reject_any_key(nd: uni.UniNode, key: ir.Value, key_type: ir.Type) -> bool;
     def _unbox_from_jacval(jv: ir.Value, target_type: ir.Type) -> ir.Value;
     def _any_view_target(target_type: ir.Type) -> (tuple[str, str] | None);
     def _typed_container_target(target_type: ir.Type) -> (tuple[str, str, str] | None);
@@ -1586,7 +1596,15 @@ walker NaIRGenPass(CompilerPass) {
     ) -> None;
 
     def _enum_ctor_layout(enum_name: str) -> (EnumLayout | None);
-    def _enum_ctor_target(nd: uni.FuncCall) -> (str | None);
+    def _enum_class_target(target: (uni.Expr | None)) -> (str | None);
+    def _enum_member_value(
+        enum_name: str, lay: EnumLayout, idx: int
+    ) -> (ir.Value | None);
+
+    def _codegen_enum_subscript(
+        nd: uni.AtomTrailer, enum_name: str
+    ) -> (ir.Value | None);
+
     def _emit_enum_ctor_refusal(nd: uni.FuncCall, enum_name: str, why: str) -> None;
     def _codegen_enum_ctor(nd: uni.FuncCall, enum_name: str) -> (ir.Value | None);
     def _build_enum_string_table(
@@ -1613,10 +1631,6 @@ walker NaIRGenPass(CompilerPass) {
     def _exc_jmp_symbols -> tuple[str, str];
     def _exc_setjmp_fn -> ir.Function;
     def _exc_longjmp_fn -> ir.Function;
-    def _exc_builtin_sjlj -> bool;
-    def _native_tls_on -> bool;
-    def _native_sjlj_on -> bool;
-    def _unchecked_views_on -> bool;
     def _heap_extern(kind: str) -> ir.Function;
     def _heap_usable_size(b: ir.IRBuilder, block: ir.Value, name: str) -> ir.Value;
     def _direct_c_entry(fn: ir.Function) -> bool;
@@ -1782,6 +1796,8 @@ walker NaIRGenPass(CompilerPass) {
         func: ir.Function, local_type: ir.FunctionType
     ) -> ir.Function;
 
+    def _carries_jac_str(fnty: ir.FunctionType) -> bool;
+    def _emit_c_string_entry(body: ir.Function, c_name: str) -> None;
     def _apply_ownership_param_attrs(
         func: ir.Function, params: list[uni.ParamVar], base: int
     ) -> None;
@@ -1933,6 +1949,14 @@ walker NaIRGenPass(CompilerPass) {
     def _quiet_glob_type(type_expr: (uni.UniNode | None)) -> (ir.Type | None);
     def _glob_native_use_exists(target: uni.UniNode) -> bool;
     def _register_entry_globals(module: uni.Module) -> None;
+    def _glob_storage_type(
+        assign: uni.Assignment, target: uni.UniNode
+    ) -> (ir.Type | None);
+
+    def _decl_storage_type(
+        type_tag: (uni.UniNode | None), value: (uni.UniNode | None)
+    ) -> ir.Type;
+
     def _codegen_global_vars(nd: uni.GlobalVars) -> None;
     def _infer_global_init_type(value_node: uni.UniNode) -> (ir.Type | None);
     def _codegen_const_expr(
@@ -2161,6 +2185,10 @@ walker NaIRGenPass(CompilerPass) {
 
     def _empty_container_for_field(
         ftype: (ir.Type | None), label: str
+    ) -> (ir.Value | None);
+
+    def _codegen_field_default(
+        expr: uni.Expr, ftype: (ir.Type | None), fname: str
     ) -> (ir.Value | None);
 
     def _opt_unwrap_attr(obj_val: ir.Value) -> ir.Value;
@@ -2414,7 +2442,11 @@ walker NaIRGenPass(CompilerPass) {
     def _class_ctor_params(type_name: str) -> (list[NativeCtorParam] | None);
     def _class_ctor_fn_type(params: list[NativeCtorParam]) -> ir.FunctionType;
     def _is_runtime_class_value(target: (uni.UniNode | None)) -> bool;
-    def _class_value_ctor_bound(target: (uni.UniNode | None)) -> (str | None);
+    def _class_value_ctor_bound(
+        target: (uni.UniNode | None), direct: bool = False
+    ) -> (str | None);
+
+    def _has_kw_spread(nd: uni.FuncCall) -> bool;
     def _codegen_class_value_call(
         nd: uni.FuncCall,
         target: uni.Expr,
@@ -2427,15 +2459,17 @@ walker NaIRGenPass(CompilerPass) {
         args: list[uni.Expr | uni.KWPair],
         params: list[NativeCtorParam],
         bound: str
-    ) -> (tuple[list[tuple[int, uni.Expr]], uni.Expr | None] | None);
+    ) -> (list[tuple[int, uni.Expr]] | None);
 
     def _bind_class_ctor_spread(
         nd: uni.FuncCall,
         mapping: ir.Value,
         params: list[NativeCtorParam],
         values: dict[int, ir.Value],
+        explicit: set[int],
         mask: ir.Value,
-        bound: str
+        bound: str,
+        deferred: list[tuple[ir.Value, str]]
     ) -> (ir.Value | None);
 
     def _class_record_type -> ir.LiteralStructType;
@@ -2903,6 +2937,14 @@ walker NaIRGenPass(CompilerPass) {
         b: ir.IRBuilder, ptr: ir.Value, name_prefix: str = "mc"
     ) -> ir.Value;
 
+    def _emit_hdr_tag_is(
+        b: ir.IRBuilder,
+        raw: ir.Value,
+        names: list[str],
+        exact: bool = True,
+        untagged: bool = False
+    ) -> ir.Value;
+
     def _emit_rc_retain_fast(retain_fn: ir.Function) -> None;
     def _emit_rc_release_fast(
         fn: ir.Function, release_fn: ir.Function, may_cycle: bool
@@ -2912,7 +2954,7 @@ walker NaIRGenPass(CompilerPass) {
     def _mark_owned(val: ir.Value) -> ir.Value;
     def _is_owned(val: ir.Value) -> bool;
     def _is_null_ptr_const(val: ir.Value) -> bool;
-    def _print_stream_name(value: uni.Expr) -> (str | None);
+    def _sys_stream_of(value: uni.Expr) -> (str | None);
     def _emit_print_call(stream: str, fmt_ptr: ir.Value, args: list[ir.Value]) -> None;
     def _opt_result_owned(val: ir.Value, expr: object) -> bool;
     def _can_native_move_lower(nd: object) -> bool;
@@ -3244,6 +3286,14 @@ walker NaIRGenPass(CompilerPass) {
         sized: bool = True
     ) -> (ir.Value | None);
 
+    def _compute_aug_value(
+        nd: uni.Assignment,
+        target_expr: uni.Expr,
+        current: ir.Value,
+        rhs: ir.Value,
+        inplace_slot: (ir.Value | None)
+    ) -> tuple[(ir.Value | None), bool, bool];
+
     def _try_flow_for_parallel(nd: uni.InForStmt) -> bool;
     def _na_chunks_shape(expr: object) -> (tuple[uni.Expr, uni.Expr] | None);
     def _try_chunked_for(nd: uni.InForStmt) -> bool;
@@ -3409,9 +3459,19 @@ walker NaIRGenPass(CompilerPass) {
     def _erased_seq_type(tb: any) -> (ir.Type | None);
     def _erased_decl(tb: any) -> bool;
     def _erased_field(type_name: str, fname: str) -> bool;
-    def _erased_boxable(t: (ir.Type | None)) -> bool;
+    def _erased_field_owner(type_name: str, fname: str) -> (str | None);
+    def _erased_boxable(t: (ir.Type | None), want: (ir.Type | None) = None) -> bool;
     def _erased_box(val: ir.Value, want: (ir.Type | None) = None) -> ir.Value;
-    def _erased_want(tv_names: list[str], owner: any) -> (ir.Type | None);
+    def _erased_want(
+        tv_names: list[str], owner: any, decl: (str | None) = None
+    ) -> (ir.Type | None);
+
+    def _erased_slot(sp: uni.ParamVar, slot_type: ir.Type) -> bool;
+    def _erased_arg_want(nd: uni.FuncCall, sp: uni.ParamVar) -> (ir.Type | None);
+    def _box_erased_arg(
+        nd: uni.FuncCall, sp: uni.ParamVar, val: ir.Value, slot_type: ir.Type
+    ) -> ir.Value;
+
     def _erased_decl_names(tb: any) -> list[str];
     def _erased_unbox(
         ptr: ir.Value, want: (ir.Type | None), owned: bool = False
@@ -3745,6 +3805,7 @@ walker NaIRGenPass(CompilerPass) {
     ) -> None;
 
     def _emit_cstr_hash_fn -> ir.Function;
+    def _jacval_hash_fn -> ir.Function;
     def _is_runtime_class_tuple(t: any) -> bool;
     def _runtime_class_value(expr: (uni.UniNode | None)) -> (ir.Value | None);
     def _runtime_class_arms(

@@ -11,10 +11,6 @@ impl UniNode._attach(child: UniNode, role: type[Edge]) -> None {
     self +>:(role):+> child;
 }
 
-impl UniNode._as_node_list(value: any) -> list[UniNode] {
-    return value;
-}
-
 impl UniNode._link(kid: Sequence[UniNode], roles: dict[type, any]) -> None {
     if not roles {
         for k in kid {
@@ -35,8 +31,7 @@ impl UniNode._link(kid: Sequence[UniNode], roles: dict[type, any]) -> None {
                 shapes[role] = "none";
             } elif isinstance(value, (list, tuple)) {
                 shapes[role] = "many";
-                vlist = self._as_node_list(value);
-                for v in vlist {
+                for v in value {
                     if isinstance(v, UniNode) {
                         prev = role_of.get(id(v));
                         if prev is None {
@@ -80,8 +75,7 @@ impl UniNode._link(kid: Sequence[UniNode], roles: dict[type, any]) -> None {
     }
     for (role, value) in roles.items() {
         if isinstance(value, (list, tuple)) {
-            vlist2 = self._as_node_list(value);
-            for v in vlist2 {
+            for v in value {
                 if isinstance(v, UniNode) and id(v) not in attached {
                     self._attach(v, role);
                     attached.add(id(v));
@@ -122,9 +116,9 @@ impl UniNode._children -> list[UniNode] {
 }
 
 impl UniNode.parent.getter -> (UniNode | None) {
-    found = [self<-:Kid:<-];
-    if found {
-        return found[-1];
+    found = last_in0(self, Kid);
+    if found is not None {
+        return found;
     }
     holders = [self<-:Role:<-];
     return holders[-1] if holders else self._ctx_parent;
@@ -217,8 +211,7 @@ impl UniNode._role_set(role: type[Role], value: any) -> None {
         shapes[role] = "none";
     } elif isinstance(value, (list, tuple)) {
         shapes[role] = "many";
-        vsrc = self._as_node_list(value);
-        for v in vsrc {
+        for v in value {
             if isinstance(v, UniNode) {
                 self._attach(v, role);
             }
@@ -238,17 +231,18 @@ impl UniNode.link_impl(impl_node: UniNode) -> None {
 }
 
 impl UniNode.decl_parent.getter -> (UniNode | None) {
-    up = self.parent;
     if isinstance(self, ImplDef) {
-        up = self;
+        decl = self.decl_link;
+        return decl if decl is not None else self.parent;
     }
+    up = self.parent;
     if isinstance(up, ImplDef) {
         decl = up.decl_link;
         if decl is not None {
             return decl;
         }
     }
-    return self.parent;
+    return up;
 }
 
 impl UniNode.top_element.getter -> (UniNode | None) {
@@ -1278,10 +1272,6 @@ impl AstAccessNode.access_type.getter -> SymbolAccess {
             else SymbolAccess.PUBLIC;
 }
 
-impl AstAccessNode.public_access.getter -> bool {
-    return (self.access_type == SymbolAccess.PUBLIC);
-}
-
 impl AstAccessNode.exposure.getter -> SymbolAccess {
     tag = self.access.tag.name if self.access else None;
     if tag == Tok.KW_PUB {
@@ -1595,7 +1585,6 @@ impl SubTag.postinit -> None {
 
 
 impl Module.postinit -> None {
-    self.src_terminals = self.terminals;
     self.codespace_inferred = False;
     self.persistence = [];
     self.ct_file_deps = [];
@@ -2804,11 +2793,6 @@ impl DeleteStmt.type_may_hold_graph(t: (TypeBase | None)) -> bool {
 }
 
 
-impl DeleteStmt.target_may_hold_graph(target: Expr) -> bool {
-    return DeleteStmt.type_may_hold_graph(target.type);
-}
-
-
 impl ReportStmt.postinit -> None {
     UniNode.postinit(self);
     CodeBlockStmt.postinit(self);
@@ -3141,36 +3125,6 @@ impl JsxElement.postinit -> None {
     AstSymbolStubNode._init_stub(self, sym_type=SymbolType.OBJECT_ARCH);
 }
 
-
-impl JsxElement.get_body_start_line -> (int | None) {
-    if not [self->:Kid:->] {
-        return None;
-    }
-    opening_tag = [self->:Kid:->][0];
-    if isinstance(opening_tag, JsxElement) {
-        for k in [opening_tag->:Kid:->] {
-            if (isinstance(k, Token) and (k.name == Tok.JSX_TAG_END) and k.loc) {
-                return k.loc.last_line + 1;
-            }
-        }
-    }
-    return None;
-}
-
-impl JsxElement.get_body_end_line -> (int | None) {
-    if not [self->:Kid:->] {
-        return None;
-    }
-    closing_tag = [self->:Kid:->][-1];
-    if isinstance(closing_tag, JsxElement) {
-        for k in [closing_tag->:Kid:->] {
-            if (isinstance(k, Token) and (k.name == Tok.JSX_CLOSE_START) and k.loc) {
-                return k.loc.first_line;
-            }
-        }
-    }
-    return None;
-}
 
 impl JsxElementName.postinit -> None {
     UniNode.postinit(self);
@@ -3628,6 +3582,10 @@ impl UniNode.gen.setter(value: CodeGenTarget) {
     self._gen = value;
 }
 
+impl UniNode.has_gen -> bool {
+    return self._gen is not None;
+}
+
 impl Expr.type_sym_tab.getter -> (UniScopeNode | None) {
     return self._type_sym_tab;
 }
@@ -3915,10 +3873,6 @@ impl kind_has_runtime_binding(
     return decl is None or not isinstance(decl.name_of, TypeAlias);
 }
 
-impl has_runtime_binding(sym: Symbol, space: CodeContext) -> bool {
-    return kind_has_runtime_binding(sym.binding_kind, resolved_decl_of(sym), space);
-}
-
 impl is_comptime_stmt(nd: UniNode) -> bool {
     if isinstance(nd, Ability) {
         return nd.is_comptime;
@@ -3976,6 +3930,20 @@ impl type_param_of(nd: NameAtom) -> (TypeParam | None) {
     }
     owner = sym.decl.name_of;
     return owner if isinstance(owner, TypeParam) else None;
+}
+
+impl names_except_type(nd: Name) -> bool {
+    site: UniNode = nd;
+    while isinstance(site.parent, AtomUnit) {
+        site = site.parent;
+    }
+    if isinstance(site.parent, TupleVal) {
+        site = site.parent;
+        while isinstance(site.parent, AtomUnit) {
+            site = site.parent;
+        }
+    }
+    return isinstance(site.parent, Except) and site.parent.ex_type is site;
 }
 
 impl in_type_position(nd: UniNode, include_subscripts: bool = True) -> bool {

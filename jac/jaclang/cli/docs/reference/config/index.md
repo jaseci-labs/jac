@@ -571,8 +571,8 @@ require = []              # Module-name patterns whose native lowering must succ
 ```
 
 `require` makes matching modules native-only during checking and building. For
-example, `require = ["jaclang.runtime.python.*"]` covers JacPython's runtime
-modules and bindings. Lowering failures remain errors; Python fallback and
+example, `require = ["mypkg.kernels.*"]` covers every module under
+`mypkg.kernels`. Lowering failures remain errors; Python fallback and
 opaque field erasure cannot satisfy this contract. Required dependencies stay
 in the target compilation, and checks verify the native dependency closure
 without executing it. The policy is included in analysis and code-generation
@@ -1014,6 +1014,8 @@ _authToken = "${NODE_AUTH_TOKEN}"
 ```
 
 This generates an `.npmrc` file during dependency installation for private/scoped npm packages. See [jac-client NPM Registry Configuration](../plugins/jac-client.md#npm-registry-configuration) for details.
+
+`min_release_age_days` (default `1`, `0` turns it off) and `min_release_age_excludes` under `[client.npm]` make dependency installs skip package versions newer than that age. See [jac-client NPM Registry Configuration](../plugins/jac-client.md#npm-registry-configuration).
 
 **Build-Time Constants (jac-client):**
 

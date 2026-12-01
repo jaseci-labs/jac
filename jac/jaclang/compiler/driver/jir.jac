@@ -4,7 +4,6 @@ import os;
 import struct;
 import sys;
 import zlib;
-import from contextlib { contextmanager }
 import from contextvars { ContextVar }
 import from pathlib { Path }
 
@@ -12,7 +11,6 @@ glob MAGIC = b"JIR\x00",
      FORMAT_VERSION: int = 30,
      HEADER_SIZE: int = 32,
      HEADER_FMT: str = "<4sHHIIIIII",
-     EXTERNAL_REF: int = 0xFFFFFF,
      SECTIONS_MAGIC: any = b"JIRX",
      SEC_BYTECODE: int = 0x02,
      SEC_MTIR: int = 0x03,
@@ -79,9 +77,7 @@ obj NativeStamp {
     def matches(other: NativeStamp) -> bool;
 }
 
-def current_native_stamp(
-    codegen_identity: str, triple: str, producer: str = ""
-) -> NativeStamp;
+def current_native_stamp(codegen_identity: str, triple: str) -> NativeStamp;
 
 def native_section_variants(data: (bytes | None)) -> dict[str, bytes];
 
@@ -112,17 +108,8 @@ obj JirHeader {
         string_pool_size: int = 0,
         flags: int = 0;
 
-    def to_bytes -> bytes;
     def is_compatible -> bool;
 }
-
-def create_header(
-    source_hash: int,
-    node_count: int,
-    symbol_count: int,
-    string_pool_size: int,
-    flags: int = 0
-) -> JirHeader;
 
 def parse_header(data: (bytes | memoryview)) -> (JirHeader | None);
 
@@ -139,37 +126,23 @@ def _module_codespace_mode(source_path: str) -> str;
 
 glob COMPILER_DIGEST_ROSTER_MARK: str = "roster",
      COMPILER_DIGEST_SUFFIXES: tuple[str, ...] = (".jac", ".py"),
-     COMPILER_DIGEST_SKIP_DIRS: tuple[str, ...] = ("tests", "test", "__pycache__"),
-     COMPILER_DIGEST_SKIP: tuple[str, ...] = ();
+     COMPILER_DIGEST_SKIP_DIRS: tuple[str, ...] = ("tests", "test", "__pycache__");
 
 def compiler_input_rules(pkg_dir: str) -> tuple[tuple[str, ...], tuple[str, ...]];
 
 def compiler_source_files(pkg_dir: str) -> list[str];
 
-def compiler_identity_path(pkg_dir: str) -> Path;
-
-def read_compiler_identity(pkg_dir: str) -> dict[str, str];
-
-def declared_compiler_inputs(pkg_dir: str, recorded: dict[str, str]) -> list[str];
-
-def resolve_compiler_input(pkg_dir: str, rel: str, recorded: dict[str, str]) -> str;
+def resolve_compiler_input(pkg_dir: str, rel: str) -> str;
 
 def fold_compiler_digest(rows: list[tuple[str, str]]) -> str;
 
 def compiler_source_digest(pkg_dir: str) -> str;
 
-def write_compiler_identity(pkg_dir: str, dest_dir: str) -> str;
-
 glob _COMPILER_DIGEST_CACHE: list[str] = [],
      _COMPILER_INPUT_ROWS: dict[str, list[tuple[str, str]]] = {},
-     _PY_EMITTER_DIGESTS: dict[str, str] = {},
-     _NATIVE_PRODUCER_DIGESTS: dict[str, str] = {};
+     _PY_EMITTER_DIGESTS: dict[str, str] = {};
 
-glob PY_EMITTER_ROOTS: tuple[str, ...] = ("compiler/backends/py", ),
-     PY_EMITTER_EXCLUDED: tuple[str, ...] = ("compiler/backends/py/jacpython", ),
-     DEV_NATIVE_PRODUCER: str = "abi:";
-
-def _manifest_compiler_digest(pkg_dir: str) -> str;
+glob PY_EMITTER_ROOTS: tuple[str, ...] = ("compiler/backends/py", );
 
 def running_compiler_digest -> str;
 
@@ -179,17 +152,9 @@ def py_emitter_digest -> str;
 
 def require_exact_compiler_products;
 
-def _handoff -> dict[str, object];
-
 def dev_source -> str;
 
 def dev_carry_enabled -> bool;
-
-def abi_contract_digest(pkg_root: str) -> str;
-
-def native_producer_digest(kernel_build: bool = False) -> str;
-
-def _producer_kind(digest: str) -> str;
 
 glob _COMPILER_GENERATION_CACHE: list[str] = [];
 
@@ -219,19 +184,11 @@ def _module_projection(source_path: str) -> str;
 
 glob _PREPARE_MEMO: ContextVar[dict[str, str] | None] = ContextVar(
          'jac_prepare_memo', `default=None
-     ),
-     _COMPILED_CONTENT: ContextVar[dict[str, str] | None] = ContextVar(
-         'jac_compiled_content', `default=None
      );
 
 def begin_prepare_memo -> any;
 
 def end_prepare_memo(token: any);
-
-def hold_compiled_content(digests: dict[str, str]);
-
-@contextmanager
-def content_on_disk -> Iterator[None];
 
 def _memoized(kind: str, source_path: str, compute: any) -> str;
 
@@ -248,17 +205,13 @@ def stored_wiring_digest(source_path: str) -> str;
 
 def unit_source_digest(path: str) -> str;
 
-def sidecar_unit_paths(sidecar: dict[str, any]) -> list[str];
-
 def _compute_module_key_uncached(source_path: str) -> str;
+
+def _section_table(data: bytes) -> dict[int, bytes];
 
 def read_section_bytes(data: bytes, sec_type: int) -> (bytes | None);
 
 def _read_key_section(data: bytes, sec_type: int) -> (str | None);
-
-def read_modkey(data: bytes) -> (str | None);
-
-def read_envkey(data: bytes) -> (str | None);
 
 def _ct_dep_rows(text: str) -> list[tuple[(str, str, str)]];
 
@@ -304,8 +257,6 @@ def definition_digest(path: str, qualname: str) -> str;
 
 def _compute_definition_digest(files: list[str], qualname: str) -> str;
 
-def rebase_placement_section(raw: bytes, base: str) -> bytes;
-
 def rebase_ct_deps_section(raw: bytes, base: str) -> bytes;
 
 def _stale_ct_rows(
@@ -317,8 +268,6 @@ def ct_deps_fresh(data: bytes, base: str = "") -> bool;
 def ct_dep_text_fresh(text: str, base: str = "") -> bool;
 
 def stale_ct_dep_rows(text: str, base: str = "") -> list[str];
-
-def module_ct_deps_text(mod: any) -> str;
 
 def absolutize_ct_deps_section(raw: bytes, base: str) -> bytes;
 
@@ -332,16 +281,12 @@ def deps_section(rows: list[DepRow]) -> bytes;
 
 def read_dep_rows(data: bytes, base_dir: str = "") -> list[DepRow];
 
-def read_dep_hashes(data: bytes, base_dir: str = "") -> list[tuple[str, str]];
-
 def native_deps_section(dep_digests: dict[str, str]) -> bytes;
 
 def parse_native_dep_rows(raw: bytes, anchor: str = "") -> list[tuple[str, str]];
 
-def _dep_row_path(stored: str, base_dir: str) -> str;
-
 def read_native_dep_hashes(
-    data: bytes, stamp: NativeStamp, base_dir: str = "", anchor: str = ""
+    data: bytes, stamp: NativeStamp, anchor: str = ""
 ) -> list[tuple[str, str]];
 
 def compute_stub_module_key(source_path: str) -> str;
@@ -394,8 +339,6 @@ def scrub_cache_dirs(root_dir: str) -> int;
 
 def write_sections(sections: (dict[int, bytes] | None)) -> bytes;
 
-def read_sections_blob(data: bytes) -> dict[int, bytes];
-
 def read_sections(data: (bytes | memoryview), start_pos: int) -> dict[int, bytes];
 
 def _decode_sections(data: (bytes | memoryview), start_pos: int) -> dict[int, bytes];
@@ -440,7 +383,6 @@ def _module_lock_path(cache_path: Path) -> Path;
 
 def carried_module_bytecode(source_path: str) -> (tuple[bytes, bytes] | None);
 
-def carried_native_sections(source_path: str, producer: str) -> dict[int, bytes];
 
 def write_module_cache(
     source_path: str,

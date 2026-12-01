@@ -1,7 +1,3 @@
-impl InteropBinding.is_cross_module.getter -> bool {
-    return (self.source_module is not None);
-}
-
 impl InteropBinding.native_callable.getter -> bool {
     return self.source_context == InteropContext.SERVER
         and InteropContext.NATIVE in self.callers
@@ -42,18 +38,6 @@ impl InteropManifest.native_exports.getter -> list[InteropBinding] {
         if (
             (b.source_context == InteropContext.NATIVE)
             and (InteropContext.SERVER in b.callers)
-        )
-    ];
-}
-
-impl InteropManifest.native_cross_module_imports.getter -> list[InteropBinding] {
-    return [
-        b
-        for b in self.bindings.values()
-        if (
-            (b.source_context == InteropContext.NATIVE)
-            and (InteropContext.NATIVE in b.callers)
-            and (b.source_module is not None)
         )
     ];
 }
@@ -258,16 +242,11 @@ impl native_arch_scope(mod_path: str) -> str {
     if not mod_path {
         return "";
     }
-    gen = kernel_target_generation();
-    if _native_arch_scope_gen[0] != gen {
-        _native_arch_scope_memo.clear();
-        _native_arch_scope_gen[0] = gen;
-    }
     memo = _native_arch_scope_memo.get(mod_path);
     if memo is not None {
         return memo;
     }
-    import from jaclang.compiler.native_scope { binds_bare_arch_names }
+    import from jaclang.compiler.pkg_paths { binds_bare_arch_names }
     source = real_path(mod_path);
     out = "";
     if source.endswith(".jac") and not binds_bare_arch_names(source) {
@@ -370,6 +349,10 @@ impl native_display_text(text: str) -> str {
 
 impl native_def_symbol(name: str) -> str {
     return f"__jac_def_{name}" if name in NATIVE_RESERVED_C_SYMBOLS else name;
+}
+
+impl native_body_symbol(symbol: str) -> str {
+    return f"{symbol}.jac";
 }
 
 impl module_dotted_name(mod_path: str, mod_name: str = "") -> str {
@@ -486,25 +469,9 @@ impl is_compiler_source_path(source_path: str) -> bool {
     }
 }
 
-impl kernel_unit_rels -> list[str] {
-    spec = active_kernel_target();
-    return list(spec.kernel_unit_rel) if spec is not None else list(KERNEL_UNIT_REL);
-}
-
-impl is_package_keyed_path(source_path: str) -> bool {
-    if is_compiler_source_path(source_path) {
-        return True;
-    }
-    return kernel_target_active() and is_target_package_path(source_path);
-}
-
 impl kernel_unit_path(rel: str) -> str {
     import os;
-    return os.path.join(target_pkg_root(), rel.replace("/", os.sep));
-}
-
-impl kernel_unit_paths -> list[str] {
-    return [kernel_unit_path(rel) for rel in kernel_unit_rels()];
+    return os.path.join(jaclang_pkg_root(), rel.replace("/", os.sep));
 }
 
 impl real_path(path: str) -> str {
@@ -527,7 +494,7 @@ impl is_kernel_unit_path(path: str) -> bool {
         return False;
     }
     rp = real_path(path);
-    for rel in kernel_unit_rels() {
+    for rel in KERNEL_UNIT_REL {
         if rp == real_path(kernel_unit_path(rel)) {
             return True;
         }
@@ -582,7 +549,7 @@ impl native_unit_compile_active -> bool {
 
 impl native_stdlib_root -> (str | None) {
     import os;
-    pkg = target_pkg_root();
+    pkg = jaclang_pkg_root();
     if not pkg {
         return None;
     }
@@ -595,12 +562,6 @@ impl bundled_pkg_roots -> list[str] {
     pkg = jaclang_pkg_root();
     if pkg {
         roots.append(pkg);
-    }
-    if kernel_target_active() {
-        target = target_pkg_root();
-        if target and target not in roots {
-            roots.append(target);
-        }
     }
     return roots;
 }
@@ -833,6 +794,30 @@ impl is_selected_native_variant(path: str) -> bool {
     return False;
 }
 
+impl is_foreign_native_variant(path: str) -> bool {
+    import os;
+    name = os.path.basename(path);
+    if not name.endswith(".jac") {
+        return False;
+    }
+    parts = name[:-len(".jac")].split(".");
+    tail = 0;
+    if len(parts) >= 3
+        and parts[-2] in NATIVE_VARIANT_OSES
+        and parts[-1] in NATIVE_VARIANT_ARCHES {
+        tail = 2;
+    } elif len(parts) >= 2
+        and (parts[-1] in NATIVE_VARIANT_OSES or parts[-1] in NATIVE_VARIANT_ARCHES) {
+        tail = 1;
+    }
+    if tail == 0 {
+        return False;
+    }
+    stem = os.path.join(os.path.dirname(path), ".".join(parts[:len(parts) - tail]));
+    chosen = _native_variant_path(stem);
+    return chosen is None or real_path(chosen) != real_path(path);
+}
+
 impl is_native_variant_path(path: str) -> bool {
     return native_variant_base(path) is not None;
 }
@@ -873,7 +858,7 @@ impl _inferred_native_path(candidate: (str | None)) -> (str | None) {
     if candidate is None {
         return None;
     }
-    import from jaclang.compiler.native_scope { scope_allows_inferred_path }
+    import from jaclang.compiler.pkg_paths { scope_allows_inferred_path }
     if not scope_allows_inferred_path(candidate) {
         return None;
     }
@@ -890,7 +875,7 @@ impl resolve_native_module(
 
     if module_name == clean and clean.startswith('jaclang.') {
         runtime_rel = clean[len('jaclang.'):].replace('.', '/') + '.jac';
-        if runtime_rel in kernel_unit_rels() {
+        if runtime_rel in KERNEL_UNIT_REL {
             runtime_path = kernel_unit_path(runtime_rel);
             if os.path.isfile(runtime_path) {
                 return (path_name, runtime_path);
@@ -920,7 +905,6 @@ impl resolve_native_module(
 
     if clean.startswith('jaclang.') {
         import from jaclang.compiler.frontend.host { active_host }
-        import from jaclang.compiler.native_scope { in_native_scope_path }
         (candidate, language) = active_host().resolve_module(
             clean, os.path.join(base_dir, "")
         );
@@ -931,9 +915,7 @@ impl resolve_native_module(
         candidate = real_path(
             _native_variant_path(candidate[:-len('.jac')]) or candidate
         );
-        if (native_unit_compile_active() and in_native_scope_path(candidate))
-            or clean in SHARED_RUNTIME_MODULES
-            or clean.startswith("jaclang.osprey.") {
+        if clean in SHARED_RUNTIME_MODULES or clean.startswith("jaclang.osprey.") {
             return (candidate, candidate);
         }
         if allow_inferred {
@@ -1004,15 +986,9 @@ impl resolve_native_module(
     }
 
     if clean.startswith('jaclang.') {
-        import from jaclang.compiler.native_scope { in_native_scope_path }
         _cand = os.path.join(
-            target_pkg_root(), clean.split('.', 1)[1].replace('.', os.sep) + '.jac'
+            jaclang_pkg_root(), clean.split('.', 1)[1].replace('.', os.sep) + '.jac'
         );
-        if native_unit_compile_active() {
-            if in_native_scope_path(_cand) and os.path.isfile(_cand) {
-                return (path_name, _cand);
-            }
-        }
         if clean in SHARED_RUNTIME_MODULES and os.path.isfile(_cand) {
             return (path_name, _cand);
         }

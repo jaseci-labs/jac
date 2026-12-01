@@ -201,13 +201,6 @@ glob FORBIDDEN: dict[str, str] = {
              "an already-resolved archetype symbol - a symbol-FACT reader, "
              "not a re-run of member resolution"
          ),
-         ("native/na_ir_gen_pass.impl/core.impl.jac", "type_tag.tag"): (
-             3,
-             "declaration-surface reads at interop layout export, plus the "
-             "quiet lowerability probe on imported globs (the py-side "
-             "carve-out for dual-codespace modules) which reads the same "
-             "declared annotation the adjacent _resolve_jac_type consumes"
-         ),
          ("native/na_ir_gen_pass.impl/calls.impl.jac", "type_tag.tag"): (
              2,
              "declaration-surface read of foreign extern signatures: the "
@@ -263,8 +256,7 @@ glob FORBIDDEN: dict[str, str] = {
          ),
          ("native/impl/host_facts.impl.jac", ".lookup("): (
              1,
-             "codecs.lookup on a literal bytes.decode encoding name, asked "
-             "of the host because the generator runs in the kernel: it "
+             "codecs.lookup on a literal bytes.decode encoding name: it "
              "asks CPython's codec registry for the canonical codec, the "
              "same registry the run-time alias table is built from. No "
              "scope table is read and no name is re-resolved"
@@ -311,7 +303,7 @@ def wired_lines(
     src: Path, passes_root: Path, compiled: dict[str, re.Pattern]
 ) -> dict[tuple[str, str], int] {
     import from jaclang.compiler.driver.wiring { wiring_for_path }
-    import from jaclang.compiler.driver.bccache { discover_annex_files }
+    import from jaclang.compiler.driver.annex_discovery { discover_annex_files }
     out: dict[tuple[str, str], int] = {};
     spec = wiring_for_path(str(src));
     module = spec.module_name(str(src)) if spec is not None else None;
@@ -337,8 +329,8 @@ def wired_lines(
             targets.setdefault(m.group(1), (f_rel, m.group(2)));
         }
     }
-    for wire in spec.consumer_wires(module) {
-        scope = ".".join(spec.consumer_scope(module, wire));
+    for (wire, scopes) in spec.consumer_wires(module) {
+        scope = ".".join(scopes[0]);
         dest = head_rel;
         body = module_text;
         best = -1;

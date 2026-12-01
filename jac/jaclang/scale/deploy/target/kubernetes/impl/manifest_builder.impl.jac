@@ -293,11 +293,17 @@ impl ManifestBuilder._injector_object_key -> str {
     return self._bundle_object_key;
 }
 
-impl ManifestBuilder._prepare_injector(app_config: AppConfig) -> PvcInjector {
+impl ManifestBuilder._prepare_injector(app_config: AppConfig) -> BinaryInjector {
     proj = self.project_dir or app_config.code_folder;
     self.project_dir = proj;
     fleet = self._fleet(app_config);
-    (client_wait, client_ready) = self._start_client_build(proj);
+    bake = self._seal_bakes_client(proj);
+    (client_wait, client_ready) = (None, None)
+        if bake
+        else self._start_client_build(proj);
+    if bake {
+        console.print("Building the client bundle in the seal, from the same compile.");
+    }
     try {
         selection = select_injector(
             self.k8s_config.bundle_storage_class,
@@ -307,7 +313,9 @@ impl ManifestBuilder._prepare_injector(app_config: AppConfig) -> PvcInjector {
             dry_run=self.dry_run,
             access_mode=self.k8s_config.bundle_access_mode,
             fleet=fleet,
-            client_ready=client_wait
+            client_ready=client_wait,
+            bake_client=bake,
+            pod_arch=self.pod_arch
         );
     } except Exception {
         if client_wait is not None {
@@ -318,10 +326,29 @@ impl ManifestBuilder._prepare_injector(app_config: AppConfig) -> PvcInjector {
     if client_ready is not None {
         client_ready();
     }
-    injector: PvcInjector = selection[0];
-    self._toolchain_object_key = str(selection[1]);
-    self._pod_binary_sha256 = str(getattr(injector, "_pod_binary_sha256", ""));
-    return injector;
+    return selection[0];
+}
+
+impl ManifestBuilder._injector_from_build(
+    app_config: AppConfig, pod_arch: (str | None) = None
+) -> BinaryInjector {
+    import os;
+    arch = pod_arch if pod_arch is not None else self.pod_arch;
+    if pod_arch is None
+        and not arch
+        and (not self.dry_run or os.environ.get("JAC_NODE_ARCH")) {
+        arch = node_arch();
+    }
+    return BinaryInjector.from_build(
+        self.from_build,
+        k8s_safe_name(self.k8s_config.app_name),
+        self.project_dir,
+        shipped_tomls(self.project_dir, self._fleet(app_config)),
+        pod_arch=arch,
+        storage_class=self.k8s_config.bundle_storage_class,
+        access_mode=self.k8s_config.bundle_access_mode,
+        dry_run=self.dry_run
+    );
 }
 
 impl ManifestBuilder._install_app_deps(
@@ -388,12 +415,14 @@ impl ManifestBuilder._start_client_build(project_dir: str) -> tuple[any, any] {
     return (join_build, ready);
 }
 
-impl ManifestBuilder._build_client_bundle(project_dir: str) {
-    import os;
-    import shutil;
-    import subprocess;
+impl ManifestBuilder._client_entry_rel(
+    project_dir: str
+) -> (tuple[str, any, any] | None) {
     import from pathlib { Path }
-
+    if self._client_checked {
+        return self._client_check;
+    }
+    self._client_checked = True;
     client_entry = self._client_entry();
     if client_entry
         and not self._declared_client_entry()
@@ -413,7 +442,7 @@ impl ManifestBuilder._build_client_bundle(project_dir: str) {
                 "[client] table in jac.toml); skipping the client build."
             );
         }
-        return;
+        return None;
     }
     base = Path(project_dir);
     entry_rel = Path(client_entry);
@@ -451,7 +480,7 @@ impl ManifestBuilder._build_client_bundle(project_dir: str) {
             f"web-static, desktop, or mobile under [project] or "
             f"[apps.<name>]) to build one."
         );
-        return;
+        return None;
     }
     excluded = source_filter_for(base);
     if excluded.excludes(entry_rel) {
@@ -473,6 +502,35 @@ impl ManifestBuilder._build_client_bundle(project_dir: str) {
             f"and never reach the client."
         );
     }
+    self._client_check = (client_entry, entry_rel, excluded);
+    return self._client_check;
+}
+
+impl ManifestBuilder._seal_bakes_client(project_dir: str) -> bool {
+    import from pathlib { Path }
+    if self.dry_run or host_toolchain_path(project_dir) {
+        return False;
+    }
+    checked = self._client_entry_rel(project_dir);
+    if checked is None {
+        return False;
+    }
+    sealed = entry_module_rel(project_dir);
+    return sealed is not None and Path(checked[1]) == Path(sealed);
+}
+
+impl ManifestBuilder._build_client_bundle(project_dir: str) {
+    import os;
+    import shutil;
+    import subprocess;
+    import from pathlib { Path }
+
+    checked = self._client_entry_rel(project_dir);
+    if checked is None {
+        return;
+    }
+    (client_entry, entry_rel, excluded) = checked;
+    base = Path(project_dir);
     if self.dry_run {
         console.print(
             f"dry-run: skipped the host client bundle build ({client_entry})."
@@ -658,8 +716,16 @@ impl ManifestBuilder.generate_manifests(
     self.project_dir = self.project_dir or app_config.code_folder;
     fleet = self._fleet(app_config);
     self._bundle_files();
-    injector = self._prepare_injector(app_config);
+    if self.injector is not None {
+        injector = self.injector;
+    } elif self.from_build {
+        injector = self._injector_from_build(app_config);
+    } else {
+        injector = self._prepare_injector(app_config);
+    }
     self._bundle_object_key = injector._object_key;
+    self._toolchain_object_key = injector._toolchain_object_key;
+    self._pod_binary_sha256 = injector._pod_binary_sha256;
 
     pod_specs = self.generate_service_pod_specs(app_config, image);
     deployments: dict[str, dict[str, any]] = {};
@@ -1003,7 +1069,10 @@ impl ManifestBuilder._serve_env(
         env.append({"name": "JAC_SERVE_THREADS", "value": str(threads)});
     }
     trusted = list(serve.proxy.trusted);
-    if svc_name != GATEWAY_NAME {
+    behind_proxy = svc_name != GATEWAY_NAME
+        or self._build_ingress_manifest(self._gateway_cfg().get("ingress", {}))
+            is not None;
+    if behind_proxy {
         trusted = trusted or ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"];
     }
     if trusted {
@@ -1337,8 +1406,18 @@ impl ManifestBuilder._build_env(
     env.extend(self._serve_env(svc_name, svc_cfg));
 
     extra: dict[str, any] = svc_cfg.get("env", {});
+    if owns_identity_store(extra) {
+        env.append({"name": OWN_STORE_ENV, "value": "1"});
+    }
     for (k, v) in extra.items() {
-        if k in ("JAC_SV_NAME", "JAC_SV_FILE", "JAC_SV_SIBLING", FLEET_ENV) {
+        if k
+            in (
+                "JAC_SV_NAME",
+                "JAC_SV_FILE",
+                "JAC_SV_SIBLING",
+                FLEET_ENV,
+                OWN_STORE_ENV
+            ) {
             continue;
         }
         if k.startswith("JAC_APP_") and (k.endswith("_URL") or k.endswith("_ROUTE")) {

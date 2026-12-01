@@ -2,21 +2,6 @@ import struct;
 import sys;
 import zlib;
 
-impl JirHeader.to_bytes -> bytes {
-    return struct.pack(
-        HEADER_FMT,
-        self.magic,
-        self.format_version,
-        self.python_version,
-        self.jaclang_version_hash,
-        self.source_content_hash,
-        self.node_count,
-        self.symbol_count,
-        self.string_pool_size,
-        self.flags
-    );
-}
-
 impl JirHeader.is_compatible -> bool {
     expected_py = (sys.version_info.major << 8) | sys.version_info.minor;
     if self.python_version != expected_py {
@@ -81,11 +66,9 @@ impl NativeStamp.matches(other: NativeStamp) -> bool {
     return self.key() == other.key();
 }
 
-impl current_native_stamp(
-    codegen_identity: str, triple: str, producer: str = ""
-) -> NativeStamp {
+impl current_native_stamp(codegen_identity: str, triple: str) -> NativeStamp {
     return NativeStamp(
-        compiler_digest=producer or running_compiler_digest(),
+        compiler_digest=running_compiler_digest(),
         codegen_identity=codegen_identity,
         triple=triple
     );
@@ -201,26 +184,6 @@ impl read_jir_paths(data: bytes, base_dir: str = "") -> JirPaths {
     return JirPaths.from_bytes(read_section_bytes(data, SEC_PATH_ROOT), base_dir);
 }
 
-impl create_header(
-    source_hash: int,
-    node_count: int,
-    symbol_count: int,
-    string_pool_size: int,
-    flags: int = 0
-) -> JirHeader {
-    return JirHeader(
-        magic=MAGIC,
-        format_version=FORMAT_VERSION,
-        python_version=(sys.version_info.major << 8) | sys.version_info.minor,
-        jaclang_version_hash=zlib.crc32(jaclang_version().encode()) & 0xFFFFFFFF,
-        source_content_hash=source_hash & 0xFFFFFFFF,
-        node_count=node_count,
-        symbol_count=symbol_count,
-        string_pool_size=string_pool_size,
-        flags=flags
-    );
-}
-
 impl parse_header(data: (bytes | memoryview)) -> (JirHeader | None) {
     if len(data) < HEADER_SIZE {
         return None;
@@ -253,13 +216,6 @@ impl get_jir_cache_dir -> Path {
 }
 
 impl compute_content_sha256(file_path: str) -> str {
-    held = _COMPILED_CONTENT.get();
-    if held {
-        found = held.get(os.path.realpath(file_path));
-        if found is not None {
-            return found;
-        }
-    }
     return file_sha256(file_path);
 }
 
@@ -301,7 +257,7 @@ impl is_compiler_tree_path(source_path: str) -> bool {
 }
 
 impl _module_codespace_mode(source_path: str) -> str {
-    if is_package_keyed_path(source_path) {
+    if is_compiler_source_path(source_path) {
         return "internal";
     }
     try {
@@ -350,9 +306,6 @@ impl compiler_source_files(pkg_dir: str) -> list[str] {
                 rel = os.path.relpath(os.path.join(walk_dir, name), base).replace(
                     os.sep, "/"
                 );
-                if rel in COMPILER_DIGEST_SKIP {
-                    continue;
-                }
                 rels.append(rel);
             }
         }
@@ -360,65 +313,12 @@ impl compiler_source_files(pkg_dir: str) -> list[str] {
     return sorted(rels);
 }
 
-impl compiler_identity_path(pkg_dir: str) -> Path {
-    return Path(pkg_dir) / COMPILER_IDENTITY_NAME;
-}
-
-impl read_compiler_identity(pkg_dir: str) -> dict[str, str] {
-    import json;
-    try {
-        raw = json.loads(compiler_identity_path(pkg_dir).read_text());
-    } except Exception {
-        return {};
-    }
-    recorded = raw.get("inputs", {}) or {};
-    return {str(k): str(v) for (k, v) in recorded.items()};
-}
-
-impl declared_compiler_inputs(pkg_dir: str, recorded: dict[str, str]) -> list[str] {
-    base = str(pkg_dir);
-    declares = os.path.isfile(os.path.join(base, "compiler_inputs.txt"));
-    for prefix in (NATIVE_LOWERED_PATHS if declares else ()) {
-        if os.path.isdir(os.path.join(base, prefix.replace("/", os.sep))) {
-            continue;
-        }
-        if any(rel.startswith(prefix + "/") for rel in recorded) {
-            continue;
-        }
-        raise RuntimeError(
-            f"compiler identity is incomplete: {base!r} carries no sources under "
-            f"{prefix!r} and no recorded hashes for it in {COMPILER_IDENTITY_NAME}. A "
-            "staging that drops a natively lowered input must record what it dropped, "
-            "or its digest silently describes a smaller compiler than the one it was "
-            "built from."
-        );
-    }
-    rels: set = set(compiler_source_files(base));
-    rels.update(recorded.keys());
-    return sorted(rels);
-}
-
-impl resolve_compiler_input(pkg_dir: str, rel: str, recorded: dict[str, str]) -> str {
+impl resolve_compiler_input(pkg_dir: str, rel: str) -> str {
     (_roots, roster) = compiler_input_rules(pkg_dir);
     if is_roster_input(rel, roster) {
         return COMPILER_DIGEST_ROSTER_MARK;
     }
-    if rel in recorded and is_staging_rewritten(rel) {
-        return recorded[rel];
-    }
-    full = os.path.join(str(pkg_dir), rel.replace("/", os.sep));
-    if os.path.isfile(full) {
-        return compute_content_sha256(full);
-    }
-    if is_native_lowered(rel) and rel in recorded {
-        return recorded[rel];
-    }
-    raise RuntimeError(
-        f"compiler identity is incomplete: declared input {rel!r} is absent from "
-        f"{pkg_dir!r} and carries no recorded hash in {COMPILER_IDENTITY_NAME}. A "
-        "staging may omit an input only when it is natively lowered "
-        f"({', '.join(NATIVE_LOWERED_PATHS)}) and records its hash."
-    );
+    return compute_content_sha256(os.path.join(str(pkg_dir), rel.replace("/", os.sep)));
 }
 
 impl fold_compiler_digest(rows: list[tuple[str, str]]) -> str {
@@ -432,57 +332,9 @@ impl fold_compiler_digest(rows: list[tuple[str, str]]) -> str {
 
 impl compiler_source_digest(pkg_dir: str) -> str {
     base = str(Path(pkg_dir));
-    recorded = read_compiler_identity(base);
     rows = [
-        (rel, resolve_compiler_input(base, rel, recorded))
-        for rel in declared_compiler_inputs(base, recorded)
+        (rel, resolve_compiler_input(base, rel)) for rel in compiler_source_files(base)
     ];
-    return fold_compiler_digest(rows);
-}
-
-impl write_compiler_identity(pkg_dir: str, dest_dir: str) -> str {
-    import json;
-    base = str(Path(pkg_dir));
-    recorded = read_compiler_identity(base);
-    rels = declared_compiler_inputs(base, recorded);
-    rows = [(rel, resolve_compiler_input(base, rel, recorded)) for rel in rels];
-    digest = fold_compiler_digest(rows);
-    out = Path(dest_dir) / COMPILER_IDENTITY_NAME;
-    out.parent.mkdir(parents=True, exist_ok=True);
-    out.write_text(
-        json.dumps(
-            {
-                "format": 1,
-                "digest": digest,
-                "lowered": list(NATIVE_LOWERED_PATHS),
-                "inputs": dict(rows)
-            },
-            indent=1,
-            sort_keys=True
-        )
-    );
-    return digest;
-}
-
-impl _manifest_compiler_digest(pkg_dir: str) -> str {
-    base = str(Path(pkg_dir));
-    recorded = read_compiler_identity(base);
-    rels = declared_compiler_inputs(base, recorded);
-    (_roots, roster) = compiler_input_rules(base);
-    rows: list[tuple[str, str]] = [];
-    for rel in rels {
-        if is_roster_input(rel, roster) {
-            rows.append((rel, COMPILER_DIGEST_ROSTER_MARK));
-            continue;
-        }
-        full = os.path.join(base, rel.replace("/", os.sep));
-        if os.path.isfile(full)
-            and not (rel in recorded and is_staging_rewritten(rel)) {
-            rows.append((rel, compute_content_sha256(full)));
-        } else {
-            rows.append((rel, resolve_compiler_input(base, rel, recorded)));
-        }
-    }
     digest = fold_compiler_digest(rows);
     _COMPILER_INPUT_ROWS[digest] = rows;
     return digest;
@@ -490,7 +342,7 @@ impl _manifest_compiler_digest(pkg_dir: str) -> str {
 
 impl running_compiler_digest -> str {
     if not _COMPILER_DIGEST_CACHE {
-        _COMPILER_DIGEST_CACHE.append(_manifest_compiler_digest(_jaclang_pkg_dir));
+        _COMPILER_DIGEST_CACHE.append(compiler_source_digest(_jaclang_pkg_dir));
     }
     return _COMPILER_DIGEST_CACHE[0];
 }
@@ -507,13 +359,12 @@ impl py_emitter_digest -> str {
     }
     rows = _COMPILER_INPUT_ROWS.get(current);
     if rows is None {
-        _manifest_compiler_digest(_jaclang_pkg_dir);
+        compiler_source_digest(_jaclang_pkg_dir);
         rows = _COMPILER_INPUT_ROWS.get(current, []);
     }
     h = hashlib.sha256();
     for (rel, sha) in rows {
-        if _rel_under(rel, PY_EMITTER_ROOTS)
-            and not _rel_under(rel, PY_EMITTER_EXCLUDED) {
+        if _rel_under(rel, PY_EMITTER_ROOTS) {
             h.update(rel.encode());
             h.update(b"\x00");
             h.update(sha.encode());
@@ -528,16 +379,12 @@ impl require_exact_compiler_products {
     update_handoff(exact=True);
 }
 
-impl _handoff -> dict[str, object] {
-    return handoff();
-}
-
 impl dev_source -> str {
-    return str(_handoff().get("compiler_source") or "");
+    return str(handoff().get("compiler_source") or "");
 }
 
 impl dev_carry_enabled -> bool {
-    record = _handoff();
+    record = handoff();
     if record.get("exact") {
         return False;
     }
@@ -551,42 +398,6 @@ impl dev_carry_enabled -> bool {
     } except OSError {
         return False;
     }
-}
-
-impl abi_contract_digest(pkg_root: str) -> str {
-    h = hashlib.sha256();
-    for rel in KERNEL_ABI_CONTRACT_REL {
-        h.update(rel.encode("utf-8"));
-        path = os.path.join(pkg_root, *rel.split("/"));
-        h.update(
-            (unit_source_digest(path) if os.path.isfile(path) else "missing").encode(
-                "utf-8"
-            )
-        );
-    }
-    return h.hexdigest();
-}
-
-impl native_producer_digest(kernel_build: bool = False) -> str {
-    current = running_compiler_digest();
-    if not kernel_build or not dev_carry_enabled() {
-        return current;
-    }
-    known = _NATIVE_PRODUCER_DIGESTS.get(current);
-    if known is None {
-        import from jaclang.compiler.frontend.codeinfo { NATIVE_ABI_VERSION }
-        import from jaclang.compiler.kernel_target { target_pkg_root }
-        known = DEV_NATIVE_PRODUCER
-            + str(NATIVE_ABI_VERSION)
-            + ":"
-            + abi_contract_digest(target_pkg_root());
-        _NATIVE_PRODUCER_DIGESTS[current] = known;
-    }
-    return known;
-}
-
-impl _producer_kind(digest: str) -> str {
-    return DEV_NATIVE_PRODUCER if digest.startswith(DEV_NATIVE_PRODUCER) else "";
 }
 
 impl compiler_generation -> str {
@@ -694,7 +505,7 @@ impl _full_env_fingerprint(source_path: str) -> str {
 }
 
 impl _env_fingerprint_for(source_path: str) -> str {
-    if is_stub_like_path(source_path) or is_package_keyed_path(source_path) {
+    if is_stub_like_path(source_path) or is_compiler_source_path(source_path) {
         return _toolchain_env_fingerprint();
     }
     return _full_env_fingerprint(source_path);
@@ -720,34 +531,11 @@ impl _module_projection(source_path: str) -> str {
 }
 
 impl begin_prepare_memo -> any {
-    return (_PREPARE_MEMO.set({}), _COMPILED_CONTENT.set({}));
+    return _PREPARE_MEMO.set({});
 }
 
 impl end_prepare_memo(token: any) {
-    _COMPILED_CONTENT.reset(token[1]);
-    _PREPARE_MEMO.reset(token[0]);
-}
-
-impl hold_compiled_content(digests: dict[str, str]) {
-    held = _COMPILED_CONTENT.get();
-    if held is None {
-        return;
-    }
-    held.update(digests);
-    memo = _PREPARE_MEMO.get();
-    if memo is not None {
-        memo.clear();
-    }
-}
-
-@contextmanager
-impl content_on_disk -> Iterator[None] {
-    token = _COMPILED_CONTENT.set(None);
-    try {
-        yield None;
-    } finally {
-        _COMPILED_CONTENT.reset(token);
-    }
+    _PREPARE_MEMO.reset(token);
 }
 
 impl _memoized(kind: str, source_path: str, compute: any) -> str {
@@ -873,32 +661,11 @@ impl unit_source_digest(path: str) -> str {
     return h.hexdigest();
 }
 
-impl sidecar_unit_paths(sidecar: dict[str, any]) -> list[str] {
-    units = sidecar.get("units");
-    ids = sidecar.get("unit_ids");
-    recorded = [str(u) for u in units] if isinstance(units, list) else [];
-    if not isinstance(ids, list) or len(ids) != len(recorded) {
-        return recorded;
-    }
-    pkg_parent = os.path.dirname(target_pkg_root());
-    out: list[str] = [];
-    for (path, ident) in zip(recorded, ids) {
-        ident_s = str(ident);
-        local = (
-            os.path.join(pkg_parent, ident_s)
-                if ident_s.startswith("jaclang/")
-                else path
-        );
-        out.append(local if os.path.isfile(local) else path);
-    }
-    return out;
-}
-
 impl _compute_module_key_uncached(source_path: str) -> str {
     stat_note("key_compute");
     h = hashlib.sha256();
     projection = ''
-        if is_package_keyed_path(source_path)
+        if is_compiler_source_path(source_path)
         else _module_projection(source_path);
     h.update(projection.encode());
     h.update(_env_fingerprint_for(source_path).encode());
@@ -911,15 +678,15 @@ impl _compute_module_key_uncached(source_path: str) -> str {
     return h.hexdigest();
 }
 
+impl _section_table(data: bytes) -> dict[int, bytes] {
+    magic: any = SECTIONS_MAGIC;
+    pos = data.find(magic, HEADER_SIZE);
+    return read_sections(data, pos + len(magic)) if pos >= 0 else {};
+}
+
 impl read_section_bytes(data: bytes, sec_type: int) -> (bytes | None) {
     try {
-        magic: any = SECTIONS_MAGIC;
-        pos = data.find(magic, HEADER_SIZE);
-        if pos < 0 {
-            return None;
-        }
-        sections = read_sections(data, pos + len(magic));
-        return sections.get(sec_type);
+        return _section_table(data).get(sec_type);
     } except Exception {
         return None;
     }
@@ -932,14 +699,6 @@ impl _read_key_section(data: bytes, sec_type: int) -> (str | None) {
     } except Exception {
         return None;
     }
-}
-
-impl read_modkey(data: bytes) -> (str | None) {
-    return _read_key_section(data, SEC_MODKEY);
-}
-
-impl read_envkey(data: bytes) -> (str | None) {
-    return _read_key_section(data, SEC_ENVKEY);
 }
 
 impl _ct_dep_rows(text: str) -> list[tuple[(str, str, str)]] {
@@ -994,8 +753,8 @@ impl _ct_pkg_ref(path: str) -> str {
 
 impl _ct_row_path(stored: str, base: str) -> str {
     if stored.startswith(CT_PKG_PREFIX) {
-        import from jaclang.compiler.kernel_target { target_pkg_root }
-        return os.path.join(target_pkg_root(), *stored[len(CT_PKG_PREFIX):].split("/"));
+        parts = stored[len(CT_PKG_PREFIX):].split("/");
+        return os.path.join(jaclang_pkg_root(), *parts);
     }
     if os.path.isabs(stored) or not base {
         return stored;
@@ -1178,48 +937,6 @@ impl _compute_definition_digest(files: list[str], qualname: str) -> str {
     return h.hexdigest() if found else "";
 }
 
-impl rebase_placement_section(raw: bytes, base: str) -> bytes {
-    import json as _json;
-    try {
-        parsed = _json.loads(raw.decode("utf-8"));
-    } except Exception {
-        return raw;
-    }
-    roots: list[str] = [];
-    for cand in (os.path.normpath(base), os.path.realpath(base)) {
-        if cand not in roots {
-            roots.append(cand);
-        }
-    }
-
-    def _rebase(value: any) -> any {
-        if isinstance(value, str) {
-            for base_dir in roots {
-                if value == base_dir {
-                    return PRECOMPILE_SENTINEL;
-                }
-                prefix = base_dir + os.sep;
-                if value.startswith(prefix) {
-                    return (
-                        PRECOMPILE_SENTINEL
-                        + "/"
-                        + value[len(prefix):].replace(os.sep, "/")
-                    );
-                }
-            }
-            return value;
-        }
-        if isinstance(value, list) {
-            return [_rebase(v) for v in value];
-        }
-        if isinstance(value, dict) {
-            return {k: _rebase(v) for (k, v) in value.items()};
-        }
-        return value;
-    }
-    return _json.dumps(_rebase(parsed), sort_keys=True).encode("utf-8");
-}
-
 impl rebase_ct_deps_section(raw: bytes, base: str) -> bytes {
     lines: list[str] = [];
     for (path, digest, flag) in _ct_dep_rows(raw.decode("utf-8")) {
@@ -1254,11 +971,6 @@ impl ct_dep_text_fresh(text: str, base: str = "") -> bool {
 
 impl stale_ct_dep_rows(text: str, base: str = "") -> list[str] {
     return _stale_ct_rows(_ct_dep_rows(text), base);
-}
-
-impl module_ct_deps_text(mod: any) -> str {
-    section = module_ct_deps_section(mod);
-    return section.decode("utf-8") if section is not None else "";
 }
 
 impl absolutize_ct_deps_section(raw: bytes, base: str) -> bytes {
@@ -1301,14 +1013,6 @@ impl read_dep_rows(data: bytes, base_dir: str = "") -> list[DepRow] {
     return out;
 }
 
-impl read_dep_hashes(data: bytes, base_dir: str = "") -> list[tuple[str, str]] {
-    out: list[tuple[str, str]] = [];
-    for row in read_dep_rows(data, base_dir) {
-        out.append((row.path, row.digest, ));
-    }
-    return out;
-}
-
 impl native_deps_section(dep_digests: dict[str, str]) -> bytes {
     lines: list[str] = [];
     for path in sorted(dep_digests) {
@@ -1329,25 +1033,11 @@ impl parse_native_dep_rows(raw: bytes, anchor: str = "") -> list[tuple[str, str]
     return out;
 }
 
-impl _dep_row_path(stored: str, base_dir: str) -> str {
-    prefix = PRECOMPILE_SENTINEL + "/";
-    if base_dir and stored.startswith(prefix) {
-        return os.path.normpath(os.path.join(base_dir, stored[len(prefix):]));
-    }
-    return stored;
-}
-
 impl read_native_dep_hashes(
-    data: bytes, stamp: NativeStamp, base_dir: str = "", anchor: str = ""
+    data: bytes, stamp: NativeStamp, anchor: str = ""
 ) -> list[tuple[str, str]] {
     raw = native_section_payload(read_section_bytes(data, SEC_NDEPS), stamp);
-    if not raw {
-        return [];
-    }
-    return [
-        (_dep_row_path(path, base_dir), digest, )
-        for (path, digest) in parse_native_dep_rows(raw, anchor)
-    ];
+    return parse_native_dep_rows(raw, anchor) if raw else [];
 }
 
 impl compute_stub_module_key(source_path: str) -> str {
@@ -1387,7 +1077,7 @@ impl module_jir_key_sections(source_path: str) -> dict[int, bytes] {
 }
 
 impl jir_env_matches(jir_data: bytes, source_path: str) -> bool {
-    stored = read_envkey(jir_data);
+    stored = _read_key_section(jir_data, SEC_ENVKEY);
     if stored is None {
         return False;
     }
@@ -1395,7 +1085,7 @@ impl jir_env_matches(jir_data: bytes, source_path: str) -> bool {
 }
 
 impl jir_matches_source(jir_data: bytes, source_path: str) -> bool {
-    stored = read_modkey(jir_data);
+    stored = _read_key_section(jir_data, SEC_MODKEY);
     if stored is None {
         return False;
     }
@@ -1416,7 +1106,7 @@ impl compute_precompile_module_key(source_path: str, compiler_digest: str = "") 
 impl precompiled_jir_matches_source(
     jir_data: bytes, source_path: str, compiler_digest: str = "", package_root: str = ""
 ) -> bool {
-    stored = read_modkey(jir_data);
+    stored = _read_key_section(jir_data, SEC_MODKEY);
     if stored is None {
         return False;
     }
@@ -1429,7 +1119,7 @@ impl jir_cacheable_source_path(source_path: str) -> bool {
 }
 
 impl cache_mode -> tuple[bool, bool] {
-    record = _handoff();
+    record = handoff();
     return (bool(record.get("rebuild")), bool(record.get("no_precompile")));
 }
 
@@ -1458,7 +1148,7 @@ impl _module_cache_root(source_path: str) -> Path {
     resolved_str = str(resolved);
 
     if resolved_str.startswith(_jaclang_pkg_dir + os.sep)
-        or is_package_keyed_path(resolved_str) {
+        or is_compiler_source_path(resolved_str) {
         return get_jir_cache_dir() / 'modules';
     }
     try {
@@ -1495,16 +1185,9 @@ impl get_module_cache_path(source_path: str) -> Path {
     cache_dir = _get_module_cache_dir(source_path);
     source = Path(source_path).resolve();
     projection = ''
-        if is_package_keyed_path(str(source))
+        if is_compiler_source_path(str(source))
         else _module_projection(source_path);
-    import from jaclang.compiler.kernel_target {
-        is_target_package_path,
-        kernel_target_active
-    }
-    name = native_unit_identity(str(source))
-        if kernel_target_active() and is_target_package_path(str(source))
-        else str(source);
-    path_hash = hashlib.sha256((name + projection).encode()).hexdigest()[:8];
+    path_hash = hashlib.sha256((str(source) + projection).encode()).hexdigest()[:8];
     (major, minor) = (sys.version_info.major, sys.version_info.minor);
     return cache_dir / f"{source.stem}.{path_hash}.cpython-{major}{minor}.jir";
 }
@@ -1581,14 +1264,6 @@ impl write_sections(sections: (dict[int, bytes] | None)) -> bytes {
     buf.append(SEC_TERMINATOR);
     buf.extend(bytes(4));
     return bytes(buf);
-}
-
-impl read_sections_blob(data: bytes) -> dict[int, bytes] {
-    magic: any = SECTIONS_MAGIC;
-    if not data.startswith(magic) {
-        return {};
-    }
-    return read_sections(data, len(magic));
 }
 
 impl read_sections(data: (bytes | memoryview), start_pos: int) -> dict[int, bytes] {
@@ -1677,17 +1352,7 @@ impl read_jir(cache_path: Path) -> bytes {
 }
 
 impl read_bytecode_only(data: bytes) -> (bytes | None) {
-    try {
-        magic_bytes: any = SECTIONS_MAGIC;
-        pos = data.find(magic_bytes, HEADER_SIZE);
-        if pos < 0 {
-            return None;
-        }
-        sections = read_sections(data, pos + len(magic_bytes));
-        return sections.get(SEC_BYTECODE);
-    } except Exception {
-        return None;
-    }
+    return read_section_bytes(data, SEC_BYTECODE);
 }
 
 impl write_precompiled_jir(
@@ -1726,13 +1391,7 @@ impl write_precompiled_jir(
 
 impl read_debug_source(data: bytes) -> (str | None) {
     try {
-        magic_bytes: any = SECTIONS_MAGIC;
-        pos = data.find(magic_bytes, HEADER_SIZE);
-        if pos < 0 {
-            return None;
-        }
-        sections = read_sections(data, pos + len(magic_bytes));
-        src = sections.get(SEC_DEBUG_SRC);
+        src = read_section_bytes(data, SEC_DEBUG_SRC);
         return zlib.decompress(src).decode('utf-8') if src is not None else None;
     } except Exception {
         return None;
@@ -1787,12 +1446,7 @@ impl _mergeable_sections(
         if header is None or not header.is_compatible() {
             return ({}, 0, False);
         }
-        magic: any = SECTIONS_MAGIC;
-        pos = data.find(magic, HEADER_SIZE);
-        if pos < 0 {
-            return ({}, 0, False);
-        }
-        secs = read_sections(data, pos + len(magic));
+        secs = _section_table(data);
         if secs.get(SEC_MODKEY) != key_sections.get(SEC_MODKEY) {
             return ({}, 0, False);
         }
@@ -1859,12 +1513,10 @@ impl merge_native_sections(
             }
         }
         if digests {
-            kinds = {_producer_kind(d) for d in digests};
             variants = {
                 key: value
                 for (key, value) in variants.items()
                 if key.split("\x1f")[0] in digests
-                    or _producer_kind(key.split("\x1f")[0]) not in kinds
             };
         }
         if tag in incoming {
@@ -1922,54 +1574,6 @@ impl carried_module_bytecode(source_path: str) -> (tuple[bytes, bytes] | None) {
         return None;
     }
     return None;
-}
-
-impl carried_native_sections(source_path: str, producer: str) -> dict[int, bytes] {
-    if not producer.startswith(DEV_NATIVE_PRODUCER) or not dev_carry_enabled() {
-        return {};
-    }
-    prefix = producer + "\x1f";
-    try {
-        current = get_module_cache_path(source_path);
-        candidates: list[tuple[float, str]] = [];
-        for generation in current.parent.parent.iterdir() {
-            candidate = generation / current.name;
-            if generation == current.parent or not candidate.is_file() {
-                continue;
-            }
-            candidates.append((candidate.stat().st_mtime, str(candidate)));
-        }
-        candidates.sort(reverse=True);
-        for (_mtime, candidate_path) in candidates {
-            data = Path(candidate_path).read_bytes();
-            header = parse_header(data[:HEADER_SIZE]);
-            if header is None or not header.is_compatible() {
-                continue;
-            }
-            if not jir_matches_source(data, source_path) {
-                continue;
-            }
-            found: dict[int, bytes] = {};
-            for tag in NATIVE_SECTIONS {
-                kept = {
-                    key: value
-                    for (key, value) in native_section_variants(
-                        read_section_bytes(data, tag)
-                    ).items()
-                    if key.startswith(prefix)
-                };
-                if kept {
-                    found[tag] = pack_native_variants(kept);
-                }
-            }
-            if SEC_NIFACE in found {
-                return found;
-            }
-        }
-    } except Exception {
-        return {};
-    }
-    return {};
 }
 
 impl write_module_cache(
@@ -2050,11 +1654,7 @@ impl drop_python_lane_products(source_path: str) -> None {
         try {
             data = cache_path.read_bytes();
             header = parse_header(data[:HEADER_SIZE]);
-            magic: any = SECTIONS_MAGIC;
-            pos = data.find(magic, HEADER_SIZE);
-            secs = read_sections(data, pos + len(magic))
-                if header is not None and pos >= 0
-                else {};
+            secs = _section_table(data) if header is not None else {};
         } except OSError {
             return;
         }

@@ -19,9 +19,7 @@ Shortcoming index:
 import os;
 import from tests.support { JAC_ROOT }
 import jaclang;
-import from jaclang.compiler.passes.type_checker_pass { TypeCheckPass }
 import from jaclang.compiler.driver.program { JacProgram }
-import from jaclang.compiler.driver.pass_driver { run_pass }
 
 glob CHECKER_FIXTURES = os.path.join(
          JAC_ROOT, "tests", "compiler", "passes", "fixtures", "checker"
@@ -30,8 +28,7 @@ glob CHECKER_FIXTURES = os.path.join(
 """Compile a checker fixture and run the type check pass."""
 def compile_and_check(fixture_name: str) -> JacProgram {
     program = JacProgram();
-    mod = program.compile(os.path.join(CHECKER_FIXTURES, fixture_name));
-    run_pass(TypeCheckPass, mod, program);
+    program.compile(os.path.join(CHECKER_FIXTURES, fixture_name));
     return program;
 }
 
@@ -125,9 +122,27 @@ test "shortcoming_30_try_except_no_narrowing" {
         ("E1090", 96),
         ("E1090", 100),
         ("E1161", 104),
-        ("E1161", 108)
+        ("E1161", 108),
+        ("E1164", 142),
+        ("E1164", 148),
+        ("E1164", 154),
+        ("E2001", 160),
+        ("E2001", 166),
+        ("E2001", 180),
+        ("E1164", 186),
+        ("E1164", 192),
+        ("E1163", 198),
+        ("E1163", 204),
+        ("E1164", 212),
+        ("E1164", 224)
     };
     assert found == expected , f"#30: expected {sorted(expected)}, got {sorted(found)}";
+    unresolved = [
+        w.loc.first_line
+        for w in program.warnings_had
+        if w.code and w.code.code in ("W1051", "W2001")
+    ];
+    assert unresolved == [] , f"#30: E2001 lines also warned at {unresolved}";
 }
 
 # =========================================================================

@@ -53,8 +53,7 @@ impl check(
     native_coverage: bool = False,
     placements: bool = False,
     jobs: str = "",
-    app: str = "",
-    kernel_parity: bool = False
+    app: str = ""
 ) -> int {
     import from time { time }
     if lint_only {
@@ -181,6 +180,7 @@ impl check(
             units.append(file_unit);
         }
     }
+    warn_unmet_project_pins(sorted({str(unit['root_dir']) for unit in units}));
     sharded = _shard_units(units);
     if sharded is None {
         console.error("Error: JAC_CHECK_SHARD must be K/N with 1 <= K <= N.");
@@ -199,7 +199,6 @@ impl check(
         'parse_only': parse_only,
         'native_coverage': native_coverage,
         'placements': placements,
-        'kernel_parity': kernel_parity,
         'suppress_codes': list(suppressed_codes),
         'ignore': list(ignore_list)
     };
@@ -456,7 +455,7 @@ impl lint(
             }
             error_count = fixed_count + unfixable_count;
 
-            import from jaclang.compiler.driver.bccache { discover_annex_files }
+            import from jaclang.compiler.driver.annex_discovery { discover_annex_files }
             annex_paths = (
                 discover_annex_files(str(path_obj), '.impl.jac')
                 + discover_annex_files(str(path_obj), '.test.jac')
@@ -574,6 +573,7 @@ impl lint(
     total_errors = 0;
     total_unfixable = 0;
     (all_files, had_path_errors) = _iter_jac_files(paths, ignore_list);
+    warn_unmet_project_pins(sorted({str(Path(f).parent) for f in all_files}));
     if fix {
         all_files = _with_annex_owners(all_files, ignore_list);
     }
@@ -1274,7 +1274,9 @@ impl precommit(
             try {
                 checkout_paths = list(rel_targets);
                 try {
-                    import from jaclang.compiler.driver.bccache { discover_annex_files }
+                    import from jaclang.compiler.driver.annex_discovery {
+                        discover_annex_files
+                    }
                     rel_set = {r for r in rel_targets};
                     annex_rel: list[str] = [];
                     for rel in rel_targets {
@@ -1516,6 +1518,22 @@ impl `test(
     jobs = jobs_setting("test", jobs, cfg.dev if cfg else None);
     rc = 0;
     try {
+        warn_unmet_project_pins(
+            sorted(
+                {
+                    str(Path(f).parent)
+                    for f in discover(
+                        paths,
+                        roots,
+                        [
+                            p
+                            for p in (ignore or [])
+                            if p
+                        ]
+                    ).files
+                }
+            )
+        );
         rc = run_tests(
             paths=paths,
             directory=roots,
@@ -1577,9 +1595,7 @@ impl grammar(output: str = "", strict: bool = False) -> int {
     }
 
     import from typing { cast }
-    pass_ = cast(
-        GrammarExtractPass, run_utility(CompilationProduct.GRAMMAR, mod, prog)
-    );
+    pass_ = cast(GrammarExtractPass, run_pass(GrammarExtractPass, mod, prog));
     if len(pass_.rules) == 0 {
         console.error("No grammar rules extracted.");
         return 1;
@@ -1609,6 +1625,8 @@ impl grammar(output: str = "", strict: bool = False) -> int {
 def _iter_jac_files(
     paths: list[str], ignore_list: (list[str] | None) = None, include_annex: bool = True
 ) -> tuple[list[str], bool];
+
+def _build_dir_of(project_dir: Path) -> str;
 
 def _drop_covered_annexes(files: list[str], explicit: set[str]) -> list[str];
 
@@ -1847,7 +1865,6 @@ impl _check_file_job(request: dict[(str, any)]) -> dict[(str, any)] {
     }
     try {
         (err_start, warn_start) = (len(prog.errors_had), len(prog.warnings_had));
-        parity_view: any = None;
         if opts.get("parse_only") {
             import from jaclang.compiler.frontend.parser.frontend {
                 parse_diags,
@@ -1886,23 +1903,7 @@ impl _check_file_job(request: dict[(str, any)]) -> dict[(str, any)] {
                 }
                 compile_application(prog, file_path, compile_options);
             } else {
-                kernel_view: any = None;
-                if not opts.get("placements") and not opts.get("native_coverage") {
-                    import from jaclang.project.kernel_check { kernel_check }
-                    kernel_view = kernel_check(
-                        prog,
-                        file_path,
-                        compile_options,
-                        parity=bool(opts.get("kernel_parity"))
-                    );
-                }
-                adopted = kernel_view is not None and kernel_view.adopted;
-                if not adopted {
-                    prog.compile(file_path, options=compile_options);
-                    if kernel_view is not None and kernel_view.parity {
-                        parity_view = kernel_view;
-                    }
-                }
+                prog.compile(file_path, options=compile_options);
                 if opts.get("named") {
                     project_dir = os.path.realpath(
                         str(opts["project_root"])
@@ -1911,10 +1912,6 @@ impl _check_file_job(request: dict[(str, any)]) -> dict[(str, any)] {
                     );
                     checked = os.path.realpath(file_path);
                     reached_keys: list[str] = [str(key) for key in prog.mod.hub];
-                    if adopted {
-                        import from jaclang.project.kernel_check { reached_modules }
-                        reached_keys = reached_modules(kernel_view.outcome);
-                    }
                     result['reached'] = sorted(
                         {
                             real
@@ -1938,10 +1935,6 @@ impl _check_file_job(request: dict[(str, any)]) -> dict[(str, any)] {
             import from jaclang.compiler.driver.na_coverage { na_coverage_snapshot }
             result['coverage'] = na_coverage_snapshot();
         }
-        for m in prog.mod.hub.values() {
-            m.terminals = [];
-            m.src_terminals = [];
-        }
         new_errors = prog.errors_had[err_start:];
         new_warnings = prog.warnings_had[warn_start:];
 
@@ -1955,24 +1948,6 @@ impl _check_file_job(request: dict[(str, any)]) -> dict[(str, any)] {
                         annex_filter_path is None
                         or issue.loc.mod_path == annex_filter_path
                     )
-            );
-        }
-        if parity_view is not None {
-            import from jaclang.project.kernel_check { report_parity }
-            report_parity(
-                parity_view,
-                file_path,
-                [
-                    e
-                    for e in new_errors
-                    if keep(e)
-                ],
-                [
-                    w
-                    for w in new_warnings
-                    if keep(w)
-                ],
-                keep
             );
         }
         result['errors'] = [
@@ -2064,7 +2039,7 @@ impl _format_single_file_worker(
     annex_formatted_map: dict[str, str] = {};
     annex_logical_map: dict[str, str] = {};
     if lintfix {
-        import from jaclang.compiler.driver.bccache { discover_annex_files }
+        import from jaclang.compiler.driver.annex_discovery { discover_annex_files }
 
         annex_paths = (
             discover_annex_files(file_path, '.impl.jac')
@@ -2509,13 +2484,27 @@ impl _iter_jac_files(
                 explicit.add(os.path.realpath(path));
             }
         } elif path_obj.is_dir() {
+            build_dirs: set[str] = {_build_dir_of(path_obj.resolve())};
             walked: list[str] = [];
-            for jac_file in path_obj.`glob('**/*.jac') {
-                if not jac_file.is_file() {
-                    continue;
+            for (cur, dirnames, filenames) in os.walk(path) {
+                if "jac.toml" in filenames {
+                    build_dirs.add(_build_dir_of(Path(cur)));
                 }
-                if not _should_ignore(str(jac_file), ignore_list) {
-                    walked.append(str(jac_file));
+                kept = [
+                    d
+                    for d in sorted(dirnames)
+                    if not is_pruned_source_dir(d)
+                        and os.path.realpath(os.path.join(cur, d)) not in build_dirs
+                ];
+                dirnames.clear();
+                dirnames.extend(kept);
+                for fn in sorted(filenames) {
+                    jac_file = os.path.join(cur, fn);
+                    if fn.endswith('.jac')
+                        and os.path.isfile(jac_file)
+                        and not _should_ignore(jac_file, ignore_list) {
+                        walked.append(jac_file);
+                    }
                 }
             }
             if drop_git_ignored([str(path_obj)]) {
@@ -2532,6 +2521,16 @@ impl _iter_jac_files(
         result = _drop_covered_annexes(result, explicit);
     }
     return (result, had_errors);
+}
+
+impl _build_dir_of(project_dir: Path) -> str {
+    import os;
+    try {
+        config = JacConfig.resolve(start_path=project_dir);
+    } except Exception {
+        return "";
+    }
+    return os.path.realpath(str(config.get_build_dir())) if config is not None else "";
 }
 
 impl _drop_covered_annexes(files: list[str], explicit: set[str]) -> list[str] {

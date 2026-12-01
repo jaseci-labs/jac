@@ -704,7 +704,7 @@ impl ESStrEmitter.emit_op_add(
 impl ESStrEmitter.emit_op_mul(
     self: ESStrEmitter, ctx: ESEmitCtx, target: str, args: list[str]
 ) -> (str | None) {
-    return _mcall(target, "repeat", [args[0]]);
+    return _mcall(target, "repeat", ["Math.max(0, " + args[0] + ")"]);
 }
 
 impl ESStrEmitter.emit_op_mod(
@@ -1942,6 +1942,27 @@ impl ESBuiltinEmitter.emit_new(
     return "Reflect.construct(" + cls + ", " + ctor_args + ")";
 }
 
+impl ESBuiltinEmitter.emit___import__(
+    self: ESBuiltinEmitter, ctx: ESEmitCtx, args: list[str]
+) -> (str | None) {
+    if not args {
+        return None;
+    }
+    code = "import(" + args[0] + ")";
+    export_name = (ctx.kwargs or {}).get("default_export", None);
+    if export_name {
+        code += ".then((m) => Object.defineProperties({default: m."
+            + export_name
+            + "}, Object.fromEntries(Object.keys(m).filter((k) => k !== \"default\")"
+            + ".map((k) => [k, {get: () => m[k], enumerable: true}]))))";
+    }
+    return code;
+}
+
+impl ESBuiltinEmitter.static_names(self: ESBuiltinEmitter) -> list[str] {
+    return super.static_names() + ["__import__"];
+}
+
 impl ESBuiltinEmitter.emit_unsafe_html(
     self: ESBuiltinEmitter, ctx: ESEmitCtx, args: list[str]
 ) -> (str | None) {
@@ -1975,19 +1996,19 @@ impl ESBuiltinEmitter.emit_ord(
 impl ESBuiltinEmitter.emit_hex(
     self: ESBuiltinEmitter, ctx: ESEmitCtx, args: list[str]
 ) -> (str | None) {
-    return "'0x' + (" + args[0] + ").toString(16)";
+    return _rt("builtin", "radix", [args[0], "16", "'0x'"]);
 }
 
 impl ESBuiltinEmitter.emit_oct(
     self: ESBuiltinEmitter, ctx: ESEmitCtx, args: list[str]
 ) -> (str | None) {
-    return "'0o' + (" + args[0] + ").toString(8)";
+    return _rt("builtin", "radix", [args[0], "8", "'0o'"]);
 }
 
 impl ESBuiltinEmitter.emit_bin(
     self: ESBuiltinEmitter, ctx: ESEmitCtx, args: list[str]
 ) -> (str | None) {
-    return "'0b' + (" + args[0] + ").toString(2)";
+    return _rt("builtin", "radix", [args[0], "2", "'0b'"]);
 }
 
 impl ESBuiltinEmitter.emit_pow(
@@ -2214,24 +2235,15 @@ impl ESBuiltinEmitter.emit_bytearray(
 }
 
 impl _mcall(target: str, method: str, args: list[str]) -> str {
-    if len(args) > 0 {
-        return target + "." + method + "(" + ", ".join(args) + ")";
-    }
-    return target + "." + method + "()";
+    return _fcall(target + "." + method, args);
 }
 
 impl _fcall(name: str, args: list[str]) -> str {
-    if len(args) > 0 {
-        return name + "(" + ", ".join(args) + ")";
-    }
-    return name + "()";
+    return name + "(" + ", ".join(args) + ")";
 }
 
 impl _rt(ns: str, method: str, args: list[str]) -> str {
-    if len(args) > 0 {
-        return "_jac." + ns + "." + method + "(" + ", ".join(args) + ")";
-    }
-    return "_jac." + ns + "." + method + "()";
+    return _fcall("_jac." + ns + "." + method, args);
 }
 
 impl _binop(left: str, op: str, right: str) -> str {
@@ -2264,43 +2276,8 @@ impl _min_max_call(rt_name: str, ctx: ESEmitCtx, args: list[str]) -> (str | None
 }
 
 impl es_primitive_emitter(suffix: str) -> (PrimitiveEmitter[(str, ESEmitCtx)] | None) {
-    if suffix == "IntEmitter" {
-        return ESIntEmitter();
-    }
-    if suffix == "FloatEmitter" {
-        return ESFloatEmitter();
-    }
-    if suffix == "ComplexEmitter" {
-        return ESComplexEmitter();
-    }
-    if suffix == "BoolEmitter" {
-        return ESBoolEmitter();
-    }
-    if suffix == "StrEmitter" {
-        return ESStrEmitter();
-    }
-    if suffix == "BytesEmitter" {
-        return ESBytesEmitter();
-    }
-    if suffix == "ListEmitter" {
-        return ESListEmitter();
-    }
-    if suffix == "DictEmitter" {
-        return ESDictEmitter();
-    }
-    if suffix == "SetEmitter" {
-        return ESSetEmitter();
-    }
-    if suffix == "FrozensetEmitter" {
-        return ESFrozensetEmitter();
-    }
-    if suffix == "TupleEmitter" {
-        return ESTupleEmitter();
-    }
-    if suffix == "RangeEmitter" {
-        return ESRangeEmitter();
-    }
-    return None;
+    factory = globals().get("ES" + suffix);
+    return factory() if factory is not None else None;
 }
 
 impl es_sized_cast(name: str, args: list[str]) -> str {

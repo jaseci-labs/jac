@@ -199,6 +199,12 @@ impl ServingServer.serve_background(
 impl ServingServer._handle_connection(
     reader: asyncio.StreamReader, writer: asyncio.StreamWriter
 ) {
+    sock = writer.get_extra_info('socket');
+    if sock is not None and sock.family in (socket.AF_INET, socket.AF_INET6) {
+        try {
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1);
+        } except OSError {}
+    }
     task = asyncio.current_task();
     cap = self.settings.limits.max_connections;
     if cap > 0 and len(self._active) >= cap {
@@ -286,9 +292,15 @@ impl ServingServer._connection_loop(
         self._busy.add(task);
         wrote = False;
         bytes_sent = 0;
+        recycle = False;
         try {
             response = await self._dispatch(request);
-            keep_alive = self._should_keep_alive(request) and not self._stopping;
+            self.requests_served += 1;
+            recycle = self.request_budget > 0
+                and self.requests_served >= self.request_budget;
+            keep_alive = self._should_keep_alive(request)
+                and not self._stopping
+                and not recycle;
             (wrote, bytes_sent) = await self._write_response(
                 writer, request, response, keep_alive
             );
@@ -297,11 +309,9 @@ impl ServingServer._connection_loop(
             self._release_body(request);
         }
         self._log_access(request, response, bytes_sent, started);
-        self.requests_served += 1;
-        if self.request_budget > 0 and self.requests_served >= self.request_budget {
+        if recycle {
             _logger.info(f"worker served {self.requests_served} requests; recycling");
             self.request_stop(EXIT_RECYCLE);
-            keep_alive = False;
         }
         if not wrote {
             return;

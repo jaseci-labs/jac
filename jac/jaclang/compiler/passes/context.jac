@@ -42,12 +42,6 @@ obj DiagnosticPolicy {
     ) -> bool;
 }
 
-obj PassResult {
-    has errors_had: list[Alert] = [],
-        warnings_had: list[Alert] = [],
-        time_taken: float = 0.0;
-}
-
 obj CompileContext {
     has current_node: UniNode,
         from_pass: type,
@@ -71,7 +65,6 @@ obj CompileContext {
 
     def _is_suppressed(diag: DiagnosticInfo, loc: CodeLocInfo | None = None) -> bool;
     def ice(msg: str = 'Something went horribly wrong!') -> str;
-    def log_info(msg: str) -> None;
     def walk_subtree(nd: UniNode, walk: Walker) -> None;
     def enter_node(nd: UniNode) -> None;
     def exit_node(nd: UniNode) -> None;

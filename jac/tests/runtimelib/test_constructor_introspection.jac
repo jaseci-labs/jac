@@ -1,27 +1,150 @@
-"""Serving sees constructor arguments independently of generated receiver names."""
+"""Serving binds request values to declared types and constructor arguments,
+independently of generated receiver names."""
 
+import from datetime { date, datetime, time }
+import from uuid { UUID }
+import from jaclang.runtime.convert { ConvertMode }
+import from jaclang.runtime.sized { SIZED_TYPES }
 import from jaclang.server.serving.coerce { coerce_value }
-import from jaclang.server.serving.openapi { _object_schema }
+import from jaclang.server.serving.openapi { _object_schema, _schema_for_type }
 import from jaclang.server.server { ModuleIntrospector }
+
+glob REFUSED: object = object(),
+     U8: type = SIZED_TYPES["u8"],
+     F32: type = SIZED_TYPES["f32"],
+     U64: type = SIZED_TYPES["u64"],
+     ID: str = "12345678-1234-5678-1234-567812345678";
 
 obj Payload {
     has args: int,
         kwargs: str = "default";
 }
 
+obj Nested {
+    has inner: Payload | None = None,
+        items: list[Payload] = [];
+}
+
 walker Greeting {
     has name: str = "world";
 }
 
-test "object coercion and schemas use the public constructor signature" {
-    value = coerce_value({"args": "7"}, Payload);
+test "coercion and schemas follow the declared type and the public constructor" {
+    # JSON values carry types, so they are checked. Text from a query, path, header
+    # or form is parsed. `want` also pins the type: 3 is not 3.0 and 1 is not True.
+    for (mode, rows) in [
+        (
+            ConvertMode.STRICT,
+            [
+                (12, int, 12),
+                (3.0, int, 3),
+                (19.99, int, REFUSED),
+                (True, int, REFUSED),
+                ("12", int, REFUSED),
+                (1, float, 1.0),
+                (True, float, REFUSED),
+                ("1.5", float, REFUSED),
+                ("", str, ""),
+                ({"a": 1}, str, REFUSED),
+                (False, bool, False),
+                ("", bool, REFUSED),
+                (1, bool, REFUSED),
+                ("x", bytes, b"x"),
+                ({"a": 1}, bytes, REFUSED),
+                (["a"], list[str], ["a"]),
+                ("urgent", list[str], REFUSED),
+                ([1.5], list[int], REFUSED),
+                ([1, 2], set[int], {1, 2}),
+                ("x", dict[str, int], REFUSED),
+                ({"a": 1.9}, dict[str, int], REFUSED),
+                (3.9, int | float, 3.9),
+                (3.0, int | str, 3),
+                (None, int | None, None),
+                (None, int | str, REFUSED),
+                (3.9, "int", REFUSED),
+                ({"a": 1}, "any", {"a": 1}),
+                ({"inner": {"args": "1"}}, Nested, REFUSED),
+                ({"items": [{"args": True}]}, Nested, REFUSED),
+                ("2026-01-02T03:04:05", datetime, datetime(2026, 1, 2, 3, 4, 5)),
+                ("2026-01-02", date, date(2026, 1, 2)),
+                (ID, UUID, UUID(ID)),
+                (3.0, U8, 3),
+                (255.0, U8, 255),
+                (256, U8, REFUSED),
+                (3.5, U8, REFUSED),
+                (1, F32, 1.0),
+                ("18446744073709551615", U64, 18446744073709551615),
+                ("9", U64, REFUSED)
+            ]
+        ),
+        (
+            ConvertMode.TEXT,
+            [
+                ("12", int, 12),
+                ("-12", int, -12),
+                ("3.9", int, REFUSED),
+                ("1.5", float, 1.5),
+                ("YES", bool, True),
+                ("", bool, False),
+                ("maybe", bool, REFUSED),
+                ("hi", str, "hi"),
+                (["a", "b"], str, REFUSED),
+                ("one", list[str], ["one"]),
+                (["1", "2"], list[int], [1, 2]),
+                ("5", set[int], {5}),
+                ("12", int | str, 12),
+                ("12", str | int, "12"),
+                ("3", "integer", 3),
+                ("x", Payload, REFUSED),
+                ("10:30:00", time, time(10, 30)),
+                ("7", U8, 7),
+                ("-1", U8, REFUSED),
+                ("1.5", F32, 1.5)
+            ]
+        )
+    ] {
+        for (value, target, want) in rows {
+            try {
+                got = coerce_value(value, target, mode);
+            } except (ValueError, TypeError, OverflowError) {
+                got = REFUSED;
+            }
+            assert got == want and type(got) is type(want) , (
+                f"{mode} {value!r} for {target}: {got!r}"
+            );
+        }
+    }
+
+    # A string that is not a wide integer's JSON form is refused with one message.
+    for value in ["9", "abc", "300"] {
+        try {
+            coerce_value(value, U8);
+            assert False , f"{value!r} bound to u8";
+        } except ValueError as e {
+            assert str(e) == "expected integer, got str" , f"{value!r}: {e}";
+        }
+    }
+    value = coerce_value({"args": 7}, Payload);
     assert value.args == 7;
     assert value.kwargs == "default";
+    assert coerce_value({"inner": {"args": 2.0}}, Nested).inner.args == 2;
     schemas: dict[str, any] = {};
     _object_schema(Payload, schemas);
     schema = schemas["Payload"];
     assert set(schema["properties"]) == {"args", "kwargs"};
     assert schema["required"] == ["args"];
+    for (target, want) in [
+        (datetime, {"type": "string", "format": "date-time"}),
+        (U8, {"type": "integer"}),
+        (F32, {"type": "number"}),
+        (
+            list[UUID] | None,
+            {"type": "array", "items": {"type": "string", "format": "uuid"}}
+        )
+    ] {
+        got = _schema_for_type(target);
+        assert got == want , f"{target}: {got}";
+    }
 }
 
 test "walker introspection excludes the generated receiver" {

@@ -192,6 +192,7 @@ walker EsastGenPass(TreePass) {
         reactive_vars_stack: list[set[str]] = [],
         injected_imports: set[str] = set(),
         match_seq: int = 0,
+        _unpack_seq: int = 0,
         _view_stack: list[(str | None)] = [],
         _view_used_base: bool = False,
         _view_acc_counter: int = 0,
@@ -209,6 +210,8 @@ walker EsastGenPass(TreePass) {
         _match_break_labels: dict[(int, str)] = {},
         _match_break_seq: int = 0,
         sv_import_stubs: list[es.Statement] = [],
+        _import_names: (dict[tuple[int, str], str] | None) = None,
+        _emitted_imports: set[str] = set(),
         na_import_stubs: list[es.Statement] = [],
         needs_jac_runtime: bool = False,
         needs_osp_kernel: bool = False,
@@ -354,7 +357,6 @@ walker EsastGenPass(TreePass) {
         nd: uni.UniNode, type_expr: (uni.UniNode | None), hard: bool
     ) -> int;
 
-    def _is_client_destined(nd: uni.UniNode) -> bool;
     def _build_local_osp_spawn(
         nd: uni.BinaryExpr, left: es.Expression, right: es.Expression
     ) -> (es.Expression | None);
@@ -442,6 +444,9 @@ walker EsastGenPass(TreePass) {
     def _setter_name_taken(has_var: uni.HasVar, setter_name: str) -> bool;
     can exit_has_var with uni.HasVar exit;
     def _has_import(name: str) -> bool;
+    def _plan_import_names -> dict[tuple[int, str], str];
+    def _import_js_name(nd: uni.Name) -> str;
+    def _emit_import_name(nd: uni.Name) -> (str | None);
     def _inject_runtime_import(name: str, nd: uni.UniNode, src: str = "") -> None;
     def _ref_head_name(expr: (uni.UniNode | None)) -> (str | None);
     def _ref_forward_param(nd: uni.Ability) -> (uni.ParamVar | None);
@@ -452,7 +457,6 @@ walker EsastGenPass(TreePass) {
     can exit_jsx_element with uni.JsxElement exit;
     can exit_jsx_element_name with uni.JsxElementName exit;
     can exit_jsx_spread_attribute with uni.JsxSpreadAttribute exit;
-    can exit_jsx_normal_attribute with uni.JsxNormalAttribute exit;
     can exit_jsx_text with uni.JsxText exit;
     can exit_jsx_expression with uni.JsxExpression exit;
     can enter_jsx_slot with uni.JsxSlot entry;
@@ -663,6 +667,34 @@ walker EsastGenPass(TreePass) {
 
     def _collect_pattern_names(target: uni.UniNode) -> list[tuple[(str, uni.Name)]];
     can exit_assignment with uni.Assignment exit;
+    def _lower_plain_assignment(
+        targets: Sequence[uni.Expr],
+        value_expr: (es.Expression | None),
+        here: uni.UniNode
+    ) -> list[es.Statement];
+
+    def _lower_binop(
+        op_name: (str | None),
+        fw_node: uni.Expr,
+        left_node: uni.UniNode,
+        left: es.Expression,
+        right: es.Expression,
+        here: uni.UniNode
+    ) -> es.Expression;
+
+    def _needs_unpack(target: uni.UniNode) -> bool;
+    def _lower_unpack(
+        targets: Sequence[uni.Expr], value: es.Expression, here: uni.UniNode
+    ) -> list[es.Statement];
+
+    def _unpack_temp(value: es.Expression, decls: list[es.VariableDeclarator]) -> str;
+    def _unpack_leaves(
+        target: uni.Expr,
+        item: es.Expression,
+        decls: list[es.VariableDeclarator],
+        leaves: list[tuple[uni.Expr, es.Expression]]
+    ) -> None;
+
     def _resolve_source_module(nd: uni.Import) -> (uni.Module | None);
     def _resolve_call_ability(nd: uni.FuncCall) -> (uni.Ability | None);
     def _return_type_route_role(rt: uni.Expr) -> (str | None);
@@ -709,6 +741,8 @@ walker EsastGenPass(TreePass) {
         pre_awaited: bool
     ) -> es.Expression;
 
+    def _literal_import_spec(spec: (uni.Expr | uni.KWPair | None)) -> (str | None);
+    def _prepare_dynamic_import(nd: uni.FuncCall) -> (tuple[str, (str | None)] | None);
     def _field_constructor_args(
         nd: uni.FuncCall,
         args: list[es.Expression | es.SpreadElement],
@@ -776,8 +810,6 @@ walker EsastGenPass(TreePass) {
     def _gen_seq_array(nd: uni.ListVal | uni.TupleVal | uni.SetVal) -> None;
     can exit_tuple_val with uni.TupleVal exit;
     can exit_dict_val with uni.DictVal exit;
-    can exit_k_v_pair with uni.KVPair exit;
-    can exit_inner_compr with uni.InnerCompr exit;
     can exit_list_compr with uni.ListCompr exit;
     can exit_set_compr with uni.SetCompr exit;
     can exit_gen_compr with uni.GenCompr exit;
@@ -810,8 +842,6 @@ walker EsastGenPass(TreePass) {
     can exit_global_vars with uni.GlobalVars exit;
     can exit_module_code with uni.ModuleCode exit;
     can exit_test with uni.Test exit;
-    can exit_token with uni.Token exit;
-    can exit_semi with uni.Semi exit;
     can finish_expr with uni.Expr exit;
     can finish_scope with uni.UniScopeNode exit;
     def _literal_value(expr: (uni.UniNode | None)) -> (object | None);

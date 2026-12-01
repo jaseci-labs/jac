@@ -903,15 +903,15 @@ The original rejected text remains available on `raw_output` (see [`OutputConver
 |-------|------------------------|
 | before each request | sends it with what is left as its timeout; with nothing left, raises `LLMTimeout` |
 | a transient failure | retries (`[byllm.streaming] num_retries`) only if the backoff fits in what is left |
-| a streamed answer | caps the `[byllm.streaming]` connect, read, write and pool timeouts at what is left, checks the deadline on every chunk, and closes the provider's stream however the stream ends |
+| a streamed answer | caps the `[byllm.streaming]` connect, read, write and pool timeouts at what is left, checks the deadline on every chunk and on every keep-alive the provider sends in between, and closes the provider's stream however the stream ends |
 | the provider client | LiteLLM and the OpenAI client (`proxy` mode) send one request per attempt; byLLM owns every retry |
 
-A tool that is already running is not interrupted: the call ends before its next request. A request in flight is bounded by silence: it times out once the provider sends nothing for the time that was left when it was sent, so an endpoint that keeps sending bytes slowly can hold it past the deadline. A compaction summary, or a `by llm()` call made inside a tool, runs with its own deadline; the time it takes still counts against the calling `by llm()` call.
+A tool that is already running is not interrupted: the call ends before its next request. A request that is not streamed is bounded by silence: it times out once the provider sends nothing for the time that was left when it was sent, so an endpoint that keeps sending bytes slowly can hold it past the deadline. A stream is not: keep-alive frames such as Anthropic's `ping` events reset neither limit (for a sync stream, only where LiteLLM reads the stream itself, checked as each frame arrives; the OpenAI SDK, used in `proxy` mode and for `openai/` models, drops keep-alives before byLLM sees them). A compaction summary, or a `by llm()` call made inside a tool, runs with its own deadline; the time it takes still counts against the calling `by llm()` call.
 
 | Path | Setting | Default |
 |------|---------|---------|
 | a `by llm()` call | `[byllm.call_params] timeout` | `600.0` for the whole call |
-| a stalled stream | `[byllm.streaming] read_timeout` | `90.0` between chunks, capped by the call's deadline |
+| a stalled stream | `[byllm.streaming] read_timeout` | `90.0` of waiting for the next chunk, which keep-alives do not reset, capped by the call's deadline |
 | `ModelPool` | `[byllm.fallback] timeout` | `60.0` per deployment; a pool sets no call deadline, since its Router owns retries and fallbacks |
 
 An agent whose tool loop legitimately runs longer than ten minutes needs a larger `timeout`, or `0`.
@@ -934,7 +934,7 @@ Parameters passed to `by llm()` at call time:
 | `logging` | bool | When combined with `stream=True`, yields `StreamEvent` objects instead of raw tokens. Shows intermediate steps (tool calls, results, thoughts). Default: `False` |
 | `max_react_iterations` | int | Maximum ReAct iterations before forcing final answer |
 | `on_iteration` | callable | Callback fired between ReAct iterations. Receives `IterationContext`, returns `IterationAction` (`CONTINUE`, `ABORT`, `ABORT_WITH_SUMMARY`). Enables external loop control (stop buttons, token budgets, doom-loop detection) |
-| `conversation` | list | Caller-owned list bound as conversation history. byLLM reads it as prior context, runs the ReAct loop, and writes the persistable turn (user, assistant `tool_calls`, tool results, final answer) back into the same list. Input may be `Message` instances or dicts; byLLM always writes back as plain dicts so the list is JSON-serialisable. Use this for multi-turn `by llm()` calls without managing the message list manually |
+| `conversation` | list | Caller-owned list bound as conversation history. byLLM reads it as prior context, runs the ReAct loop, and writes the persistable turn (user, assistant `tool_calls`, tool results, final answer, with a typed answer saved as its JSON) back into the same list. Input may be `Message` instances or dicts; byLLM always writes back as plain dicts so the list is JSON-serialisable. Use this for multi-turn `by llm()` calls without managing the message list manually |
 | `parallelize` | bool | Enable parallel tool execution for this call. Overrides global `[byllm.parallel]` config. Default: inherits global setting |
 | `max_tool_result_length` | int | Maximum characters for tool results in `StreamEvent` data (full result stays in LLM context). Default: 500 |
 | `compaction_enabled` | bool | Enable/disable auto-compaction for this call. Overrides `[byllm.compaction] enabled`. Default: `True` |
@@ -1164,6 +1164,14 @@ def agent_task(question: str) -> str by llm(
 | `ABORT_WITH_SUMMARY` | Stop and ask LLM for a final summary |
 
 The callback fires **between iterations**, not between individual tool calls. If the LLM batches multiple tool calls in one iteration, all execute before the callback fires. No callback = old behavior.
+
+### Empty Replies
+
+A model can end its turn with no text and no tool call. In a call with tools, byLLM does not take that as the answer: it logs a warning and asks the model once to continue (call the next tool, or `finish_tool`), as one more iteration. If the next reply is empty too, the call raises `EmptyReplyError`. A reply that calls a tool resets this, so a later empty reply is asked again. An empty reply the provider filtered (`finish_reason` `content_filter`) raises at once, without asking again.
+
+The final answer byLLM asks for after `max_react_iterations` or `ABORT_WITH_SUMMARY` raises `EmptyReplyError` too when it comes back empty, for a `str` result. A structured result keeps [Typed-Output Retry](#typed-output-retry) instead. A call without tools can still return `""` for a `str` result.
+
+An assistant message with blank text is never sent to the model or written back to `conversation=`: a reply with nothing in it is left out, and a reply that only calls tools keeps `content` as `None`. Some providers reject blank text, and litellm replaces it with a placeholder the model then reads as its own words.
 
 ---
 
@@ -1476,7 +1484,7 @@ with entry {
 | `tokens_before`, `tokens_after` | byLLM's own size estimate (about four characters per token), the figure the applied-or-discarded decision compares. These are not provider token counts |
 | `iteration` | The ReAct iteration whose reply triggered the compaction |
 
-A compaction on the reply that ends the turn arrives just before `steps_done`. The built-in summariser's own call is billed as a `compaction` call in `usage_step` and `usage`. Calls that do not stream list their applied compactions in the `compactions` field of the [telemetry record](#telemetry-record-fields), as the same dicts without `iteration`.
+A compaction on the reply that ends the turn arrives just before `steps_done`, or after the answer when that reply streamed it. The built-in summariser's own call is billed as a `compaction` call in `usage_step` and `usage`. Calls that do not stream list their applied compactions in the `compactions` field of the [telemetry record](#telemetry-record-fields), as the same dicts without `iteration`.
 
 ### `CompactionNotEffectiveError`
 
@@ -1507,7 +1515,7 @@ The function returns a generator that yields raw string tokens as they arrive fr
 
 ### Streaming with Tools
 
-Streaming works with tool calling. The ReAct loop runs normally (non-streaming), then the **final answer** is streamed token by token:
+Streaming works with tool calling. The ReAct loop runs as usual, and the **final answer** streams token by token while the model writes it in its `finish_tool` call, without a second request to the model. When the loop is cut short by `max_react_iterations` or `ABORT_WITH_SUMMARY`, there is no answer yet, so byLLM asks for one and streams that:
 
 ```jac
 def get_weather(city: str) -> str {
@@ -1528,6 +1536,8 @@ with entry {
 
 !!! note
     With `stream=True` alone (no `logging`), the user sees nothing during intermediate tool calls -- only the final answer is streamed. For visibility into intermediate steps, add `logging=True`.
+
+    Yielded text cannot be taken back, so if the answer breaks off after part of it was yielded (a dropped connection or `max_tokens`), the call raises instead of starting the answer over. With `logging=True` or a `stream_handler`, byLLM sends a `stream_reset` and retries.
 
 ### Streaming with Logging (`StreamEvent`)
 
@@ -1632,6 +1642,7 @@ delta from a stream that replaced an abandoned one.
 | `reasoning` | Reasoning text from a model that returns it, merged into pieces of about 200 characters (see [Reasoning](#reasoning)) | `content` (str), `iteration` (int) |
 | `steps_done` | ReAct loop finished, final answer next | `iterations` (int), `reason` (str): `"max_iterations"`, `"aborted"`, or `"aborted_with_summary"` |
 | `chunk` | One token of the final streamed answer | `content` (str) |
+| `stream_reset` | Text already sent is void. Scope `"answer"` takes back the `chunk`s sent so far, and always arrives before any later `tool_call` or `tool_result`; scope `"thought"` means the model call restarted | `scope` (str), `iteration` (int, `"thought"` only) |
 | `compaction` | Auto-compaction replaced the message history (tool-calling invocations only) | See [Observing compactions](#observing-compactions) |
 | `usage_step` | A single LLM call finished (tool-calling invocations only; see [Per-Call Usage](#per-call-usage)) | Same shape as `usage`, scoped to that one call |
 | `usage` | All LLM calls complete (always the last event) | `total` (dict), `by_kind` (dict), `per_call` (list[dict]), `requests` (int) |
@@ -1674,7 +1685,7 @@ with entry {
 | `call_kind` | When it happens |
 |---|---|
 | `react_iteration` | A normal turn of the ReAct loop - the calls you actually asked for |
-| `final_answer_restream` | byLLM re-asking the model to reproduce its already-known answer as a stream, once tool calls are done |
+| `final_answer_restream` | byLLM asking the model for a final answer after the loop was cut short by `max_react_iterations` or `ABORT_WITH_SUMMARY` |
 | `recovery` | byLLM re-prompting after the model skipped `finish_tool` on a structured/typed call |
 | `compaction` | The summarisation call that shrinks message history when auto-compaction fires |
 
@@ -2189,7 +2200,8 @@ ByLLMError (base)
 ├── FinishToolError              - finish_tool output failed validation against the declared return type
 ├── ConfigurationError           - Invalid byLLM usage (e.g. streaming with a non-str return type)
 ├── LLMTimeout                   - A by llm() call outlived its timeout
-└── CompactionNotEffectiveError  - The provider rejected the request as too long and compaction could not reduce the context
+├── CompactionNotEffectiveError  - The provider rejected the request as too long and compaction could not reduce the context
+└── EmptyReplyError              - The model gave no answer in a call with tools
 ```
 
 All exceptions are importable from `byllm.lib`.
@@ -2206,6 +2218,7 @@ All exceptions are importable from `byllm.lib`.
 | `ConfigurationError` | `by llm()` was used in an unsupported way, such as `stream=True` with a non-`str` return type |
 | `LLMTimeout` | A `by llm()` call outlived its `timeout`. Also a `litellm.Timeout`. See [Request Timeout](#request-timeout) |
 | `CompactionNotEffectiveError` | The provider rejected a request as too long and auto-compaction could not reduce the context, or the request was rejected again after a compaction. Provide a custom `on_compaction` hook, increase `ctx_window`, or switch to a model with a larger context window |
+| `EmptyReplyError` | In a call with tools, the model gave no answer: twice in a row, once when the provider filtered it, or when asked for its final answer. See [Empty Replies](#empty-replies) |
 
 ### Importing Exceptions
 

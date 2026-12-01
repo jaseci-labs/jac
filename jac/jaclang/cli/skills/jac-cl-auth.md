@@ -18,16 +18,16 @@ These patterns apply in any client code - plain `.jac` components inferred clien
 
 The two return types behave differently for failure checks. `jacLogin` returns a plain `bool` - `if not ok { ... }` detects a failed login directly. `jacSignup` returns a **`SignupResult`** record. Check `signup_result.success` and read `signup_result.error` for a failure message; the record itself is truthy even when signup fails.
 
-## ⚠ Read first - signup + first `def:priv` call must be 3 awaited steps
+## ⚠ Read first - signup + first `def:protect` call must be 3 awaited steps
 
-When the same form that signs a user up also calls a `def:priv` endpoint (saving the new user's profile, preferences, default workspace), the call order is **fixed and each step MUST be awaited**:
+When the same form that signs a user up also calls a `def:protect` endpoint (saving the new user's profile, preferences, default workspace), the call order is **fixed and each step MUST be awaited**:
 
 1. `await jacSignup(email, password)` - creates the account; **no session yet**
 2. `await jacLogin(email, password)` - establishes the session cookie
-3. `await save_profile(...)` - only NOW does the `def:priv` call have an authenticated session
+3. `await save_profile(...)` - only NOW does the `def:protect` call have an authenticated session
 
 ```
-# `save_profile` here is YOUR server function (def:priv) - imported from a server module.
+# `save_profile` here is YOUR server function (def:protect) - imported from a server module.
 async def handle_register(name: str, email: str, password: str) -> str {
     # Pre-declare every var that holds an `await` result. `let` scoping in the
     # generated JS can otherwise leave them undefined at the if-check.
@@ -190,7 +190,7 @@ The link points at `verify_url_template` (for example `https://app.example.com/v
 - Post-login navigation uses `useNavigate()` from `jac-cl-routing` - `nav = useNavigate(); ... nav("/dashboard");` after a successful login.
 - **`jacSignup` does NOT establish a session.** ALWAYS follow with a `jacLogin` call using the same credentials - signup alone leaves the user unauthenticated.
 - **`jacLogin`, `jacSignup`, `jacSsoLogin` are `async` - always `await`. `jacLogout` and `jacIsLoggedIn` are sync - NEVER `await` them.** `await jacLogout()` type-errors; missing `await` on `jacLogin` silently returns a coroutine instead of the result.
-- **`jacIsLoggedIn()` checks the stored token locally, not with the server.** It drops an expired token and returns `False`, but a token the server no longer accepts (another app's token on the same origin, a rotated secret) still reads as logged in until a call comes back 401. The runtime then drops the token; a call to a service app also raises `BridgeRejected` with `status == 401`. Catch that and reset your signed-in state (`jacLogout()` + show the login form), or the UI stays "logged in" with no way to sign in.
+- **`jacIsLoggedIn()` checks the stored token locally, not with the server.** It drops an expired token and returns `False`, but a token the server no longer accepts (another app's token on the same origin, a rotated secret) still reads as logged in until a call comes back 401. The runtime then drops the token and resets the page, whichever app answered: the web runtime reloads and the native runtime goes to `/login`, so no component keeps a stale signed-in view. A call to a service app also raises `BridgeRejected` with `status == 401`; handle it like any other bridge error, there is no signed-in state left to reset by hand.
 - **Pre-declare any var that holds an `await` result before the assignment.** In client Jac, `var = await fn()` can compile to a JS `let var = ...` whose scope is tighter than the surrounding function, so a later `if not var { ... }` throws `ReferenceError: var is not defined` at runtime. Compile passes; the page just blanks. Fix: declare the var with a default at the top, then assign.
 
 ```

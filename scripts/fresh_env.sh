@@ -51,15 +51,14 @@ export PATH="$PWD/jac/zig-out/bin:$PATH"
 
 # Native artifacts are built only on request; `jac native status` shows what
 # is in place. The quick ones: the stub catalog the type checker reads and the
-# static musl / wasm runtimes native targets link against. `jac native build
-# kernel` adds the native compiler kernel (much faster compiles; a long build).
+# static musl / wasm runtimes native targets link against.
 jac native build stubcat musl wasm-libc
 
 # byLLM's `llm` capability deps (global so they're importable from anywhere).
 # Pins mirror jac/jaclang/project/capabilities.jac. Optional: drop this line if
 # you don't need to run `by llm()` flows in this env.
 jac install \
-  "litellm>=1.102.1,<1.103.0" "pillow>=12.0.0,<13.0.0" \
+  "litellm>=1.102.1,<1.103.0" "pillow>=12.0.0,<14.0.0" \
   "httpx>=0.27.0" "loguru>=0.7.2,<0.8.0" \
   --global
 

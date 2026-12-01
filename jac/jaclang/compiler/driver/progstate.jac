@@ -11,6 +11,7 @@ obj ModuleHub {
     def install(resolved_path: str, mod: uni.Module) -> (uni.Module | None);
     def evict(resolved_path: str);
     def reset(retain_stubs: bool = True);
+    def detach(mods: list[uni.Module]);
 }
 
 obj DepGraph {
@@ -35,19 +36,11 @@ obj DiagLedger {
     def clear;
 }
 
-obj BuildScratch {
-    has boundary_parse_memo: dict[str, any] = {},
-        compile_depth: int = 0;
-
-    def clear;
-}
-
 obj ModuleBuild {
     has module: uni.Module,
         done: set[str],
         tasks: dict[CompilationProduct, ProductTask],
-        facts: set[AnalysisFact],
-        early: dict[str, PassResult];
+        facts: set[AnalysisFact];
 }
 
 class AnalysisCaches {
@@ -74,11 +67,4 @@ class AnalysisCaches {
     def mark_facts(self: AnalysisCaches, module: uni.Module, facts: set[AnalysisFact]);
     def forget_module(self: AnalysisCaches, module: uni.Module);
     def reset_module_state(self: AnalysisCaches);
-    def record_early(
-        self: AnalysisCaches, module: uni.Module, results: dict[str, PassResult]
-    );
-
-    def take_early(
-        self: AnalysisCaches, module: uni.Module, name: str
-    ) -> (PassResult | None);
 }

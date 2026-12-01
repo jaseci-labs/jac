@@ -13,9 +13,9 @@ obj CompileOptions {
         native_required: bool = False,
         native_require: (list[str] | None) = None,
         iface_ok: bool = False,
+        retain_interfaces: bool = False,
         need_full_ast: bool = False,
         native_tree_demand: bool = False,
-        body_demand: bool = False,
         skip_analysis: bool = False,
         skip_native_engine: bool = False,
         no_ir_cache: bool = False,
@@ -23,7 +23,6 @@ obj CompileOptions {
         aot_mode: bool = False,
         native_import: bool = False,
         native_unit: bool = False,
-        kernel_build: bool = False,
         native_link_mode: (str | None) = None,
         force_codespace: str = "",
         memory_profile: (str | None) = None,
@@ -35,11 +34,6 @@ obj CompileOptions {
         native_threads: (int | None) = None,
         rc_debug_codegen: (bool | None) = None,
         native_target: (str | None) = None,
-        native_tls: bool = False,
-        native_sjlj: bool = False,
-        native_unchecked_views: bool = False,
-        native_direct_c_entries: bool = False,
-        native_heap: str = "",
         native_debug: (bool | None) = None,
         opt_level: (int | None) = None,
         dump_ir_path: (str | None) = None,
@@ -63,9 +57,14 @@ obj CompileOptions {
 
     def postinit;
     def effective_triple -> str;
-    def native_options_identity -> str;
+    def _required_terms -> list[str];
+    def _memory_terms -> list[str];
+    def _codegen_terms -> list[str];
+    def _app_terms -> list[str];
+    def _lane_terms -> list[str];
+    def _flow_suffix -> str;
+    def _client_suffix -> str;
     def codegen_identity -> str;
-    def codegen_fingerprint -> str;
     def analysis_identity -> str;
     def artifact_identity -> str;
     def analysis_fingerprint -> str;
@@ -74,10 +73,7 @@ obj CompileOptions {
     def dependency_projection(path: str) -> str;
     def module_projection -> str;
     def keeps_interfaces -> bool;
-    def for_symbols(
-        need_tree: bool = False, need_bodies: bool = False
-    ) -> CompileOptions;
-
+    def for_symbols(need_tree: bool = False) -> CompileOptions;
     def clone_for_native_import -> CompileOptions;
     def native_required_for(mod_path: str) -> bool;
     def nogc_enforced_for(mod_name: str) -> bool;
@@ -86,15 +82,6 @@ obj CompileOptions {
 glob NATIVE_LINK_MODE_OBJECTS: str = "objects",
      NATIVE_LINK_MODE_BITCODE: str = "bitcode",
      NATIVE_LINK_MODES: tuple[str, str] = ("objects", "bitcode");
-
-def effective_codegen_fingerprint -> str;
-
-
-def effective_analysis_fingerprint -> str;
-
-def link_fingerprint_mismatches(
-    participants: list[tuple[str, str]], current_fp: str
-) -> list[str];
 
 def env_symmap_requested -> bool;
 

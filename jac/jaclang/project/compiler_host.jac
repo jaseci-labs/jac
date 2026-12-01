@@ -45,12 +45,8 @@ obj ProjectHost(HostServices) {
 
     def native_dep_discovery_open(program: JacProgram) -> bool;
     def native_deps_deferred(program: JacProgram) -> bool;
-    def held_native_iface(
-        program: JacProgram, path: str, options: CompileOptions
-    ) -> str;
-
     def native_lowering_failed(program: JacProgram, path: str, detail: str);
-    def native_fact(kind: str, key: str) -> str;
+    def git_ignored_under(root_dir: str) -> list[str];
     def save_native_debug_ir(path: str, text: str);
     def has_npm_package(spec: str, base_path: str) -> bool;
     def resolve_npm_package(spec: str, base_path: str) -> (str | None);
@@ -80,15 +76,6 @@ obj ProjectHost(HostServices) {
     def keep_wiring_records(digest: str, text: str);
     def native_scan_record(path: str, digest: str) -> str;
     def keep_native_scan_record(path: str, digest: str, text: str);
-    def native_parse(
-        source_str: str,
-        file_path: str,
-        program: (JacProgram | None),
-        annexes: list[WovenAnnex],
-        early_context: str = "",
-        load_kernel: bool = True
-    ) -> (tuple[Module, bool] | None);
-
     def woven_module(path: str, program: (JacProgram | None)) -> (Module | None);
     def place_wired_imports(module: Module);
     def drop_python_lane_products(path: str, program: JacProgram);
@@ -96,10 +83,6 @@ obj ProjectHost(HostServices) {
     def iface_registry_for(program: JacProgram) -> IfaceRegistry;
     def native_units_for(program: JacProgram) -> NativeUnitRegistry;
     def client_boundary_facts(program: JacProgram, path: str) -> (list[str] | None);
-    def kernel_compile(
-        program: JacProgram, path: str, options: CompileOptions
-    ) -> (CompileReport | None);
-
     def in_compiler_tree(path: str) -> bool;
     def schedule_import_failed(err: ImportError);
     def client_osp_core_js -> str;
@@ -112,17 +95,6 @@ obj ProjectHost(HostServices) {
         path: str, outcome: str, code: str = "", detail: str = ""
     );
 
-    def native_analyze(
-        program: JacProgram, path: str, options: CompileOptions, source: (str | None)
-    ) -> (ModuleAnalysis | None);
-
-    def kernel_inputs(
-        program: JacProgram,
-        path: str,
-        options: CompileOptions,
-        source: (str | None) = None
-    ) -> KernelInputs;
-
     def format_file(file_path: str, auto_lint: bool = False) -> JacProgram;
     def format_source(
         source_str: str, file_path: str, auto_lint: bool = False
@@ -130,17 +102,6 @@ obj ProjectHost(HostServices) {
 
     def lint_file(file_path: str) -> JacProgram;
     def compile_module(
-        program: JacProgram,
-        file_path: str,
-        use_str: (str | None),
-        options: CompileOptions
-    ) -> Module;
-
-    def build_module(
-        program: JacProgram, file_path: str, use_str: (str | None)
-    ) -> Module;
-
-    def run_module_pipeline(
         program: JacProgram,
         file_path: str,
         use_str: (str | None),
@@ -161,7 +122,6 @@ obj ProjectHost(HostServices) {
     def has_active_stub_catalog -> bool;
     def typeshed_unavailable_reason -> str;
     def is_native_only_source(rel: str) -> bool;
-    def is_native_lowered_source(rel: str) -> bool;
     def default_target_triple -> str;
 }
 

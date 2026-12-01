@@ -25,6 +25,7 @@ transaction (the transaction is rolled back and the client gets SQLSTATE
 
 import asyncio;
 import os;
+import threading;
 import from pathlib { Path }
 import from tempfile { TemporaryDirectory }
 import from uuid { UUID }
@@ -35,7 +36,7 @@ import from jaclang.runtime.context { ExecutionContext }
 import from jaclang.runtime.exceptions { WriteConflict }
 import from jaclang.runtime.runtime { JacRuntime }
 import from jaclang.server.request_scope { RequestScope }
-import from jaclang.server.session { MAX_RETRIES, RO_UNITS_ENV, Session }
+import from jaclang.server.session { RO_UNITS_ENV, Session }
 
 glob FIXTURES = str(Path(__file__).parent / "fixtures");
 
@@ -137,6 +138,26 @@ def _version(ctx: ExecutionContext, id: UUID) -> int {
 }
 
 
+"""How many sessions hold a node's turn queue (the advisory lock writers that
+lost a conflict on it wait on), read on a connection of its own."""
+def _queue_holders(ctx: ExecutionContext, id: UUID) -> int {
+    probe = _as_any(ctx.mem.store).new_session();
+    try {
+        got = probe.rows(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
+            " AND database = (SELECT oid FROM pg_database"
+            " WHERE datname = current_database())"
+            " AND ((CAST(classid AS bigint) << 32) | CAST(objid AS bigint))"
+            " = hashtextextended(CAST(:i AS text), 0)",
+            {"i": str(id)}
+        );
+    } finally {
+        probe.close();
+    }
+    return int(got[0][0]);
+}
+
+
 """Make the next `times` COMMITs of this session's open transaction fail the
 way Postgres fails a serializable transaction at commit: the transaction is
 rolled back and the client is told SQLSTATE 40001. Returns the countdown."""
@@ -163,37 +184,7 @@ def _fail_commits(sess: Session, times: int = 1) -> list[int] {
 }
 
 
-test "consequence 1: a serialization failure at COMMIT is retried and the write lands" {
-    with TemporaryDirectory() as td {
-        old = JacRuntime.exec_ctx;
-        ctx = _ctx(td);
-        JacRuntime.exec_ctx = ctx;
-        try {
-            t = RTally(n=1);
-            root ++> t;
-            ctx.mem.commit();
-            tid: UUID = _as_any(t).__jac__.id;
-
-            t.n = 2;
-            ctx.mem.mark_dirty(_as_any(t).__jac__);
-            left = _fail_commits(_sess(ctx));
-            ctx.mem.commit();
-
-            assert left[0] == 0 , "the injected COMMIT failure never fired";
-            assert _stored(ctx, tid, "n") == "2" , (
-                "the retry inside commit must land the write: the failed COMMIT "
-                "rolled the upsert back, so the row is still at the version the "
-                f"session read; the database holds n={_stored(ctx, tid, 'n')}"
-            );
-        } finally {
-            JacRuntime.exec_ctx = old;
-            ctx.close();
-        }
-    }
-}
-
-
-test "consequence 1: after a real serialization failure the conflict names the row that moved" {
+test "consequence 1: after a real serialization failure neither write lands until the re-run" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         seed = _ctx(td);
@@ -236,25 +227,24 @@ test "consequence 1: after a real serialization failure the conflict names the r
                 rival.close();
             }
 
-            # Writing y now fails serialization in Postgres; the retry runs in
-            # a new transaction, where x is unchanged and y is one version on.
+            # Writing y now fails serialization in Postgres. The transaction
+            # that read x and y is gone, so neither write may land without a
+            # re-run that reads them again.
             JacRuntime.exec_ctx = ctx;
             _as_any(y).archetype.n = 20;
             ctx.mem.mark_dirty(y);
-            conflict: (WriteConflict | None) = None;
+            raised = False;
             try {
                 ctx.mem.commit();
-            } except WriteConflict as wc {
-                conflict = wc;
+            } except WriteConflict {
+                raised = True;
             }
-            assert conflict is not None , "a write over the rival's commit must conflict";
-            blamed = "x" if conflict.anchor_id == xid else str(conflict.anchor_id);
-            assert conflict.anchor_id == yid , (
-                "the rival moved y and nobody moved x, so y is the conflict; the "
-                f"session blamed {blamed} "
-                f"(expected v{conflict.expected_version}, found v{conflict.actual_version})"
+            assert raised , "a write over the rival's commit must conflict";
+            assert _stored(ctx, xid, "n") == "1" , (
+                "x was written from a read the failed transaction made; it landed "
+                "without the re-run"
             );
-            assert conflict.actual_version == conflict.expected_version + 1;
+            assert _stored(ctx, yid, "n") == "99";
 
             # The re-run reads both again and commits on top of the rival.
             ctx.mem.abort();
@@ -277,39 +267,7 @@ test "consequence 1: after a real serialization failure the conflict names the r
 }
 
 
-test "consequence 1: the retry replays updates, inserts and deletes together" {
-    with TemporaryDirectory() as td {
-        old = JacRuntime.exec_ctx;
-        ctx = _ctx(td);
-        JacRuntime.exec_ctx = ctx;
-        try {
-            kept = _loose(ctx, 1);
-            doomed = _loose(ctx, 2);
-            ctx.mem.commit();
-
-            _as_any(kept).archetype.n = 10;
-            ctx.mem.mark_dirty(kept);
-            ctx.mem.delete(doomed.ensure_id());
-            fresh = _loose(ctx, 3);
-            left = _fail_commits(_sess(ctx));
-            ctx.mem.commit();
-
-            assert left[0] == 0 , "the injected COMMIT failure never fired";
-            assert _stored(ctx, kept.ensure_id(), "n") == "10" , "the update was lost";
-            assert _stored(ctx, doomed.ensure_id(), "n") is None , (
-                "the delete was lost: a delete the rolled-back transaction "
-                "carried must be replayed with it"
-            );
-            assert _stored(ctx, fresh.ensure_id(), "n") == "3" , "the insert was lost";
-        } finally {
-            JacRuntime.exec_ctx = old;
-            ctx.close();
-        }
-    }
-}
-
-
-test "consequence 1: a COMMIT that keeps failing gives up as a conflict and loses nothing" {
+test "consequence 1: a serialization failure at COMMIT is a conflict for the caller to re-run, never a replay" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         ctx = _ctx(td);
@@ -322,26 +280,26 @@ test "consequence 1: a COMMIT that keeps failing gives up as a conflict and lose
 
             t.n = 2;
             ctx.mem.mark_dirty(_as_any(t).__jac__);
-            left = _fail_commits(_sess(ctx), MAX_RETRIES + 1);
+            left = _fail_commits(_sess(ctx));
             raised = False;
             try {
                 ctx.mem.commit();
             } except WriteConflict {
                 raised = True;
             }
-            assert left[0] == 0 , (
-                f"commit must try {MAX_RETRIES + 1} times (one attempt and "
-                f"{MAX_RETRIES} retries) before giving up; {left[0]} of the "
-                "injected failures were never reached"
-            );
+            assert left[0] == 0 , "the injected COMMIT failure never fired";
             assert raised , (
-                "once the retries are spent the failure must reach the caller as "
-                "a conflict the request loop re-runs"
+                "the failure must reach the caller as a conflict the request loop "
+                "re-runs from fresh reads"
             );
             assert not _as_any(ctx.mem.store).in_txn() , (
                 "a commit that gave up must not leave its transaction open"
             );
-            assert _stored(ctx, tid, "n") == "1";
+            assert _stored(ctx, tid, "n") == "1" , (
+                "the write set was sent again in a new transaction after the "
+                "failed COMMIT, although it was computed from reads that "
+                "transaction lost"
+            );
 
             # The unit is lost until it is aborted: whoever swallowed that
             # conflict (the walk's own end-of-walk commit does) must not be
@@ -444,12 +402,19 @@ test "consequence 3: a conflict after an abort does not delete rows the aborted 
             ctx.mem.flush();
             ctx.mem.abort();
 
-            # Attempt two never loads it, and its COMMIT hits a conflict.
+            # Attempt two never loads it, and its COMMIT hits a conflict; the
+            # attempt after that commits.
             assert ctx.mem.get(uid) is not None;
             left = _fail_commits(_sess(ctx));
+            try {
+                ctx.mem.commit();
+            } except WriteConflict {
+                ctx.mem.abort();
+            }
+            assert left[0] == 0 , "the injected COMMIT failure never fired";
+            assert ctx.mem.get(uid) is not None;
             ctx.mem.commit();
 
-            assert left[0] == 0 , "the injected COMMIT failure never fired";
             assert _stored(ctx, tid, "n") == "1" , (
                 "a row the aborted attempt changed is not in memory because abort "
                 "evicted it, not because anyone deleted it; the database holds "
@@ -463,39 +428,71 @@ test "consequence 3: a conflict after an abort does not delete rows the aborted 
 }
 
 
+"""A swallowed failed statement ends the transaction under the session. The
+flushed write is sent again, unless the statement failed on a serialization
+conflict: then what the transaction read is gone too, and the unit is lost,
+whether or not it had flushed anything yet."""
 test "a transaction Postgres rolled back on a failed statement does not lose its flushed writes" {
-    with TemporaryDirectory() as td {
-        old = JacRuntime.exec_ctx;
-        ctx = _ctx(td);
-        JacRuntime.exec_ctx = ctx;
-        try {
-            t = RTally(n=1);
-            root ++> t;
-            ctx.mem.commit();
-            tid: UUID = _as_any(t).__jac__.id;
-
-            t.n = 2;
-            ctx.mem.mark_dirty(_as_any(t).__jac__);
-            ctx.mem.flush();
-            failed = False;
+    serialization_failure = (
+        "DO $$ BEGIN RAISE EXCEPTION 'could not serialize access' "
+        "USING ERRCODE = '40001'; END $$"
+    );
+    for (probe, conflict, flushed) in [
+        ("SELECT 1 / 0", False, True),
+        (serialization_failure, True, True),
+        (serialization_failure, True, False)
+    ] {
+        with TemporaryDirectory() as td {
+            old = JacRuntime.exec_ctx;
+            ctx = _ctx(td);
+            JacRuntime.exec_ctx = ctx;
             try {
-                _as_any(ctx.mem.store).rows("SELECT 1 / 0", {});
-            } except PgWireError {
-                failed = True;
-            }
-            assert failed , "the probe statement must fail";
-            assert not _as_any(ctx.mem.store).in_txn() , (
-                "a failed statement ends the transaction it ran in"
-            );
+                t = RTally(n=1);
+                root ++> t;
+                ctx.mem.commit();
+                tid: UUID = _as_any(t).__jac__.id;
 
-            ctx.mem.commit();
-            assert _stored(ctx, tid, "n") == "2" , (
-                "the flushed write died with the transaction; the session must "
-                "send it again instead of believing it is already stored"
-            );
-        } finally {
-            JacRuntime.exec_ctx = old;
-            ctx.close();
+                if flushed {
+                    t.n = 2;
+                    ctx.mem.mark_dirty(_as_any(t).__jac__);
+                    ctx.mem.flush();
+                } else {
+                    _sess(ctx).read_barrier();
+                }
+                failed = False;
+                try {
+                    _as_any(ctx.mem.store).rows(probe, {});
+                } except PgWireError {
+                    failed = True;
+                }
+                if not flushed {
+                    t.n = 2;
+                    ctx.mem.mark_dirty(_as_any(t).__jac__);
+                }
+                assert failed , f"the probe statement must fail: {probe}";
+                assert not _as_any(ctx.mem.store).in_txn() , (
+                    "a failed statement ends the transaction it ran in"
+                );
+
+                raised = False;
+                try {
+                    ctx.mem.commit();
+                } except WriteConflict {
+                    raised = True;
+                }
+                assert raised == conflict , (
+                    f"after {probe} (flushed={flushed}) the commit raised={raised}, "
+                    f"expected {conflict}"
+                );
+                assert _stored(ctx, tid, "n") == ("1" if conflict else "2") , (
+                    f"after {probe} the database holds n={_stored(ctx, tid, 'n')}: "
+                    "a write is sent again only when its transaction died for a "
+                    "reason that leaves its reads valid"
+                );
+            } finally {
+                JacRuntime.exec_ctx = old;
+                ctx.close();
+            }
         }
     }
 }
@@ -1094,14 +1091,20 @@ test "a write the session was not told about survives a retried flush" {
                 if left[0] > 0 {
                     left[0] -= 1;
                     raise PgWireError(
-                        {"C": "40001", "M": "could not serialize access"}
+                        {
+                            "C": "57014",
+                            "M": "canceling statement due to statement timeout"
+                        }
                     );
                 }
                 real_upsert(rows);
             }
             store.upsert = failing_upsert;
-            other.commit();
+            try {
+                other.commit();
+            } except PgWireError {}
             assert left == [0] , "the first upsert was never attempted";
+            other.commit();
             assert _stored(ctx, id, "n") == "70" , (
                 "a field write whose first upsert failed was dropped by the retry"
             );
@@ -1114,7 +1117,48 @@ test "a write the session was not told about survives a retried flush" {
 }
 
 
-test "run_request re-runs a unit that ended in a conflict" {
+test "run_request re-runs a unit that ended in a conflict, and runs only the committed attempt's on_commit callbacks" {
+    for commits_inside in [False, True] {
+        with TemporaryDirectory() as td {
+            old = JacRuntime.exec_ctx;
+            ctx = _ctx(td);
+            JacRuntime.exec_ctx = ctx;
+            fired: list[str] = [];
+            try {
+                sess = _sess(ctx);
+                assert sess.store is not None;
+                ctx.on_commit(lambda { fired.append("before the unit"); });
+                calls: list[int] = [];
+                def body -> str {
+                    calls.append(1);
+                    attempt = len(calls);
+                    if commits_inside {
+                        JacRuntime.commit();
+                    }
+                    ctx.on_commit(lambda { fired.append(f"attempt {attempt}"); });
+                    if attempt == 1 {
+                        raise WriteConflict(anchor_id=UUID(int=0));
+                    }
+                    return "done";
+                }
+                assert sess.run_request(body) == "done" , (
+                    "a conflict is what run_request exists to re-run"
+                );
+                assert len(calls) == 2;
+            } finally {
+                JacRuntime.exec_ctx = old;
+                ctx.close();
+            }
+            assert fired == ["before the unit", "attempt 2"] , (
+                "the attempt that lost its conflict was rolled back, so its callback "
+                f"must not run (commit inside the unit: {commits_inside}): {fired}"
+            );
+        }
+    }
+}
+
+
+test "run_request joins a unit or a run_request around it on its thread, so a conflict re-runs the outer one with its writes" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         ctx = _ctx(td);
@@ -1122,22 +1166,169 @@ test "run_request re-runs a unit that ended in a conflict" {
         try {
             sess = _sess(ctx);
             assert sess.store is not None;
+            sess.unit_enter();
+            outer = _loose(ctx, 5).ensure_id();
             calls: list[int] = [];
-            def body -> str {
+            def body {
                 calls.append(1);
-                if len(calls) == 1 {
+                raise WriteConflict(anchor_id=UUID(int=0));
+            }
+            surfaced = False;
+            try {
+                sess.run_request(body);
+            } except WriteConflict {
+                surfaced = True;
+            }
+            assert surfaced and len(calls) == 1 , (
+                "inside a unit the enclosing loop owns the re-run; run_request ran "
+                f"the body {len(calls)} times"
+            );
+            sess.commit();
+            sess.unit_exit();
+            assert _stored(ctx, outer, "n") == "5" , (
+                "the nested conflict rolled back the enclosing unit's own write"
+            );
+
+            outers: list[UUID] = [];
+            inners: list[int] = [];
+            def inner_body {
+                inners.append(1);
+                if len(inners) == 1 {
                     raise WriteConflict(anchor_id=UUID(int=0));
                 }
-                return "done";
             }
-            assert sess.run_request(body) == "done" , (
-                "a conflict is what run_request exists to re-run"
+            def outer_body {
+                outers.append(_loose(ctx, 7).ensure_id());
+                sess.run_request(inner_body);
+            }
+            sess.run_request(outer_body);
+            assert (len(outers), len(inners)) == (2, 2) , (
+                "an inner conflict re-runs the outer run_request from the top; outer "
+                f"ran {len(outers)} times, inner {len(inners)}"
             );
-            assert len(calls) == 2;
+            assert _stored(ctx, outers[-1], "n") == "7" , (
+                "the inner run_request's conflict dropped the outer one's write"
+            );
+
+            committed: list[str | None] = [];
+            def other_body -> UUID {
+                return _loose(ctx, 9).ensure_id();
+            }
+            def other_thread {
+                id = sess.run_request(other_body);
+                committed.append(_stored(ctx, id, "n"));
+            }
+            def waits_for_other {
+                worker = threading.Thread(target=other_thread);
+                worker.start();
+                worker.join();
+            }
+            assert _stored(ctx, sess.run_request(other_body), "n") == "9" , (
+                "a run_request after an earlier one ended is a unit of its own again"
+            );
+            sess.run_request(waits_for_other);
+            assert committed == ["9"] , (
+                "a run_request on another thread is a unit of its own and commits "
+                f"before it returns: {committed}"
+            );
         } finally {
             JacRuntime.exec_ctx = old;
             ctx.close();
         }
+    }
+}
+
+test "run_request waits its turn on the node it lost unless it runs on an event loop, and leaves no transaction or turn behind when it stops" {
+    import from jaclang.project.config { JacConfig, get_explicit_config, set_config }
+    prior = get_explicit_config();
+    set_config(JacConfig.from_toml_str("[serve]\nconflict_max_attempts = 2\n"));
+    try {
+        for (mode, turns, stops_with) in [
+            ("off any event loop", [0, 1], WriteConflict),
+            ("on an event loop", [0, 0], WriteConflict),
+            ("taking the turn fails", [0], RuntimeError)
+        ] {
+            with TemporaryDirectory() as td {
+                old = JacRuntime.exec_ctx;
+                seed = _ctx(td);
+                JacRuntime.exec_ctx = seed;
+                xid: UUID;
+                try {
+                    _ = seed.user_root;
+                    xid = _loose(seed, 1).ensure_id();
+                    seed.mem.commit();
+                } finally {
+                    JacRuntime.exec_ctx = old;
+                    seed.close();
+                }
+                ctx = _ctx(td);
+                JacRuntime.exec_ctx = ctx;
+                try {
+                    store = _as_any(_sess(ctx).store);
+                    if mode == "taking the turn fails" {
+                        def broken_lock(ids: list[UUID]) {
+                            raise RuntimeError(
+                                "connection reset while pinning the turn"
+                            );
+                        }
+                        store.lock_rows = broken_lock;
+                    }
+                    held: list[int] = [];
+                    def body {
+                        held.append(_queue_holders(ctx, xid));
+                        mine = ctx.mem.get(xid);
+                        assert mine is not None;
+                        _as_any(mine).archetype.n += 1;
+                        ctx.mem.mark_dirty(mine);
+                        if len(held) > 1 {
+                            raise WriteConflict(anchor_id=xid);
+                        }
+                        rival = _ctx(td);
+                        JacRuntime.exec_ctx = rival;
+                        try {
+                            theirs = rival.mem.get(xid);
+                            assert theirs is not None;
+                            _as_any(theirs).archetype.n = 99;
+                            rival.mem.mark_dirty(theirs);
+                            rival.mem.commit();
+                        } finally {
+                            rival.close();
+                            JacRuntime.exec_ctx = ctx;
+                        }
+                    }
+                    async def from_loop {
+                        _sess(ctx).run_request(body);
+                    }
+                    stopped: any = None;
+                    try {
+                        if mode == "on an event loop" {
+                            asyncio.run(from_loop());
+                        } else {
+                            _sess(ctx).run_request(body);
+                        }
+                    } except Exception as e {
+                        stopped = e;
+                    }
+                    assert isinstance(stopped, stops_with) , f"{mode}: stopped with {stopped!r}";
+                    assert held == turns , (
+                        f"{mode}: holders of the node's turn queue per attempt were "
+                        f"{held}, expected {turns}. Off a loop the attempt after a lost "
+                        "conflict waits its turn the way a request does; on a loop it "
+                        "must not block the loop waiting for one"
+                    );
+                    assert not store.in_txn() , f"{mode}: a transaction is left open";
+                    assert _queue_holders(ctx, xid) == 0 , (
+                        f"{mode}: a unit that stopped still holds the node's turn queue"
+                    );
+                    assert _stored(ctx, xid, "n") == "99";
+                } finally {
+                    JacRuntime.exec_ctx = old;
+                    ctx.close();
+                }
+            }
+        }
+    } finally {
+        set_config(prior);
     }
 }
 
@@ -1176,11 +1367,13 @@ def _vote_app(td: str) -> tuple[any, dict[str, any], any] {
 
 """Run one walker the way a transport does: inside a request scope of its
 own, on the database the process context uses."""
-def _spawn(exec_mgr: any, walker_cls: any) -> dict[str, any] {
+def _spawn(
+    exec_mgr: any, walker_cls: any, args: (dict[str, any] | None) = None
+) -> dict[str, any] {
     ambient = JacRuntime.get_context();
     async def scoped -> any {
         with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) {
-            return await exec_mgr.spawn_walker(walker_cls, {}, "voter");
+            return await exec_mgr.spawn_walker(walker_cls, args or {}, "voter");
         }
     }
     return _as_any(asyncio.run(scoped()));
@@ -1332,7 +1525,7 @@ test "request loop: the response shows what on_commit callbacks changed" {
 }
 
 
-test "request loop: a COMMIT conflict the session retries does not cost a re-run" {
+test "request loop: a COMMIT conflict re-runs the walker, which counts the vote once" {
     prior = _without_read_tier();
     try {
         with TemporaryDirectory() as td {
@@ -1343,9 +1536,9 @@ test "request loop: a COMMIT conflict the session retries does not cost a re-run
             voted = _spawn(exec_mgr, walkers["Vote"]);
             assert mod.commit_faults == [] , "the COMMIT failure was never armed";
             assert "error" not in voted , f"the vote failed: {voted}";
-            assert len(mod.runs) == 1 , (
-                "the session retried the COMMIT itself, so the request loop has "
-                f"nothing to re-run; the walker ran {len(mod.runs)} times"
+            assert len(mod.runs) == 2 , (
+                "the failed COMMIT lost the reads the vote was computed from, so "
+                f"the walker must run again; it ran {len(mod.runs)} times"
             );
             tally = _spawn(exec_mgr, walkers["Tally"]);
             assert tally.get("reports") == [{"cast": True, "total": 1}] , f"{tally}";
@@ -1381,17 +1574,15 @@ test "request loop: a read that runs out of predicate locks is retried, not a 50
 
 
 test "request loop: a COMMIT that never succeeds is re-run up to conflict_max_attempts, then 409" {
-    import from jaclang.server.server { _occ_policy }
+    import from jaclang.server.session { conflict_policy }
     prior = _without_read_tier();
     try {
         with TemporaryDirectory() as td {
             (exec_mgr, walkers, mod) = _vote_app(td);
             seeded = _spawn(exec_mgr, walkers["Seed"]);
             assert "error" not in seeded , f"seeding failed: {seeded}";
-            (mode, max_attempts, _backoff) = _occ_policy();
-            attempts = 1 if mode == "fail" else max(1, max_attempts);
-            # Every run spends the session's whole retry budget on its COMMIT.
-            mod.commit_faults.extend([MAX_RETRIES + 1] * attempts);
+            (attempts, _backoff) = conflict_policy();
+            mod.commit_faults.extend([1] * attempts);
             voted = _spawn(exec_mgr, walkers["Vote"]);
             assert voted.get("error_code") == "write_conflict" , f"{voted}";
             assert voted.get("http_status") == 409 , f"{voted}";
@@ -1399,10 +1590,10 @@ test "request loop: a COMMIT that never succeeds is re-run up to conflict_max_at
                 f"the request loop owns the re-runs: {attempts} attempts allowed, "
                 f"the walker ran {len(mod.runs)} times"
             );
-            assert len(mod.failed_commits) == attempts * (MAX_RETRIES + 1) , (
-                f"each attempt retries its COMMIT {MAX_RETRIES} times before the "
-                f"session hands the conflict to the request loop; "
-                f"{len(mod.failed_commits)} COMMITs failed in {attempts} attempts"
+            assert len(mod.failed_commits) == attempts , (
+                "each attempt hands its failed COMMIT to the request loop without "
+                f"sending it again; {len(mod.failed_commits)} COMMITs failed in "
+                f"{attempts} attempts"
             );
             tally = _spawn(exec_mgr, walkers["Tally"]);
             assert tally.get("reports") == [{"cast": False, "total": 0}] , (
@@ -1431,33 +1622,96 @@ test "request loop: a plain answer leaves the scan sealed for the session's clos
 }
 
 
-def _bump_burst(busy: bool) -> tuple[list[any], int] {
-    with TemporaryDirectory() as td {
-        (exec_mgr, walkers, mod) = _vote_app(td);
-        seeded = _spawn(exec_mgr, walkers["SeedCounter"]);
-        assert "error" not in seeded , f"seeding failed: {seeded}";
-        start = _spawn(exec_mgr, walkers["ReadCounter"])["reports"][0];
-        ambient = JacRuntime.get_context();
-        async def one -> any {
-            with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) {
-                return await exec_mgr.spawn_walker(
-                    walkers["Bump"], {"hold": 0.05, "busy": busy}, "voter"
-                );
-            }
+"""Run one walker the way code outside a request does: in a request scope of
+its own (a thread starts with none), through `run_request` on that scope's
+session. Answers like a transport: the walker's reports, or the error."""
+def _unit(walker_cls: any, args: dict[str, any]) -> dict[str, any] {
+    ambient = JacRuntime.get_context();
+    with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) as ctx {
+        def body -> any {
+            instance = walker_cls(**args);
+            JacRuntime.`spawn(instance, ctx.get_root());
+            return instance;
         }
-        async def burst -> any {
-            return await asyncio.gather(*[one() for _ in range(10)]);
+        try {
+            walked = ctx.mem.run_request(body);
+        } except Exception as e {
+            return {"error": f"{type(e).__name__}: {e}"};
         }
-        results = _as_any(asyncio.run(burst()));
-        final = _spawn(exec_mgr, walkers["ReadCounter"])["reports"][0];
-        return (list(results), final - start);
+        return {"reports": list(walked.reports)};
     }
 }
 
 
-test "request loop: ten concurrent writers to one node all land" {
-    for busy in (False, True) {
-        (results, landed) = _bump_burst(busy);
+"""Run `n` copies of the fixture walker `name` at once after spawning `seed`
+(when given): as requests, each in a request scope of its own, or with
+`background`, each on a thread of its own through `run_request`. Returns their
+responses and how far the number `read` reports moved across the burst."""
+def _burst(
+    name: str,
+    args: dict[str, any],
+    read: str,
+    n: int,
+    seed: str = "",
+    background: bool = False
+) -> tuple[list[any], int] {
+    with TemporaryDirectory() as td {
+        (exec_mgr, walkers, mod) = _vote_app(td);
+        def call(which: str, given: dict[str, any]) -> any {
+            if background {
+                return _unit(walkers[which], given);
+            }
+            return _spawn(exec_mgr, walkers[which], given);
+        }
+        if seed {
+            seeded = call(seed, {});
+            assert "error" not in seeded , f"seeding failed: {seeded}";
+        }
+        start = call(read, {})["reports"][0];
+        results: list[any] = [];
+        if background {
+            import from concurrent.futures { ThreadPoolExecutor }
+            with ThreadPoolExecutor(max_workers=n) as pool {
+                running = [pool.submit(call, name, args) for _ in range(n)];
+                results = [job.result() for job in running];
+            }
+        } else {
+            ambient = JacRuntime.get_context();
+            async def one -> any {
+                with RequestScope.open(
+                    ambient.base_path_dir, ambient.full_target_path
+                ) {
+                    return await exec_mgr.spawn_walker(walkers[name], args, "voter");
+                }
+            }
+            async def burst -> any {
+                return await asyncio.gather(*[one() for _ in range(n)]);
+            }
+            results = list(_as_any(asyncio.run(burst())));
+        }
+        final = call(read, {})["reports"][0];
+        return (results, final - start);
+    }
+}
+
+
+test "ten concurrent writers to one node all land, as requests or through run_request" {
+    for (writer, read, busy, background) in [
+        ("Bump", "ReadCounter", False, False),
+        ("Bump", "ReadCounter", True, False),
+        ("Mark", "ReadMarks", False, False),
+        ("Bump", "ReadCounter", False, True),
+        ("Mark", "ReadMarks", False, True)
+    ] {
+        (results, landed) = _burst(
+            writer,
+            {"hold": 0.05, "busy": busy},
+            read,
+            10,
+            seed="SeedCounter",
+            background=background
+        );
+        how = "run_request on threads" if background else "requests";
         refused = [
             r
             for r in results
@@ -1465,11 +1719,28 @@ test "request loop: ten concurrent writers to one node all land" {
         ];
         assert not refused , (
             f"{len(refused)} of 10 writers to one counter were refused "
-            f"(busy={busy}): losers raced again instead of waiting their turn. "
-            f"First: {refused[0]}"
+            f"({writer}, busy={busy}, {how}): losers raced again instead of "
+            f"waiting their turn. First: {refused[0]}"
         );
         assert landed == 10 , (
-            f"10 accepted writes moved the counter by {landed} (busy={busy})"
+            f"10 accepted writes moved the counter by {landed} "
+            f"({writer}, busy={busy}, {how})"
         );
     }
+}
+
+
+test "request loop: concurrent find-or-create on one root creates the node once" {
+    (results, created) = _burst("Enroll", {"hold": 0.05}, "CountProfiles", 3);
+    refused = [
+        r
+        for r in results
+        if "error" in r
+    ];
+    assert not refused , f"{len(refused)} of 3 callers were refused: {refused[0]}";
+    assert created == 1 , (
+        f"3 callers that found no profile created {created}: a caller whose "
+        "COMMIT lost a serialization conflict must re-run and find the winner's "
+        "profile, not send its own write again"
+    );
 }

@@ -113,7 +113,6 @@ glob NATIVE_RESERVED_C_SYMBOLS: frozenset[str] = _reserved_c_symbols();
 
 glob NATIVE_ARCH_SCOPE_SEP: str = "$",
      _native_arch_scope_memo: dict[str, str] = {},
-     _native_arch_scope_gen: list[int] = [-1],
      _native_unit_identity_memo: dict[str, str] = {};
 
 def native_arch_scope(mod_path: str) -> str;
@@ -132,6 +131,8 @@ def native_display_text(text: str) -> str;
 
 
 def native_def_symbol(name: str) -> str;
+
+def native_body_symbol(symbol: str) -> str;
 
 def module_dotted_name(mod_path: str, mod_name: str = "") -> str;
 
@@ -154,8 +155,7 @@ def native_runtime_probe_name(path: str) -> str;
 
 def native_test_symbol(name: str, line: int, prefix: str = "") -> str;
 
-glob JAC_ENTRY_SYMBOL: str = "jac_entry",
-     JAC_SHARED_INIT_SYMBOL: str = "__jac_shared_init";
+glob JAC_ENTRY_SYMBOL: str = "jac_entry";
 
 glob KERNEL_UNIT_REL: tuple[str, ...] = (
          "runtime/osp_kernel.jac",
@@ -174,13 +174,7 @@ def jaclang_pkg_root -> str;
 
 def is_compiler_source_path(source_path: str) -> bool;
 
-def kernel_unit_rels -> list[str];
-
-def is_package_keyed_path(source_path: str) -> bool;
-
 def kernel_unit_path(rel: str) -> str;
-
-def kernel_unit_paths -> list[str];
 
 glob _REAL_PATHS: dict[str, str] = {};
 
@@ -230,6 +224,19 @@ glob NATIVE_ERASED_IMPORTS: dict[str, frozenset[str]] = {
              | NATIVE_ERASED_IDENTITY_CALLS
              | NATIVE_ERASED_TYPE_MARKERS
              | NATIVE_ERASED_ANNOTATIONS
+     };
+
+glob NATIVE_PYTHON_ONLY_BUILTINS: set[str] = {
+         "breakpoint",
+         "compile",
+         "eval",
+         "exec",
+         "globals",
+         "locals",
+         "testfail",
+         "testraises",
+         "testskip",
+         "vars"
      };
 
 def native_erased_import_names(module_name: str, names: list[str]) -> bool;
@@ -303,6 +310,8 @@ glob NATIVE_VARIANT_OSES: frozenset[str] = frozenset(
 
 def is_selected_native_variant(path: str) -> bool;
 
+def is_foreign_native_variant(path: str) -> bool;
+
 def is_native_variant_path(path: str) -> bool;
 
 def native_variant_base(path: str) -> (str | None);
@@ -359,7 +368,6 @@ obj InteropBinding {
         endpoint_id: str = '',
         symbol: str = '';
 
-    has is_cross_module: bool { getter; }
     has native_callable: bool { getter; }
 }
 
@@ -376,7 +384,6 @@ obj InteropManifest {
     has native_imports: list[InteropBinding] { getter; }
     has callable_native_imports: list[InteropBinding] { getter; }
     has native_exports: list[InteropBinding] { getter; }
-    has native_cross_module_imports: list[InteropBinding] { getter; }
     has client_native_imports: list[InteropBinding] { getter; }
     has server_exports_to_client: list[InteropBinding] { getter; }
     has server_exports_to_server: list[InteropBinding] { getter; }
@@ -400,7 +407,7 @@ obj CodeGenTarget {
         _client_manifest: (ClientManifest | None) = None,
         py_ast: list[any] = [],
         py_bytecode: (bytes | None) = None,
-        jcir: (bytes | None) = None,
+        py_tree: any = None,
         es_ast: EsNode | Sequence[EsNode] | SliceInfo | IndexInfo | None = None,
         llvm_ir: any = None,
         ir_module: (IRModule | None) = None,
@@ -412,7 +419,6 @@ obj CodeGenTarget {
         native_codespace: bool = False,
         native_refusal: str = "",
         native_fallbacks: (NativeFallbacks | None) = None,
-        native_refusal_code: str = "",
         placement_mode: str = "",
         native_undecided: bool = False,
         native_closed_why: str = "",
@@ -423,10 +429,8 @@ obj CodeGenTarget {
         osp_model: (OspModel | None) = None,
         native_osp_model: (OspModel | None) = None,
         component_call_abi: str = "",
-        jc_layout: (str | None) = None,
         has_root_access: (bool | None) = None,
         nogc_enforced: bool = False,
-        nogc_provenance: str = '',
         layout_registry: (LayoutRegistry | None) = None,
         _clib_paths: list[str] = [],
         _clib_symbol_lib: dict[(str, str)] = {},

@@ -8,6 +8,9 @@ import from jaclang.server.serving.datatypes {
     Response
 }
 import from http { HTTPMethod }
+import base64;
+import hashlib;
+import hmac;
 
 # ============================================================================
 # RestSpec Decorator Tests
@@ -70,13 +73,17 @@ def:protect default_func -> dict[str, any] {
 @restspec(method=HTTPMethod.GET)
 walker:pub GetWalkerWithParams {
     has name: str,
-        age: int;
+        age: int,
+        tags: list[str] = [],
+        flag: bool = True;
 
     can get_data with Root entry {
         report {
             "message": "GetWalkerWithParams executed",
             "name": self.name,
-            "age": self.age
+            "age": self.age,
+            "tags": self.tags,
+            "flag": self.flag
         };
     }
 }
@@ -206,9 +213,9 @@ def:pub echo_order(request: dict[str, any], status: str = "") -> dict[str, any] 
 }
 
 """One field of each scalar type, plus an optional one and a list, to send
-JSON null to."""
-@restspec(method=HTTPMethod.POST, path="/nulls")
-walker:pub NullFields {
+mismatched values to."""
+@restspec(method=HTTPMethod.POST, path="/typed-fields")
+walker:pub TypedFields {
     has title: str = "seed",
         note: str | None = "seed",
         count: int = -1,
@@ -638,6 +645,23 @@ def:pub raw_origin -> str {
         return "none";
     }
     return seen.origin;
+}
+
+"""A webhook-style raw function verifies a provider's base64 HMAC over the exact
+bytes it was sent, the way Shopify signs X-Shopify-Hmac-Sha256."""
+@restspec(method=HTTPMethod.POST, path="/raw/signed", envelope=False)
+def:pub raw_signed -> str {
+    seen = current_request();
+    if seen is None {
+        return "none";
+    }
+    expected = base64.b64encode(
+        hmac.new(b"shpss_test", seen.body, hashlib.sha256).digest()
+    ).decode();
+    provided = seen.header("X-Shopify-Hmac-Sha256") or "";
+    return "verified"
+        if hmac.compare_digest(provided.encode(), expected.encode())
+        else "refused";
 }
 
 """A raw-body function shapes its own status and headers with respond()."""

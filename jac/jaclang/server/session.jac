@@ -5,7 +5,6 @@ import from collections.abc { Generator }
 import from uuid { UUID }
 
 glob logger = logging.getLogger(__name__),
-     MAX_RETRIES = 5,
      PIN_ATTEMPTS = 20,
      FIRST_LOCK_WAIT = '250ms',
      SESSION_THREADS = 16,
@@ -39,6 +38,7 @@ glob logger = logging.getLogger(__name__),
          'unit_writes_recorded',
          'record_unit_writes',
          'transient_db_error',
+         'conflict_policy',
          'SCRATCH_ENV',
          'SCRATCH_OWNER_ENV',
          'RETENTION_ENV',
@@ -56,6 +56,9 @@ def unit_writes_recorded(key: str) -> bool;
 
 
 def transient_db_error(e: Exception) -> bool;
+
+
+def conflict_policy -> tuple[int, int];
 
 
 def record_unit_writes(key: str);
@@ -122,6 +125,7 @@ obj UnflushedAnchor {
     has anchor: Anchor,
         stored: (dict[str, object] | None),
         hash: int,
+        known: (RowState | None) = None,
         written: int = 0;
 }
 
@@ -162,6 +166,7 @@ obj Session(Memory) {
         _ro_units: int postinit,
         _ro_retry_raised: str | None postinit,
         _unit_stack: list[tuple[(str | None), bool]] postinit,
+        _rerun_threads: set[int] postinit,
         _snapshot_reads: set[UUID] postinit,
         _txn_gen: int postinit,
         _foreign_refs: set[UUID] postinit,
@@ -176,6 +181,7 @@ obj Session(Memory) {
         _hop_groups_token: (tuple[int, int] | None) postinit,
         _queued: list[UUID] postinit,
         _last_conflict: set[UUID] postinit,
+        _txn_open: bool postinit,
         _scan_clean: bool postinit,
         _scan_sealed: bool postinit,
         _scan_safe: bool postinit;
@@ -245,7 +251,7 @@ obj Session(Memory) {
     def _leave_queue -> None;
     def _commit_txn -> None;
     def _rollback_txn -> None;
-    def _replay_txn(cause: Exception, exhausted: bool = False) -> None;
+    def _lose_on_conflict(cause: (Exception | None)) -> None;
     def _reclaim_dead_txn -> None;
     def _ensure_txn -> None;
     def _txn_isolation -> TxnIsolation;
@@ -257,7 +263,9 @@ obj Session(Memory) {
     def _materialize(row: AnchorRow) -> (Anchor | None);
     def _load_edges(nd: NodeAnchor) -> list[EdgeAnchor];
     def _serialize(
-        anchor: Anchor, stored: (dict[str, object] | None) = None
+        anchor: Anchor,
+        stored: (dict[str, object] | None) = None,
+        known: (RowState | None) = None
     ) -> AnchorRow;
 
     def _forget_loaded -> None;

@@ -5223,9 +5223,9 @@ impl NativeBuiltinEmitter.emit_round(
     if len(args) > 2 {
         return None;
     }
-    arg_val = args[0];
     p = ctx.pass_ref;
     b = get_builder(p);
+    arg_val = args[0];
     i64 = ir.IntType(64);
     f64 = ir.DoubleType();
 
@@ -5236,7 +5236,7 @@ impl NativeBuiltinEmitter.emit_round(
             return b.fptosi(rounded, i64, name="round.result");
         }
         if isinstance(arg_val.type, ir.IntType) {
-            return arg_val;
+            return p._coerce_type(arg_val, i64);
         }
         return None;
     }
@@ -5246,7 +5246,7 @@ impl NativeBuiltinEmitter.emit_round(
     }
     if isinstance(arg_val.type, ir.IntType) {
         if isinstance(digits, ir.Constant) and int(digits.constant) >= 0 {
-            return arg_val;
+            return p._coerce_type(arg_val, i64);
         }
         return None;
     }
@@ -5758,6 +5758,8 @@ impl NativeBuiltinEmitter.emit_divmod(
     a = args[0];
     v = args[1];
     if isinstance(a.type, ir.IntType) and isinstance(v.type, ir.IntType) {
+        a = p._coerce_type(a, i64);
+        v = p._coerce_type(v, i64);
         izero = ir.Constant(i64, 0);
         is_zero = b.icmp_signed("==", v, izero, name="divmod.zero.chk");
         p._emit_runtime_raise(
@@ -6044,13 +6046,53 @@ impl NativeBuiltinEmitter.emit_int(
     if p._is_jacval_ty(arg_val.type) {
         return self._int_from_boxed(ctx, arg_val);
     }
+    decoded: (ir.Value | None) = None;
+    held: (ir.Value | None) = None;
+    held_ty: ir.Type = ir.IntType(64);
+    if p._is_bytes_type(arg_val.type) {
+        decoded = p._emit_bytes_decode(arg_val, [], {}, None);
+        if decoded is None {
+            return None;
+        }
+        arg_val = decoded;
+        if p._is_owned(decoded) {
+            held = self._hold_until_unwind(p, b, decoded);
+            held_ty = decoded.type;
+        }
+    }
     base: (ir.Value | None) = None;
     if len(args) >= 2 and isinstance(args[1].type, ir.IntType) {
         base = b.trunc(args[1], ir.IntType(32), name="int.base")
             if args[1].type.width > 32
             else args[1];
     }
-    return self._int_from_c_string(ctx, arg_val, base);
+    parsed = self._int_from_c_string(ctx, arg_val, base);
+    if decoded is not None {
+        p._release_owned_args([decoded], op="int_bytes");
+    }
+    if held is not None {
+        b.store(ir.Constant(held_ty, None), held);
+    }
+    return parsed;
+}
+
+impl NativeBuiltinEmitter._hold_until_unwind(
+    self: NativeBuiltinEmitter, p: any, b: ir.IRBuilder, value: ir.Value
+) -> ir.Value {
+    func = b.function;
+    entry_block = func.entry_basic_block;
+    cur_block = b.block;
+    if entry_block.instructions {
+        b.position_before(entry_block.instructions[0]);
+    } else {
+        b.position_at_start(entry_block);
+    }
+    slot = b.alloca(value.type, name="int.bytes.held");
+    b.store(ir.Constant(value.type, None), slot);
+    b.position_at_end(cur_block);
+    p.local_vars[f"int.bytes.{id(slot)}"] = slot;
+    b.store(value, slot);
+    return slot;
 }
 
 impl NativeBuiltinEmitter._int_from_c_string(
@@ -6195,34 +6237,14 @@ impl NativeBuiltinEmitter.emit_bool(
     }
     arg_val = args[0];
     p = ctx.pass_ref;
-    b = get_builder(p);
-    i64 = ir.IntType(64);
-    if isinstance(arg_val.type, ir.IntType) {
-        is_nonzero = b.icmp_signed("!=", arg_val, ir.Constant(i64, 0), name="bool.nz");
-        return b.zext(is_nonzero, i64, name="bool.result");
-    }
-    if isinstance(arg_val.type, ir.DoubleType) {
-        is_nonzero = b.fcmp_ordered(
-            "!=", arg_val, ir.Constant(ir.DoubleType(), 0.0), name="bool.fnz"
+    if arg_val.type == ir.IntType(8).as_pointer() {
+        b = get_builder(p);
+        slen = p._call_str_len(b, arg_val, name="bool.slen");
+        return b.icmp_unsigned(
+            "!=", slen, ir.Constant(ir.IntType(64), 0), name="bool.nonempty"
         );
-        return b.zext(is_nonzero, i64, name="bool.fresult");
     }
-    if isinstance(arg_val.type, ir.PointerType) {
-        i8p = ir.IntType(8).as_pointer();
-        if arg_val.type == i8p {
-            slen = p._call_str_len(b, arg_val, name="bool.slen");
-            is_nonempty = b.icmp_unsigned(
-                "!=", slen, ir.Constant(i64, 0), name="bool.nonempty"
-            );
-            return b.zext(is_nonempty, i64, name="bool.sresult");
-        }
-
-        if p._is_bytes_value(arg_val) {
-            return b.zext(p._emit_bytes_truthy(arg_val), i64, name="bool.byresult");
-        }
-    }
-
-    return b.zext(p._to_bool(arg_val), i64, name="bool.result");
+    return p._to_bool(arg_val);
 }
 
 impl NativeBuiltinEmitter.emit_list(

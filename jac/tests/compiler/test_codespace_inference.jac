@@ -404,6 +404,22 @@ test "python import keeps module server under native default" {
     assert stamp_of(mod, "helper") == 'server';
 }
 
+test "importing a jaclang host module keeps the importer server under native default" {
+    mod = compile_with_default("nadefault_host_import.jac", "native");
+    assert stamp_of(mod, "helper") == 'server';
+}
+
+test "a Python-only builtin places its function server, not the whole module" {
+    mod = compile_with_default("nadefault_pyonly_builtin.jac", "native", cgen=True);
+    assert stamp_of(mod, "uses_eval") == 'server';
+    assert stamp_of(mod, "add_one") == 'native';
+}
+
+test "a user function named like a Python-only builtin stays native" {
+    mod = compile_with_default("nadefault_user_eval.jac", "native", cgen=True);
+    assert stamp_of(mod, "caller") == 'native';
+}
+
 test "pure import chain infers native under native default" {
     mod = compile_with_default("nadefault_chain.jac", "native", cgen=True);
     assert mod.decided_codespace == 'native' , "closure of pure plain modules is native";
@@ -606,32 +622,38 @@ def hub_module(prog: JacProgram, name_suffix: str) -> any {
 }
 
 test "client import pulls a pure markerless module cross-module" {
-    prog = JacProgram();
-    mod = prog.compile(os.path.join(FIXTURE_DIR, "infer_xmod_app.jac"), no_cgen=False);
-    assert not prog.errors_had , f"{[str(e) for e in prog.errors_had]}";
-    js = mod.gen.js;
-    assert '__jacCallFunction("register"' not in js , (
-        "accessless helper from a pure module must not bridge over RPC"
-    );
-    assert '__jacCallFunction("tag_count"' not in js , (
-        "accessless helper from a pure module must not bridge over RPC"
-    );
-    assert '__jacCallFunction("server_ping"' not in js , (
-        "def:pub in an unanchored module is an export, not an endpoint --"
-        " it pulls into the importing codespace instead of bridging"
-    );
-    util = hub_module(prog, "infer_xmod_util.jac");
-    assert util is not None , "imported module missing from hub";
-    assert stamp_of(util, "register") == 'client' , (
-        "accessless def imported by client code is placed client"
-    );
-    assert stamp_of(util, "tag_count") == 'client';
-    assert stamp_of(util, "_tags") == 'client' , (
-        "glob used by pulled defs follows them client"
-    );
-    assert stamp_of(util, "server_ping") == 'client' , (
-        "def:pub in a pure module follows its client caller (export semantics)"
-    );
+    for app in ["infer_xmod_app.jac", "infer_xmod_app_quoted.jac"] {
+        prog = JacProgram();
+        mod = prog.compile(os.path.join(FIXTURE_DIR, app), no_cgen=False);
+        assert not prog.errors_had , f"{[str(e) for e in prog.errors_had]}";
+        js = mod.gen.js;
+        assert '__jacCallFunction("register"' not in js , (
+            "accessless helper from a pure module must not bridge over RPC"
+        );
+        assert '__jacCallFunction("tag_count"' not in js , (
+            "accessless helper from a pure module must not bridge over RPC"
+        );
+        assert '__jacCallFunction("server_ping"' not in js , (
+            "def:pub in an unanchored module is an export, not an endpoint --"
+            " it pulls into the importing codespace instead of bridging"
+        );
+        assert "new Badge(" in js , f"{app}: an imported obj constructs with new";
+        assert "class Badge" not in js , (
+            f"{app}: a pulled obj is ES-imported, not inlined as a fields-only wire copy"
+        );
+        util = hub_module(prog, "infer_xmod_util.jac");
+        assert util is not None , "imported module missing from hub";
+        assert stamp_of(util, "register") == 'client' , (
+            "accessless def imported by client code is placed client"
+        );
+        assert stamp_of(util, "tag_count") == 'client';
+        assert stamp_of(util, "_tags") == 'client' , (
+            "glob used by pulled defs follows them client"
+        );
+        assert stamp_of(util, "server_ping") == 'client' , (
+            "def:pub in a pure module follows its client caller (export semantics)"
+        );
+    }
 }
 
 test "cross-module pulled elements dual-emit for the server side" {

@@ -1,32 +1,9 @@
-impl _stamp(path: str, previous: any = None) -> tuple[int, int, str] {
-    st = os.stat(path);
-    if (
-        isinstance(previous, (list, tuple))
-        and len(previous) == 3
-        and previous[0] == st.st_mtime_ns
-        and previous[1] == st.st_size
-    ) {
-        return (st.st_mtime_ns, st.st_size, previous[2]);
-    }
-    settled = time.time_ns() - st.st_mtime_ns > LISTING_SETTLE_NS;
-    return (
-        st.st_mtime_ns if settled else -1,
-        st.st_size,
-        compute_content_sha256(path)
-    );
-}
-
 impl _runtime_output(name: str) -> bool {
     return name.endswith(('.log', '.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3'));
 }
 
-impl _inventory(
-    `root: any,
-    inputs: bool = False,
-    previous: (dict[str, tuple[int, int, str]] | None) = None
-) -> dict[str, tuple[int, int, str]] {
-    previous = previous or {};
-    result: dict[str, tuple[int, int, str]] = {};
+impl _inventory(`root: any, inputs: bool = False) -> dict[str, str] {
+    result: dict[str, str] = {};
     for (directory, dirs, files) in os.walk(`root) {
         dirs[:] = sorted(
             d
@@ -38,26 +15,22 @@ impl _inventory(
                 continue;
             }
             path = os.path.join(directory, name);
-            result[path] = _stamp(path, previous.get(path));
+            result[path] = compute_content_sha256(path);
         }
     }
     for toml_path in Path(`root).`glob('jac*.toml') {
-        result[str(toml_path)] = _stamp(str(toml_path), previous.get(str(toml_path)));
+        result[str(toml_path)] = compute_content_sha256(str(toml_path));
     }
     return result;
 }
 
 impl _client_inventory(
-    `root: str,
-    dirs: list[str],
-    files: list[str],
-    previous: (dict[str, tuple[int, int, str]] | None) = None
-) -> dict[str, tuple[int, int, str]] {
-    previous = previous or {};
-    result: dict[str, tuple[int, int, str]] = {};
+    `root: str, dirs: list[str], files: list[str]
+) -> dict[str, str] {
+    result: dict[str, str] = {};
     def take(path: str) {
         if os.path.isfile(path) {
-            result[path] = _stamp(path, previous.get(path));
+            result[path] = compute_content_sha256(path);
         }
     }
     for name in sorted(os.listdir(`root)) {
@@ -83,10 +56,6 @@ impl _client_inventory(
     return result;
 }
 
-impl _digests(inventory: dict[str, tuple[int, int, str]]) -> dict[str, str] {
-    return {path: stamp[2] for (path, stamp) in inventory.items()};
-}
-
 impl _identity -> tuple[str, str | None, str] {
     return (
         compiler_generation(),
@@ -96,19 +65,7 @@ impl _identity -> tuple[str, str | None, str] {
 }
 
 impl _write(path: any, value: any) {
-    path.parent.mkdir(parents=True, exist_ok=True);
-    tmp: str = "";
-    try {
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream {
-            tmp = stream.name;
-            marshal.dump(value, stream);
-        }
-        os.replace(tmp, path);
-    } finally {
-        if (tmp and os.path.exists(tmp)) {
-            os.unlink(tmp);
-        }
-    }
+    atomic_write(path, marshal.dumps(value));
 }
 
 impl _sections(path: any, program: any) -> dict[int, bytes] {
@@ -155,20 +112,6 @@ impl _semantic_metadata(revision: PreparedApplication, program: any) {
     }
 }
 
-impl _import_edges_of(rows: list[str]) -> list[tuple[bool, str, list[str]]] {
-    edges: list[tuple[bool, str, list[str]]] = [];
-    for row in rows {
-        parts = row.split(EDGE_SEP);
-        if len(parts) != 3 {
-            continue;
-        }
-        edges.append(
-            (parts[0] == "1", parts[1], parts[2].split(",") if parts[2] else [])
-        );
-    }
-    return edges;
-}
-
 impl _tree_source(
     program: any, mod: uni.Module, imported: bool = True
 ) -> ManifestSource {
@@ -183,23 +126,9 @@ impl _tree_source(
         path=mod.loc.mod_path if mod.loc else '',
         app=mod.app or '',
         persistence=mod.persistence,
-        edges=_import_edges_of(import_edge_rows(mod)) if imported else [],
+        edges=import_edges(mod) if imported else [],
         interop=mod.gen.interop_manifest,
         client=mod.gen.client_manifest
-    );
-}
-
-impl _unit_source(unit: any) -> ManifestSource {
-    import json;
-    return ManifestSource(
-        path=unit.path,
-        app=unit.app,
-        persistence=list(unit.persistence),
-        edges=_import_edges_of(unit.import_edges),
-        interop=interop_manifest_of(json.loads(unit.interop)) if unit.interop else None,
-        client=manifest_from_record(json.loads(unit.client_manifest))
-            if unit.client_manifest
-            else None
     );
 }
 
@@ -348,8 +277,38 @@ impl _warn_private_declarations(application: PreparedApplication, console: any) 
 impl _check(program: any, before: any) {
     errors = program.errors_had[before:];
     if errors {
-        raise RuntimeError('\n'.join(e.pretty_print() for e in errors));
+        raise BuildFailed('\n'.join(e.pretty_print() for e in errors));
     }
+}
+
+impl _surface_sources(manifests: list[dict[str, any]], `root: str) -> set[str] {
+    return {
+        os.path.realpath(os.path.join(`root, rec['src'])) for metadata in manifests
+        for rec in (metadata.get('surface') or {}).values()
+        if rec.get('src')
+    };
+}
+
+impl _drain(pending: set[str], code: dict[str, any], expand: any) {
+    while pending {
+        path = pending.pop();
+        if path not in code {
+            pending.update(expand(path) - code.keys());
+        }
+    }
+}
+
+impl _name_applications(applications: list[PreparedApplication]) {
+    for application in applications {
+        application.name = application.manifests.get(application.entry, {}).get(
+            'app', ''
+        );
+    }
+}
+
+impl _drop_client(revision: PreparedApplication) {
+    revision.client_compiler = None;
+    revision.client_dist = '';
 }
 
 impl _prepare_sealed(
@@ -395,14 +354,10 @@ impl _prepare_sealed(
             );
         }
     }
-    pending = set(entries);
-    for metadata in list(manifest['module_manifests'].values()) + [manifest] {
-        for rec in (metadata.get('surface') or {}).values() {
-            if rec.get('src') {
-                pending.add(os.path.realpath(os.path.join(image_root, rec['src'])));
-            }
-        }
-    }
+    pending = set(entries)
+        | _surface_sources(
+            list(manifest['module_manifests'].values()) + [manifest], image_root
+        );
     for path in list(pending) {
         parent = Path(path).parent;
         while parent.is_relative_to(image_root) {
@@ -416,11 +371,7 @@ impl _prepare_sealed(
         }
     }
     compiler = program._get_compiler();
-    while pending {
-        path = pending.pop();
-        if path in revision.code {
-            continue;
-        }
+    def expand(path: str) -> set[str] {
         if Path(path).suffix == '.py' {
             code = compiler.get_bytecode(path, program);
             if code is None {
@@ -429,8 +380,7 @@ impl _prepare_sealed(
                 );
             }
             revision.code[path] = code;
-            pending.update(imports_of(code, path) - revision.code.keys());
-            continue;
+            return imports_of(code, path);
         }
         sealed = compiler._sealed_jir_data(path);
         if sealed is None {
@@ -457,8 +407,9 @@ impl _prepare_sealed(
             );
         }
         revision.native[path] = compiler.get_native_interop_setup(path, program);
-        pending.update(imports_of(revision.code[path], path) - revision.code.keys());
+        return imports_of(revision.code[path], path);
     }
+    _drain(pending, revision.code, expand);
     revision.applications = [
         PreparedApplication(
             image_root,
@@ -469,9 +420,7 @@ impl _prepare_sealed(
             dev=False
         ) for path in entries[1:]
     ];
-    for application in [revision, *revision.applications] {
-        application.name = revision.manifests[application.entry].get('app', '');
-    }
+    _name_applications([revision, *revision.applications]);
     publish(revision);
     return revision;
 }
@@ -530,7 +479,7 @@ impl prepare_application(
     with PREPARATION_LOCK {
         previous = get_effective_default_codespace_override();
         set_effective_default_codespace('server');
-        watched = bool(os.environ.get('JAC_KERNEL_TIMING'));
+        watched = bool(os.environ.get('JAC_PREPARE_TRACEBACK'));
         if watched {
             import faulthandler;
             try {
@@ -567,6 +516,7 @@ impl prepare_application(
                                 default_codespace='server',
                                 force_codespace=force_codespace,
                                 skip_native_engine=program.options.skip_native_engine,
+                                retain_interfaces=program.options.retain_interfaces,
                                 entry_point=path,
                                 project_root=`root,
                                 client_source_root=source_root if client else ''
@@ -588,12 +538,8 @@ impl prepare_application(
                     revision = applications[0];
                     for application in applications {
                         _warn_private_declarations(application, console);
-                        application.name = application.manifests.get(
-                            application.entry, {}
-                        ).get(
-                            'app', ''
-                        );
                     }
+                    _name_applications(applications);
                     revision.services = tuple(entries[1:]);
                     revision.applications = applications[1:];
                     publish(revision);
@@ -613,8 +559,6 @@ impl prepare_application(
 
 impl _release_compile_state(program: any) {
     program._get_compiler().release_compile_state(program);
-    forget_application_units();
-    forget_interface_memo();
 }
 
 impl _capture_input(path: str, inputs: dict[str, str]) {
@@ -634,6 +578,10 @@ impl _prepare(
     console: any
 ) -> PreparedApplication {
     program.forget_failed_modules();
+    if client {
+        import from jaclang.client.config_loader { JacClientConfig }
+        JacClientConfig(Path(`root), entry_path=`entry).load();
+    }
     inputs: dict[str, str] = {};
     selfhost = program._get_compiler().selfhost;
     def capture(path: str) {
@@ -648,7 +596,6 @@ impl _prepare(
     for path in entries {
         capture(path);
     }
-    import from jaclang.project.kernel_compile { host_prepared }
     import from jaclang.compiler.driver.jir { begin_prepare_memo, end_prepare_memo }
     with compile_progress.listen(capture) {
         memo = begin_prepare_memo();
@@ -656,270 +603,15 @@ impl _prepare(
             return _prepare_revision(
                 `entry, program, `root, entries, client, dev, console, inputs
             );
+        } except SourcesChanged {
+            for path in inputs {
+                (program.context_root or program).release_module(path);
+            }
+            raise;
         } finally {
             end_prepare_memo(memo);
-            host_prepared();
         }
     }
-}
-
-impl _unit_lookup(
-    units: dict[str, ManifestSource]
-) -> Callable[[str], ManifestSource | None] {
-    def lookup(source: str) -> (ManifestSource | None) {
-        return units.get(os.path.realpath(source));
-    }
-    return lookup;
-}
-
-impl _unit_row(unit: any) -> dict[str, any] {
-    return {
-        'key': compute_module_key(unit.path),
-        'iface': unit.iface,
-        'shape': unit.iface_shape,
-        'effects': unit.effects,
-        'placement': unit.placement,
-        'app': unit.app,
-        'persistence': list(unit.persistence),
-        'import_edges': list(unit.import_edges),
-        'jac_deps': list(unit.jac_deps),
-        'interop': unit.interop,
-        'client_manifest': unit.client_manifest
-    };
-}
-
-impl _row_unit(path: str, row: dict[str, any]) -> any {
-    return UnitProducts(
-        path=path,
-        app=row['app'],
-        persistence=list(row['persistence']),
-        import_edges=list(row['import_edges']),
-        interop=row['interop'],
-        client_manifest=row['client_manifest']
-    );
-}
-
-impl _file_digest(path: str) -> str {
-    try {
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest();
-    } except OSError {
-        return '';
-    }
-}
-
-impl _reusable_interfaces(
-    previous: dict[str, dict[str, any]],
-    entries: list[str],
-    specs: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]],
-    `root: str
-) -> dict[str, any] {
-    import base64;
-    held = {os.path.realpath(path) for path in entries};
-    by_real = {os.path.realpath(source): found for (source, found) in specs.items()};
-    seeds: dict[str, any] = {};
-    for (path, row) in previous.items() {
-        if path in held or not row.get('iface') or not os.path.isfile(path) {
-            continue;
-        }
-        if compute_module_key(path) != row.get('key') {
-            continue;
-        }
-        known = by_real.get(path);
-        if known is None or 'imports' not in row {
-            continue;
-        }
-        if sorted(resolve_imports(known, path, `root)) != row['imports'] {
-            continue;
-        }
-        digests = row.get('py_digests');
-        if digests is None {
-            continue;
-        }
-        if any(_file_digest(dep) != digest for (dep, digest) in digests.items()) {
-            continue;
-        }
-        seeds[path] = PythonInterface(
-            path=path,
-            pkg_dir=os.path.dirname(path),
-            data=base64.b64decode(row['iface']),
-            placement=row.get('placement') or '',
-            effects=row.get('effects') or ''
-        );
-    }
-    return seeds;
-}
-
-impl _importers_of(
-    changed: set[str], rows: dict[str, dict[str, any]], among: set[str]
-) -> set[str] {
-    found: set[str] = set();
-    for path in among {
-        row = rows.get(path) or {};
-        for dep in row.get('jac_deps') or [] {
-            if dep in changed {
-                found.add(path);
-                break;
-            }
-        }
-    }
-    return found;
-}
-
-impl _unreached_changes(
-    units: dict[str, ManifestSource],
-    rows: dict[str, dict[str, any]],
-    previous: dict[str, dict[str, any]],
-    seeds: dict[str, any]
-) -> list[str] {
-    seen = `set(units);
-    frontier = list(units);
-    missing: list[str] = [];
-    while frontier {
-        path = frontier.pop();
-        row = rows.get(path) or previous.get(path) or {};
-        for dep in row.get('jac_deps') or [] {
-            if dep in seen or dep not in previous {
-                continue;
-            }
-            seen.add(dep);
-            frontier.append(dep);
-            if dep not in seeds and dep not in units and os.path.isfile(dep) {
-                missing.append(dep);
-            }
-        }
-    }
-    return missing;
-}
-
-impl _kernel_units(
-    program: any,
-    entries: list[str],
-    `root: str,
-    before: int,
-    inputs: dict[str, str],
-    previous: dict[str, dict[str, any]],
-    rows: dict[str, dict[str, any]],
-    specs: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]],
-    recorded: dict[str, str]
-) -> (dict[str, ManifestSource] | None) {
-    import copy;
-    selfhost = program._get_compiler().selfhost;
-    seeds = _reusable_interfaces(previous, entries, specs, `root);
-    warned = len(program.warnings_had);
-    units: dict[str, ManifestSource] = {};
-    reached: set[str] = set();
-    read: dict[str, str] = {};
-    def capture(path: str) {
-        if path in seeds and path not in units and path in recorded {
-            inputs.setdefault(path, recorded[path]);
-        } else {
-            _capture_input(path, inputs);
-        }
-    }
-    def compile_target(path: str) -> (bool | None) {
-        options = copy.copy(program.options);
-        options.project_root = `root;
-        options.no_cgen = False;
-        options.skip_native_engine = True;
-        compiled = kernel_compile_application(
-            active_host(), program, path, options, seeds=list(seeds.values())
-        );
-        if compiled is None {
-            return None;
-        }
-        for module in compiled.analysis.modules {
-            if not selfhost.is_selfhost(selfhost.resolve(module.path, program)) {
-                reached.add(os.path.realpath(module.path));
-            }
-        }
-        for row in compiled.analysis.reads {
-            read[row[0]] = row[1] if read.get(row[0], row[1]) == row[1] else '';
-        }
-        for unit in compiled.units {
-            real = os.path.realpath(unit.path);
-            if real not in units {
-                units[real] = _unit_source(unit);
-                rows[real] = _unit_row(unit);
-            }
-        }
-        return os.path.realpath(path) in units;
-    }
-    while True {
-        forget_application_units();
-        rows.clear();
-        units.clear();
-        reached.clear();
-        read.clear();
-        del program.errors_had[before:];
-        del program.warnings_had[warned:];
-        targets = list(entries);
-        failed = False;
-        while targets and not failed {
-            for path in targets {
-                landed = compile_target(path);
-                if landed is None {
-                    forget_application_units();
-                    return None;
-                }
-                if not landed {
-                    failed = True;
-                    break;
-                }
-            }
-            if not failed {
-                targets = _unreached_changes(units, rows, previous, seeds);
-            }
-        }
-        if failed or (seeds and len(program.errors_had) > before) {
-            if not seeds {
-                forget_application_units();
-                if failed {
-                    _check(program, before);
-                    raise RuntimeError(
-                        "the native compiler kernel compiled the application "
-                        "but returned no unit for an entry and reported no error"
-                    );
-                }
-                break;
-            }
-            seeds.clear();
-            continue;
-        }
-        changed = {
-            path
-            for (path, row) in rows.items()
-            if path in previous
-                and (
-                    previous[path].get('shape') != row['shape']
-                    or previous[path].get('effects') != row['effects']
-                )
-        };
-        stale = _importers_of(changed, previous, `set(seeds) - `set(units));
-        if not stale {
-            break;
-        }
-        for path in stale {
-            seeds.pop(path, None);
-        }
-    }
-    _check(program, before);
-    hold_compiled_content(read);
-    for path in reached {
-        capture(path);
-    }
-    frontier = list(units);
-    while frontier {
-        row = rows.get(frontier.pop()) or {};
-        for dep in row.get('jac_deps') or [] {
-            if dep in seeds and dep not in units {
-                capture(dep);
-                units[dep] = _unit_source(_row_unit(dep, previous[dep]));
-                rows[dep] = previous[dep];
-                frontier.append(dep);
-            }
-        }
-    }
-    return units;
 }
 
 impl _prepare_revision(
@@ -935,7 +627,10 @@ impl _prepare_revision(
     inventory_root = `root
         if client
         else os.path.join(os.path.dirname(`entry), 'pages');
-    slot = hashlib.sha256(repr((`entry, entries, client, dev)).encode()).hexdigest()[:20];
+    retain = bool(program.options.retain_interfaces);
+    slot = hashlib.sha256(
+        repr((`entry, entries, client, dev) + (("retain", ) if retain else ())).encode()
+    ).hexdigest()[:20];
     cache = Path(`root) / '.jac' / 'cache' / 'applications' / f'{slot}.bin';
     candidate: any = None;
     try {
@@ -943,7 +638,7 @@ impl _prepare_revision(
             candidate = marshal.load(stream);
         }
     } except (OSError, ValueError, EOFError, TypeError) {}
-    stamps = candidate if isinstance(candidate, dict) else {};
+    held = candidate if isinstance(candidate, dict) else {};
     client_dirs: list[str] = [];
     if client {
         import from jaclang.client.config_loader { JacClientConfig }
@@ -954,21 +649,21 @@ impl _prepare_revision(
             `entry
         );
     }
-    client_files: list[str] = list(stamps.get('client_files') or []);
-    inventory = _client_inventory(
-        `root, client_dirs, client_files, stamps.get('inventory')
-    )
+    client_files: list[str] = list(held.get('client_files') or []);
+    inventory = _client_inventory(`root, client_dirs, client_files)
         if client
-        else _inventory(inventory_root, inputs=True, previous=stamps.get('inventory'));
+        else _inventory(inventory_root, inputs=True);
     key = (
         _FORMAT,
         _identity(),
-        _digests(inventory),
+        inventory,
         sorted(inputs.items()),
         entries,
         client,
         dev
-    );
+    )
+        + ((tuple(client_build_env()), ) if client else ())
+        + (("retain", ) if retain else ());
     compiler = program._get_compiler();
     revision = PreparedApplication(
         `root, `entry, client_enabled=client, services=`tuple(entries[1:]), dev=dev
@@ -978,30 +673,18 @@ impl _prepare_revision(
         import from jaclang.compiler.driver.jir { cache_mode }
         if candidate is not None
             and not cache_mode()[0]
-            and (candidate['key'] == key) {
-            outputs = {
-                path: _stamp(path, stamp)
-                for (path, stamp) in candidate['outputs'].items()
-            };
-            if all(
-                outputs[path][2] == stamp[2]
-                for (path, stamp) in candidate['outputs'].items()
+            and (candidate['key'] == key)
+            and all(
+                compute_content_sha256(path) == digest
+                for (path, digest) in candidate['outputs'].items()
             )
-                and all(
-                    (ct_dep_digest(path, with_annexes=True) == digest)
-                    for (path, digest) in (
-                        candidate['dependencies'] | candidate['client_modules']
-                    ).items()
-                ) {
-                record = candidate;
-                if inventory != record['inventory'] or outputs != record['outputs'] {
-                    record['inventory'] = inventory;
-                    record['outputs'] = outputs;
-                    try {
-                        _write(cache, record);
-                    } except OSError {}
-                }
-            }
+            and all(
+                (ct_dep_digest(path, with_annexes=True) == digest)
+                for (path, digest) in (
+                    candidate['dependencies'] | candidate['client_modules']
+                ).items()
+            ) {
+            record = candidate;
         }
     } except (OSError, ValueError, EOFError, TypeError, KeyError) {}
     builder = None;
@@ -1016,8 +699,7 @@ impl _prepare_revision(
     if (record is not None) {
         console.print('  Restoring prepared application', file=sys.stderr);
         if not record['has_client'] {
-            revision.client_compiler = None;
-            revision.client_dist = '';
+            _drop_client(revision);
         }
         if revision.client_compiler is not None {
             revision.client_compiler.jac_client_compiler.na_wasm_modules = set(
@@ -1048,42 +730,15 @@ impl _prepare_revision(
     before = len(program.errors_had);
     import copy;
     modules: dict[str, uni.Module] = {};
-    previous_rows: dict[str, dict[str, any]] = candidate.get('unit_rows') or {}
-        if isinstance(candidate, dict)
-        else {};
-    unit_rows: dict[str, dict[str, any]] = {};
-    recorded_specs: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]] = candidate.get(
-        'import_specs'
-    )
-        or {}
-        if isinstance(candidate, dict)
-        else {};
-    units: (dict[str, ManifestSource] | None) = _kernel_units(
-        program,
-        entries,
-        `root,
-        before,
-        inputs,
-        previous_rows,
-        unit_rows,
-        recorded_specs,
-        candidate.get('dependencies') or {} if isinstance(candidate, dict) else {}
-    );
-    if units is None {
-        import from jaclang.compiler.driver.pipeline_runner { compile_application }
-        import from jaclang.project.kernel_compile { host_preparing }
-        host_preparing(`entry);
-        for path in entries {
-            options = copy.copy(program.options);
-            options.project_root = `root;
-            options.no_cgen = False;
-            modules[path] = compile_application(program, path, options);
-            _check(program, before);
-        }
+    import from jaclang.compiler.driver.pipeline_runner { compile_application }
+    for path in entries {
+        options = copy.copy(program.options);
+        options.project_root = `root;
+        options.no_cgen = False;
+        modules[path] = compile_application(program, path, options);
+        _check(program, before);
     }
-    entry_client = modules[`entry].gen.client_manifest
-        if units is None
-        else units[os.path.realpath(`entry)].client;
+    entry_client = modules[`entry].gen.client_manifest;
     has_client = client
         and bool(
             (entry_client is not None and entry_client.has_client)
@@ -1095,28 +750,18 @@ impl _prepare_revision(
         revision.client_compiler.compile(None, Path(`entry));
         if not dev {
             bundler = revision.client_compiler.vite_bundler;
-            bundler.build(
-                entry_file=(revision.client_compiler.compiled_dir / '_entry.js')
-            );
+            compiled_dir = revision.client_compiler.compiled_dir;
+            assert compiled_dir is not None;
+            bundler.build(entry_file=(compiled_dir / '_entry.js'));
         }
         revision.client_compiler._emit_na_wasm(Path(`entry));
         _check(program, before);
     } else {
-        revision.client_compiler = None;
-        revision.client_dist = '';
+        _drop_client(revision);
     }
     routes = prepare_route_metadata(os.path.dirname(`entry), program);
     for path in entries {
-        if units is not None {
-            revision.manifests[path] = build_manifest(
-                `root,
-                units[os.path.realpath(path)],
-                _unit_lookup(units),
-                list(units.values())
-            );
-        } else {
-            revision.manifests[path] = _manifest(program, path, `root, modules[path]);
-        }
+        revision.manifests[path] = _manifest(program, path, `root, modules[path]);
         _check(program, before);
     }
     revision.manifests[`entry]['spa_routes'] = routes;
@@ -1126,37 +771,22 @@ impl _prepare_revision(
         resolve_imports
     }
     sections = {};
-    previous_code: dict[str, any] = candidate.get('code') or {}
-        if isinstance(candidate, dict)
-        else {};
-    previous_specs: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]] = candidate.get(
-        'import_specs'
-    )
-        or {}
-        if isinstance(candidate, dict)
-        else {};
+    previous_code: dict[str, any] = held.get('code') or {};
+    previous_specs: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]] = (
+        held.get('import_specs') or {}
+    );
     specs_of: dict[str, list[tuple[int, str, (tuple[str, ...] | None)]]] = {};
-    pending = `set(entries);
+    pending = `set(entries)
+        | _surface_sources(list(revision.manifests.values()), `root);
     for path in entries {
         pending.update(package_sources(path, `root));
     }
-    for manifest in revision.manifests.values() {
-        for rec in (manifest.get('surface') or {}).values() {
-            if rec.get('src') {
-                pending.add(os.path.realpath(os.path.join(`root, rec['src'])));
-            }
-        }
-    }
-    while pending {
-        path = pending.pop();
-        if path in revision.code
-            or (
-                path not in entries
-                and compiler.selfhost.is_selfhost(
-                    compiler.selfhost.resolve(path, program)
-                )
+    def expand(path: str) -> set[str] {
+        if path not in entries
+            and compiler.selfhost.is_selfhost(
+                compiler.selfhost.resolve(path, program)
             ) {
-            continue;
+            return set();
         }
         _capture_input(path, inputs);
         code = compiler.get_bytecode(path, program);
@@ -1182,32 +812,14 @@ impl _prepare_revision(
             if known is not None and previous_code.get(path) == code
             else import_specs(code, path);
         specs_of[path] = specs;
-        resolved = resolve_imports(specs, path, `root);
-        real = os.path.realpath(path);
-        if real in unit_rows {
-            row = dict(unit_rows[real]);
-            row['imports'] = sorted(resolved);
-            row['py_digests'] = {
-                dep: _file_digest(dep)
-                for dep in resolved
-                if dep.endswith('.py')
-            };
-            unit_rows[real] = row;
-        }
-        pending.update(resolved - revision.code.keys());
+        return resolve_imports(specs, path, `root);
     }
+    _drain(pending, revision.code, expand);
 
     project_facts: dict[str, tuple[str, any]] = {
         path: (mod.app or '', mod.persistence)
         for (path, mod) in _project_modules(program, `root).items()
     };
-    if units is not None {
-        project_facts = {
-            path: (source.app, source.persistence)
-            for (path, source) in units.items()
-            if path.startswith(`root + os.sep)
-        };
-    }
     for (path, facts) in project_facts.items() {
         if path in revision.code {
             revision.manifests.setdefault(
@@ -1233,48 +845,38 @@ impl _prepare_revision(
     for path in project_facts {
         _capture_input(path, inputs);
     }
-    with content_on_disk() {
-        if any(
-            ct_dep_digest(path, with_annexes=True) != digest
-            for (path, digest) in inputs.items()
-        ) {
-            raise SourcesChanged(
-                'Sources changed during preparation; retry with the new revision.'
-            );
-        }
-        read: dict[str, str] = {};
-        client_modules: dict[str, str] = {};
-        if revision.client_compiler is not None {
-            read = dict(revision.client_compiler.jac_client_compiler.input_files);
-            client_modules = dict(
-                revision.client_compiler.jac_client_compiler.client_modules
-            );
-            client_files = sorted(read);
-        }
-        settled = _client_inventory(`root, client_dirs, client_files, inventory)
-            if client
-            else _inventory(inventory_root, inputs=True, previous=inventory);
-        current = _digests(settled);
-        changed_read = any(
-            current.get(path, '') != digest for (path, digest) in read.items()
+    if any(
+        ct_dep_digest(path, with_annexes=True) != digest
+        for (path, digest) in inputs.items()
+    ) {
+        raise SourcesChanged(
+            'Sources changed during preparation; retry with the new revision.'
         );
-        if (not client and current != _digests(inventory))
-            or any(
-                current.get(path) != digest
-                for (path, digest) in _digests(inventory).items()
-            )
-            or changed_read
-            or any(
-                ct_dep_digest(path, with_annexes=True) != digest
-                for (path, digest) in client_modules.items()
-            ) {
-            raise SourcesChanged(
-                'Sources changed during preparation; retry with the new revision.'
-            );
-        }
+    }
+    read: dict[str, str] = {};
+    client_modules: dict[str, str] = {};
+    if revision.client_compiler is not None {
+        read = dict(revision.client_compiler.jac_client_compiler.input_files);
+        client_modules = dict(
+            revision.client_compiler.jac_client_compiler.client_modules
+        );
+        client_files = sorted(read);
+    }
+    current = _client_inventory(`root, client_dirs, client_files)
+        if client
+        else _inventory(inventory_root, inputs=True);
+    if (not client and current != inventory)
+        or any(current.get(path) != digest for (path, digest) in inventory.items())
+        or any(current.get(path, '') != digest for (path, digest) in read.items())
+        or any(
+            ct_dep_digest(path, with_annexes=True) != digest
+            for (path, digest) in client_modules.items()
+        ) {
+        raise SourcesChanged(
+            'Sources changed during preparation; retry with the new revision.'
+        );
     }
     if client {
-        inventory = settled;
         key = (key[0], key[1], current) + tuple(key[3:]);
     }
     _write(
@@ -1292,12 +894,9 @@ impl _prepare_revision(
                 else False,
             code=revision.code,
             import_specs=specs_of,
-            unit_rows=unit_rows,
             manifests=revision.manifests,
             sections=sections,
             outputs=outputs,
-            inventory=inventory,
-            client_dirs=client_dirs,
             client_files=client_files,
             client_modules=client_modules,
             dependencies=inputs

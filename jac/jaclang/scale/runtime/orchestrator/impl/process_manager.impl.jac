@@ -32,13 +32,6 @@ def _signal_group(pid: int, sig: int) -> None;
 def _pid_alive(pid: int) -> bool;
 
 impl ServiceProcessManager._url_for(service_entry: ServiceEntry) -> str {
-    if self.deployer is not None {
-        url_fn = self.deployer?.url_for;
-        if url_fn is not None {
-            result: str = url_fn(service_entry);
-            return result;
-        }
-    }
     return f"http://127.0.0.1:{service_entry.port}";
 }
 
@@ -82,6 +75,30 @@ impl ServiceProcessManager._prepare_ports(service_entry: ServiceEntry) -> None {
     service_entry.url = self._url_for(service_entry);
 }
 
+impl ServiceProcessManager.child_env(
+    name: str, parent_env: dict[str, str]
+) -> dict[str, str] {
+    `entry = self.registry.entries[name];
+    env: dict[str, str] = dict(parent_env);
+    env["JAC_SV_SIBLING"] = "1";
+    env["JAC_SV_NAME"] = name;
+    for (env_key, env_value) in `entry.env.items() {
+        env[str(env_key)] = str(env_value);
+    }
+    if owns_identity_store(`entry.env) {
+        env[OWN_STORE_ENV] = "1";
+    } else {
+        env.pop(OWN_STORE_ENV, None);
+    }
+    for (peer_name, peer_entry) in self.registry.entries.items() {
+        if peer_name != name and peer_entry.port > 0 {
+            peer_url: str = peer_entry.url or self._url_for(peer_entry);
+            env[peer_url_env_key(peer_name)] = peer_url;
+        }
+    }
+    return env;
+}
+
 impl ServiceProcessManager.start_service(name: str) -> bool {
     if name not in self.registry.entries {
         logger.error(f"Service '{name}' not found in registry");
@@ -106,20 +123,7 @@ impl ServiceProcessManager.start_service(name: str) -> bool {
     try {
         import os;
         import from pathlib { Path }
-        child_env: dict[str, str] = dict(os.environ);
-
-        child_env["JAC_SV_SIBLING"] = "1";
-        child_env["JAC_SV_NAME"] = name;
-        for (env_key, env_value) in `entry.env.items() {
-            child_env[str(env_key)] = str(env_value);
-        }
-
-        for (peer_name, peer_entry) in self.registry.entries.items() {
-            if peer_name != name and peer_entry.port > 0 {
-                peer_url: str = peer_entry.url or self._url_for(peer_entry);
-                child_env[peer_url_env_key(peer_name)] = peer_url;
-            }
-        }
+        child_env: dict[str, str] = self.child_env(name, dict(os.environ));
 
         log_dir = Path(".jac/logs");
         log_dir.mkdir(parents=True, exist_ok=True);
@@ -394,6 +398,63 @@ impl ServiceProcessManager.check_all_health -> dict[str, bool] {
 
 def _health_monitor_loop(pm: any, stop_event: any, interval: float) -> None;
 
+
+impl ServiceProcessManager.status -> dict[str, dict[str, any]] {
+    for (name, svc_entry) in self.registry.entries.items() {
+        if name not in self.processes {
+            pidfile_pid = _read_pidfile(name);
+            if pidfile_pid is not None and _pid_alive(pidfile_pid) {
+                svc_entry.pid = pidfile_pid;
+                port_from_file = _read_portfile(name);
+                if port_from_file is not None and svc_entry.port == 0 {
+                    svc_entry.port = port_from_file;
+                    svc_entry.url = self._url_for(svc_entry);
+                }
+            }
+        }
+    }
+
+    self.check_all_health();
+    result: dict[str, dict[str, any]] = {};
+    for (name, svc_entry) in self.registry.entries.items() {
+        is_running = name in self.processes;
+        if not is_running {
+            pidfile_pid = _read_pidfile(name);
+            is_running = (
+                pidfile_pid is not None
+                and _pid_alive(pidfile_pid)
+                and svc_entry.status == ServiceStatus.HEALTHY
+            );
+        }
+        result[name] = {
+            "name": svc_entry.name,
+            "file": svc_entry.file,
+            "prefix": svc_entry.prefix,
+            "port": svc_entry.port,
+            "pid": svc_entry.pid,
+            "status": svc_entry.status.value,
+            "running": is_running,
+            "url": svc_entry.url,
+            "target": "local"
+        };
+    }
+    return result;
+}
+
+impl ServiceProcessManager.get_logs(name: str, lines: int = 50) -> str {
+    if name not in self.registry.entries {
+        return f"Service '{name}' not found";
+    }
+
+    log_file = _Path(".jac/logs") / f"{name}.log";
+    if not log_file.exists() {
+        return f"No log file for '{name}' (service may not have started yet)";
+    }
+
+    all_lines = log_file.read_text().splitlines();
+    tail = all_lines[-lines:] if len(all_lines) > lines else all_lines;
+    return "\n".join(tail);
+}
 
 impl ServiceProcessManager.start_health_monitor(interval: float | None = None) -> None {
     if (

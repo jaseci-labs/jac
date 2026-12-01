@@ -27,13 +27,11 @@ import from jaclang.compiler.driver.jir {
     SEC_DIAG,
     SEC_IFACE,
     SECTIONS_MAGIC,
-    compiler_source_digest,
     parse_header,
     read_section_bytes,
     read_sections,
     write_module_cache,
-    write_precompiled_jir,
-    _manifest_compiler_digest
+    write_precompiled_jir
 }
 import from jaclang.compiler.frontend.constant { ImmutabilityKind }
 import from jaclang.compiler.types.stubcat.modiface { read_iface_hash }
@@ -294,26 +292,6 @@ test "verify mode accepts an honest cache and rejects a corrupted one" {
             os.environ["JAC_IFACE_VERIFY"] = prior;
         }
     }
-}
-
-test "the compiler digest manifest reproduces the full sweep exactly" {
-    pkg = tempfile.mkdtemp();
-    comp = Path(pkg) / "compiler";
-    comp.mkdir();
-    (comp / "a.jac").write_text("with entry { print(1); }\n");
-    (comp / "b.py").write_text("x = 1\n");
-    full = compiler_source_digest(pkg);
-    assert _manifest_compiler_digest(pkg) == full , "manifest digest diverged";
-    assert _manifest_compiler_digest(pkg) == full , "second (stat-only) run diverged";
-    import time;
-    (comp / "a.jac").write_text("with entry { print(2); }\n");
-    future = time.time() + 2.0;
-    os.utime(comp / "a.jac", (future, future));
-    changed = compiler_source_digest(pkg);
-    assert changed != full;
-    assert _manifest_compiler_digest(pkg) == changed , (
-        "manifest digest missed an edited file"
-    );
 }
 
 test "a typed third-party Python dependency is fingerprinted, never encoded as a target" {
@@ -646,50 +624,6 @@ test "an interface is identical however many twins of its module are reachable" 
     }
     assert digests[0] == digests[1] , f"the interface digest changed between two compiles of one module: {digests}";
     assert names[0] == names[1] , f"the interface's name count changed between compiles: {names}";
-}
-
-test "an interface written from a hydrated module keeps its instance-method bits" {
-    # The native kernel reads interfaces the host writes from modules it has
-    # itself hydrated. The instance-method bit lives only on the catalog
-    # provider of a hydrated symbol, so the second encoding dropped it and the
-    # kernel bound `Cls.method(obj, ...)` as if `obj` were the first argument.
-    import from jaclang.compiler.types.stubcat.format { SYMF_INSTANCE_METHOD }
-    import from jaclang.compiler.types.stubcat.reader { CatProvider }
-    import from jaclang.compiler.types.types { ClassType }
-    import from jaclang.compiler.types.stubcat.writer { build_module_iface }
-    import from jaclang.compiler.frontend.kernel_host { ProgramResolver }
-    import from jaclang.compiler.types.stubcat.modiface {
-        open_module_iface,
-        iface_module
-    }
-    tmp = os.path.realpath(tempfile.mkdtemp());
-    src = os.path.join(tmp, "methmod.jac");
-    with open(src, "w") as fh {
-        fh.write("obj Box {\n    def get(x: int) -> int { return x; }\n}\n");
-    }
-    prog = JacProgram();
-    mod = prog.compile(
-        src,
-        options=CompileOptions(no_cgen=True, symtab_ir_only=True, need_full_ast=True)
-    );
-    payload = build_module_iface(mod, prog.get_type_evaluator(), tmp);
-    for hop in range(2) {
-        cat = open_module_iface(payload, tmp, resolver=ProgramResolver(program=prog));
-        assert cat is not None;
-        served = iface_module(cat);
-        assert served is not None;
-        box = served.lookup("Box");
-        assert box is not None and box.provider is not None;
-        box_type = box.provider.resolve_type(box);
-        assert isinstance(box_type, ClassType);
-        get = box_type.shared.symbol_table.lookup("get");
-        assert get is not None;
-        prov = get.provider;
-        assert isinstance(prov, CatProvider)
-            and (prov.symbits & SYMF_INSTANCE_METHOD) != 0 , f"encoding {hop
-            + 1} lost the instance-method bit of Box.get";
-        payload = build_module_iface(served, prog.get_type_evaluator(), tmp);
-    }
 }
 
 test "a comptime import takes the dependency's tree and rides its edits" {
@@ -1238,5 +1172,33 @@ test "a fresh check process can serve its first unit from the cache" {
     );
     assert "FIRST_UNIT_CODEC_READY [True]" in done.stdout , (
         f"the first unit ran before the interface codec was ready:\n{done.stdout}\n{done.stderr}"
+    );
+}
+
+glob CYCLE_A: str = "import from b { Base }\n\nclass A(Base) {}\n",
+     CYCLE_B: str = (
+         "import from a { A }\n\n"
+         "class Meta(type) {\n    def hi(cls: Meta) -> int { return 1; }\n}\n\n"
+         "class Base(metaclass=Meta) {\n    def f(self: Base) -> int { return 2; }\n}\n\n"
+         "class C(A) {}\n"
+     );
+
+test "classes in an import cycle keep their ancestry through the cache" {
+    tmp = Path(tempfile.mkdtemp());
+    (tmp / "a.jac").write_text(CYCLE_A);
+    (tmp / "b.jac").write_text(CYCLE_B);
+    (tmp / "main.jac").write_text("import from a { A }\nimport from b { C }\n");
+    _check(str(tmp / "main.jac"));
+    (tmp / "user.jac").write_text(
+        "import from b { C }\n\nglob n: int = C().f() + C.hi();\nglob s: str = C().f();\n"
+    );
+    (_prog, diags) = _check(str(tmp / "user.jac"));
+    assert len(diags) == 1 and "Cannot assign int to str" in diags[0] , diags;
+    (tmp / "again.jac").write_text("import from b { C }\n\nglob s: str = C().f();\n");
+    (settled, diags) = _check(str(tmp / "again.jac"));
+    events = settled.analysis.cache_events;
+    assert len(diags) == 1 and "Cannot assign int to str" in diags[0] , diags;
+    assert events.get("dep_hydrate", 0) >= 2 and not events.get("iface_encode", 0) , (
+        f"the cycle never settled into the cache (events: {events})"
     );
 }

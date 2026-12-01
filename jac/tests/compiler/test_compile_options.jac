@@ -10,11 +10,7 @@ import os;
 import re;
 import tempfile;
 import from pathlib { Path }
-import from jaclang.compiler.driver.compile_options {
-    CompileOptions,
-    effective_codegen_fingerprint,
-    link_fingerprint_mismatches
-}
+import from jaclang.compiler.driver.compile_options { CompileOptions }
 import from jaclang.compiler.driver.jir { compute_module_key }
 
 
@@ -35,7 +31,7 @@ def _pinned_opts(**overrides: any) -> CompileOptions {
 
 
 test "identical codegen options produce an identical fingerprint" {
-    assert _pinned_opts().codegen_fingerprint() == _pinned_opts().codegen_fingerprint();
+    assert _pinned_opts().codegen_identity() == _pinned_opts().codegen_identity();
 }
 
 test "forced server compilation retains Python standard-library imports" {
@@ -56,7 +52,7 @@ test "forced server compilation retains Python standard-library imports" {
 }
 
 test "every codegen option flip changes the fingerprint" {
-    base_fp = _pinned_opts().codegen_fingerprint();
+    base_fp = _pinned_opts().codegen_identity();
     flips: list[any] = [
         _pinned_opts(memory_profile="nogc"),
         _pinned_opts(memory_profile="rc"),
@@ -72,7 +68,7 @@ test "every codegen option flip changes the fingerprint" {
     ];
     seen: set = {base_fp};
     for flipped in flips {
-        fp = flipped.codegen_fingerprint();
+        fp = flipped.codegen_identity();
         assert fp != base_fp , (
             f"flip did not change fingerprint: {flipped.codegen_identity()}"
         );
@@ -81,17 +77,9 @@ test "every codegen option flip changes the fingerprint" {
     assert len(seen) == len(flips) + 1 , "fingerprint collision between flips";
 }
 
-test "client layout survives a kernel request and separates dependency caches" {
-    import from jaclang.compiler.frontend.kernel_inputs {
-        request_of,
-        request_to_dict,
-        request_from_dict
-    }
+test "client layout separates dependency caches" {
     first = _pinned_opts(client_source_root="/apps/first");
     second = _pinned_opts(client_source_root="/apps/second");
-    restored = request_from_dict(request_to_dict(request_of(first))).to_options();
-    assert restored.client_source_root == first.client_source_root;
-    assert restored.codegen_fingerprint() == first.codegen_fingerprint();
     assert first.dependency_projection("/shared/Card.jac")
         != second.dependency_projection("/shared/Card.jac");
     assert first.unit_codegen_identity("/shared/Card.jac")
@@ -99,7 +87,7 @@ test "client layout survives a kernel request and separates dependency caches" {
 }
 
 test "diagnostic-only options do not enter the fingerprint" {
-    base_fp = _pinned_opts().codegen_fingerprint();
+    base_fp = _pinned_opts().codegen_identity();
     diag = _pinned_opts(
         dump_ir_path="/tmp/out.ll",
         debug_ir=True,
@@ -107,7 +95,7 @@ test "diagnostic-only options do not enter the fingerprint" {
         nogc_debug=True,
         na_debug=True
     );
-    assert diag.codegen_fingerprint() == base_fp;
+    assert diag.codegen_identity() == base_fp;
     # Strict dependency checking only changes diagnostics, so it keys the
     # diagnostic profile, not the module's cache file.
     strict = _pinned_opts();
@@ -156,29 +144,12 @@ test "clone_for_native_import carries the full codegen identity" {
         assert _pinned_opts(**options).clone_for_native_import().aot_mode
             == hard , label;
     }
-    import from jaclang.compiler.frontend.kernel_inputs {
-        request_from_dict,
-        request_of,
-        request_to_dict
-    }
-    carried = request_from_dict(request_to_dict(request_of(child))).to_options();
-    assert carried.native_import , "the kernel session lost the native import";
     parent_id = parent.codegen_identity();
     child_id = child.codegen_identity();
     parent_tail = parent_id.split("nogc_mods=")[1];
     child_tail = child_id.split("nogc_mods=")[1];
     assert parent_tail == child_tail;
     assert parent_id.split(";")[0] == child_id.split(";")[0];
-}
-
-test "link_fingerprint_mismatches names every non-matching participant" {
-    current = _pinned_opts().codegen_fingerprint();
-    other = _pinned_opts(memory_profile="nogc").codegen_fingerprint();
-    got = link_fingerprint_mismatches(
-        [("a.jac", current), ("b.jac", other), ("c.jac", "")], current
-    );
-    assert got == ["b.jac", "c.jac"];
-    assert link_fingerprint_mismatches([("a.jac", current)], current) == [];
 }
 
 test "native debug enters the options object from the option, not the environment" {
@@ -216,12 +187,12 @@ test "JIR module key follows the target override, not native-only codegen flags"
 }
 
 test "the codegen fingerprint tracks the native debug option, not the environment" {
-    base = CompileOptions().codegen_fingerprint();
-    assert CompileOptions(native_debug=True).codegen_fingerprint() != base;
+    base = CompileOptions().codegen_identity();
+    assert CompileOptions(native_debug=True).codegen_identity() != base;
     saved = os.environ.pop("JAC_RC_DEBUG_CODEGEN", None);
     try {
         os.environ["JAC_RC_DEBUG_CODEGEN"] = "1";
-        assert CompileOptions().codegen_fingerprint() == base , (
+        assert CompileOptions().codegen_identity() == base , (
             "a compile-time environment variable must not enter the options"
         );
     } finally {
@@ -802,22 +773,20 @@ test "symbol requests preserve their app and native target context" {
 test "native-only policy is retained in dependency and cache identities" {
     ordinary = _pinned_opts(native_require=[]);
     strict = _pinned_opts(native_required=True, native_require=[]);
-    scoped = _pinned_opts(native_require=["jaclang.runtime.python.*"]);
+    scoped = _pinned_opts(native_require=["jaclang.data.*"]);
     import from jaclang.compiler.driver.program { JacProgram }
     registry = JacProgram().iface_registry();
     for options in (strict, scoped) {
         assert registry.analysis_profile(options)
             != registry.analysis_profile(ordinary);
-        assert options.codegen_fingerprint() != ordinary.codegen_fingerprint();
+        assert options.codegen_identity() != ordinary.codegen_identity();
         assert options.analysis_fingerprint() != ordinary.analysis_fingerprint();
         for inherited in (options.for_symbols(), options.clone_for_native_import()) {
             assert inherited.native_required == options.native_required;
             assert inherited.native_require == options.native_require;
         }
     }
-    assert scoped.native_required_for(
-        "/checkout/jaclang/runtime/python/bindings/module.jac"
-    );
+    assert scoped.native_required_for("/checkout/jaclang/data/store.jac");
     assert not scoped.native_required_for("/checkout/jaclang/runtime/runtime.jac");
 }
 
@@ -825,10 +794,9 @@ test "native-only dependencies stay in the target rather than the compiler host"
     import from jaclang.compiler.driver.program { JacProgram }
     import from jaclang.compiler.driver.selfhost { SelfHostCache }
     program = JacProgram();
-    program.options = _pinned_opts(native_require=["jaclang.runtime.python.*"]);
+    program.options = _pinned_opts(native_require=["jaclang.data.*"]);
     host = SelfHostCache(_jaclang_root="/checkout/jaclang");
-    assert host.resolve("/checkout/jaclang/runtime/python/capi.jac", program)
-        is program;
+    assert host.resolve("/checkout/jaclang/data/store.jac", program) is program;
     assert host.peek_program() is None;
 }
 

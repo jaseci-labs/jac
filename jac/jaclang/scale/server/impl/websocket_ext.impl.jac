@@ -16,6 +16,8 @@ impl serve_ws_connection(
     rate_capacity = max(msgs_per_sec, 1.0);
     user_id: (str | None) = None;
     token_exp: (float | None) = None;
+    authorization: str = "";
+    token_epoch: (int | None) = None;
     first_data: (dict[str, any] | None) = None;
     pre_auth: (dict[str, any] | None) = None;
     if requires_auth {
@@ -30,6 +32,8 @@ impl serve_ws_connection(
         if pre_auth is not None {
             user_id = pre_auth.get('user_id');
             token_exp = pre_auth.get('exp');
+            authorization = pre_auth.get('authorization', '');
+            token_epoch = pre_auth.get('session_epoch');
         } else {
             (auth_detail, first_data) = await ws_authenticate(
                 websocket, user_manager, AUTH_HANDSHAKE_TIMEOUT_SECONDS, max_bytes
@@ -40,6 +44,8 @@ impl serve_ws_connection(
             }
             user_id = auth_detail.get('user_id');
             token_exp = auth_detail.get('exp');
+            authorization = auth_detail.get('authorization', '');
+            token_epoch = auth_detail.get('session_epoch');
         }
     }
     ctx = ConnectionContext(
@@ -48,6 +54,8 @@ impl serve_ws_connection(
         target_name=target_name,
         user_id=user_id,
         exp=token_exp,
+        authorization=authorization,
+        session_epoch=token_epoch,
         rate_tokens=rate_capacity
     );
     rejection = await ws_manager.register(ctx);
@@ -56,7 +64,12 @@ impl serve_ws_connection(
         return;
     }
     heartbeat_task = asyncio.create_task(
-        ws_heartbeat_loop(ctx, HEARTBEAT_SECONDS, HEARTBEAT_MISSED_ALLOWED)
+        ws_heartbeat_loop(
+            ctx,
+            HEARTBEAT_SECONDS,
+            HEARTBEAT_MISSED_ALLOWED,
+            user_manager.session_current if requires_auth else None
+        )
     );
     async def send_result(payload: dict[str, any]) {
         if is_broadcast {
@@ -71,13 +84,14 @@ impl serve_ws_connection(
                 data = first_data;
                 first_data = None;
             } else {
-                (status, data) = await ws_receive_frame(websocket, max_bytes);
+                (status, frame) = await ws_receive_frame(websocket, max_bytes);
                 if status == 'close' {
                     break;
                 }
-                if status == 'skip' {
+                if status == 'skip' or frame is None {
                     continue;
                 }
+                data = frame;
             }
             ctx.last_seen = time.monotonic();
             control = await ws_handle_control(
@@ -95,6 +109,16 @@ impl serve_ws_connection(
             if control == 'continue' {
                 continue;
             }
+            if requires_auth
+                and ctx.user_id
+                and not await ws_session_still_current(
+                    user_manager.session_current, ctx, reuse_recent=True
+                ) {
+                await ws_reject_auth(
+                    websocket, {'status': 'revoked', 'reason': 'Session has ended'}
+                );
+                break;
+            }
             data.pop('token', None);
             try {
                 scope = open_scope();
@@ -111,29 +135,34 @@ impl serve_ws_connection(
                 );
                 continue;
             }
-            async with scope {
-                (ok, result) = await ws_execute_target(
-                    websocket,
-                    label,
-                    target_name,
-                    make_awaitable(data, (ctx.user_id or Con.GUEST.value)),
-                    target_timeout
-                );
-                if not ok {
-                    continue;
-                }
-                if isgenerator(result) or isinstance(result, AsyncGenerator) {
-                    await _ws_stream_result(send_result, result, scope.abort);
-                } elif isinstance(result, dict) and 'error' in result {
-                    await websocket.send_json(
-                        ws_error_frame(
-                            'EXECUTION_ERROR',
-                            result.get('error', f"{label} execution failed")
-                        )
+            auth_binding = set_current_auth(ctx.authorization);
+            try {
+                async with scope {
+                    (ok, result) = await ws_execute_target(
+                        websocket,
+                        label,
+                        target_name,
+                        make_awaitable(data, (ctx.user_id or Con.GUEST.value)),
+                        target_timeout
                     );
-                } else {
-                    await send_result({'ok': True, 'data': result});
+                    if not ok {
+                        continue;
+                    }
+                    if isgenerator(result) or isinstance(result, AsyncGenerator) {
+                        await _ws_stream_result(send_result, result, scope.abort);
+                    } elif isinstance(result, dict) and 'error' in result {
+                        await websocket.send_json(
+                            ws_error_frame(
+                                'EXECUTION_ERROR',
+                                result.get('error', f"{label} execution failed")
+                            )
+                        );
+                    } else {
+                        await send_result({'ok': True, 'data': result});
+                    }
                 }
+            } finally {
+                reset_current_auth(auth_binding);
             }
         }
     } except WebSocketDisconnect {

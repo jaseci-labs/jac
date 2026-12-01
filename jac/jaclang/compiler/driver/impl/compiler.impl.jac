@@ -44,7 +44,7 @@ impl JacCompiler.ensure_stub_catalog -> StubCatalog | None {
     if found is not None
         and internal is not None
         and not self._reentrant_depth
-        and not internal.scratch.compile_depth
+        and not internal.compile_depth
         and any(path.endswith('.pyi') for path in internal.mod.hub) {
         self.release_compile_state(internal);
     }
@@ -52,66 +52,24 @@ impl JacCompiler.ensure_stub_catalog -> StubCatalog | None {
 }
 
 impl JacCompiler.product_program(
-    full_target: str, target_program: JacProgram, execution: bool = False
+    full_target: str, target_program: JacProgram
 ) -> JacProgram {
-    actual = self.selfhost.resolve(full_target, target_program, execution=execution);
-    if actual.internal {
-        return actual;
-    }
-    return context_program(actual, bind_options(full_target, actual, actual.options));
+    return program_for(full_target, self.selfhost.resolve(full_target, target_program));
 }
 
 impl JacCompiler.get_native_interop_setup(
     full_target: str, target_program: JacProgram
 ) -> tuple[((object | None), (dict[(str, object)] | None))] {
-    actual_program = self.product_program(full_target, target_program, execution=True);
+    actual_program = self.product_program(full_target, target_program);
     if (full_target in actual_program.hub.artifacts) {
         gen = actual_program.hub.artifacts[full_target];
         return (gen.native_engine, gen.interop_py_funcs);
     }
-    if (full_target in actual_program.mod.hub) {
-        mod = actual_program.mod.hub[full_target];
-        native_engine = mod.gen.native_engine;
-        interop_py_funcs = mod.gen.interop_py_funcs;
-        return (native_engine, interop_py_funcs);
-    }
-
     keyed = actual_program.find_module(full_target);
     if keyed is not None {
         return (keyed.gen.native_engine, keyed.gen.interop_py_funcs);
     }
     return (None, None);
-}
-
-impl JacCompiler.get_native_layout(
-    full_target: str, target_program: JacProgram
-) -> (NativeModuleLayout | None) {
-    actual_program = self.product_program(full_target, target_program, execution=True);
-    _layout: NativeModuleLayout | None = None;
-    if (full_target in actual_program.hub.artifacts) {
-        gen = actual_program.hub.artifacts[full_target];
-        _layout = gen.native_layout;
-    } elif (full_target in actual_program.mod.hub) {
-        mod = actual_program.mod.hub[full_target];
-        _layout = mod.gen.native_layout;
-    }
-    if _layout is not None {
-        JacCompiler._check_native_abi(_layout, full_target);
-    }
-    return _layout;
-}
-
-impl JacCompiler._check_native_abi(
-    layout: NativeModuleLayout, full_target: str
-) -> None {
-    stamped = layout.abi_version;
-    if stamped is not None and stamped != NATIVE_ABI_VERSION {
-        import logging as _abi_log;
-        _abi_log.getLogger(__name__).warning(
-            f"native ABI mismatch for {full_target}: layout abi_version="
-            f"{stamped} but this compiler emits {NATIVE_ABI_VERSION}; recompile."
-        );
-    }
 }
 
 impl JacCompiler.get_bytecode(
@@ -124,7 +82,7 @@ impl JacCompiler.get_bytecode(
             read_file_with_encoding(full_target), full_target, 'exec'
         );
     }
-    actual = self.product_program(full_target, target_program, execution=True);
+    actual = self.product_program(full_target, target_program);
     with compilation_scope(owner_scope_options(actual)) {
         return self._get_bytecode(full_target, actual, skip_analysis);
     }
@@ -133,30 +91,16 @@ impl JacCompiler.get_bytecode(
 impl JacCompiler._get_bytecode(
     full_target: str, target_program: JacProgram, skip_analysis: bool = False
 ) -> (types.CodeType | None) {
-    actual_program = self.selfhost.resolve(full_target, target_program, execution=True);
-    (rebuild, no_precompile) = cache_mode();
-    symtab_only_recovery = False;
-
-    if (
-        (not rebuild)
-        and (full_target in actual_program.mod.hub)
-        and not actual_program.is_hub_entry_fresh(full_target)
-    ) {
+    actual_program = self.selfhost.resolve(full_target, target_program);
+    (rebuild, _) = cache_mode();
+    hit_mod = None if rebuild else actual_program.mod.hub.get(full_target);
+    if hit_mod is not None and not actual_program.is_hub_entry_fresh(full_target) {
         actual_program.invalidate_module(full_target);
+        hit_mod = None;
     }
-    if (
-        (not rebuild)
-        and (full_target in actual_program.mod.hub)
-        and not actual_program.mod.hub[full_target].gen.py_bytecode
-    ) {
+    if hit_mod is not None and not hit_mod.gen.py_bytecode {
         actual_program.invalidate_module(full_target);
-        symtab_only_recovery = True;
-    } elif (
-        (not rebuild)
-        and (full_target in actual_program.mod.hub)
-        and actual_program.mod.hub[full_target].gen.py_bytecode
-    ) {
-        hit_mod = actual_program.mod.hub[full_target];
+    } elif hit_mod is not None {
         codeobj = hit_mod.gen.py_bytecode;
         if isinstance(codeobj, `bytes) and not actual_program.internal {
             self._persist_module_cache(full_target, hit_mod, actual_program);
@@ -230,13 +174,11 @@ impl JacCompiler._get_bytecode(
                 }
             } else {
                 actual_program.invalidate_module(full_target);
-                symtab_only_recovery = True;
             }
         } except Exception {}
     }
 
-    allow_unsealed = (not rebuild) and (not no_precompile);
-    precompiled = self._get_precompiled_jir_bytecode(full_target, allow_unsealed);
+    precompiled = self._get_precompiled_jir_bytecode(full_target);
     if precompiled is not None {
         (precompiled_bc, precompiled_ctdeps) = precompiled;
         try {
@@ -281,14 +223,6 @@ impl JacCompiler._get_bytecode(
         skip_native_engine=not self._wants_native_engine(full_target, actual_program),
         skip_analysis=skip_analysis
     );
-    if not is_internal {
-        (handled, adopted) = self._adopt_kernel_compile(
-            full_target, actual_program, options
-        );
-        if handled {
-            return marshal.loads(adopted) if adopted is not None else None;
-        }
-    }
     result: (uni.Module | None) = None;
     enclosing_closure = self._closure_opts;
     self._closure_opts = options;
@@ -297,7 +231,7 @@ impl JacCompiler._get_bytecode(
             file_path=full_target, target_program=actual_program, options=options
         );
         if result.gen.py_bytecode {
-            actual_program.hub_cache_stamp(full_target);
+            actual_program.hub.stamp(full_target);
             self._persist_module_cache(full_target, result, actual_program);
             if is_internal {
                 note_compiler_source_failure(full_target, '');
@@ -325,77 +259,6 @@ impl JacCompiler._get_bytecode(
     }
 }
 
-impl JacCompiler._adopt_kernel_compile(
-    full_target: str, program: JacProgram, options: CompileOptions
-) -> tuple[bool, (bytes | None)] {
-    compiled = active_host().kernel_compile(program, full_target, options);
-    if compiled is None {
-        return (False, None);
-    }
-    target = compiled.unit(full_target);
-    if target is None {
-        if compiled.analysis.errors {
-            return (True, None);
-        }
-        raise RuntimeError(
-            f"the native compiler kernel compiled {full_target} but returned no "
-            "unit for it and reported no error"
-        );
-    }
-    import from jaclang.compiler.driver.pass_driver { compile_progress }
-    adopted: (bytes | None) = None;
-    for unit in native_first(compiled.units) {
-        with compile_progress.track(unit.path) {
-            (bytecode, rejected) = assemble_jcir(unit.jcir, unit.path);
-            if bytecode is None {
-                if not unit.jcir and unit is not target {
-                    continue;
-                }
-                if rejected {
-                    program.errors_had.extend(rejected);
-                    return (True, None);
-                }
-                raise RuntimeError(
-                    "the native compiler kernel emitted no assemblable JCIR for "
-                    f"{unit.path}"
-                );
-            }
-            sections = unit_sections(unit, bytecode);
-            if unit.native_ir {
-                sections.update(
-                    self._adopt_native_unit(
-                        unit, program, options, sections.get(SEC_CTDEPS, b"")
-                    )
-                );
-            }
-            try {
-                write_module_cache(unit.path, bytecode, extra_sections=sections);
-            } except OSError {}
-            if unit is target {
-                if unit.native_ir and self._wants_native_engine(full_target, program) {
-                    import json;
-                    self._load_native_from_cache(
-                        full_target,
-                        program,
-                        json.loads(unit.interop) if unit.interop else None,
-                        options
-                    );
-                    sections = {
-                        sec: raw
-                        for (sec, raw) in sections.items()
-                        if sec not in (SEC_NBITCODE, SEC_NOBJ)
-                    };
-                }
-                self._restore_sections(full_target, program, sections);
-                adopted = bytecode;
-            } else {
-                program.hub.client_artifacts.pop(JacProgram.hub_key(unit.path), None);
-            }
-        }
-    }
-    return (True, adopted);
-}
-
 impl JacCompiler.native_entry_engine(
     full_target: str, target_program: JacProgram
 ) -> any {
@@ -403,69 +266,13 @@ impl JacCompiler.native_entry_engine(
     if self.get_bytecode(full_target=path, target_program=target_program) is None {
         return None;
     }
-    actual = self.product_program(path, target_program, execution=True);
+    actual = self.product_program(path, target_program);
     placed = summary_store(actual).get(os.path.abspath(path));
     if placed is None or placed.decided != 'native' {
         return None;
     }
     (engine, _callbacks) = self.get_native_interop_setup(path, target_program);
     return engine;
-}
-
-impl JacCompiler.kernel_native_entry(
-    full_target: str, target_program: JacProgram, options: (CompileOptions | None)
-) -> tuple[bool, any] {
-    path = JacProgram.hub_key(full_target);
-    if options is None and module_record(path, target_program) is not None {
-        return (False, None);
-    }
-    actual = self.selfhost.resolve(path, target_program, execution=True);
-    import from jaclang.project.kernel_compile { kernel_generates_native }
-    if actual.internal or not kernel_generates_native(actual, path) {
-        return (False, None);
-    }
-    compiled = actual;
-    if options is None {
-        self.get_bytecode(full_target=path, target_program=target_program);
-        compiled = self.product_program(path, target_program, execution=True);
-    } else {
-        self._adopt_kernel_compile(path, actual, options);
-    }
-    import from jaclang.compiler.placement.placement { summary_store }
-    placed = summary_store(compiled).get(os.path.abspath(path));
-    if placed is None or placed.decided != 'native' {
-        return (True, None);
-    }
-    carrier = compiled.hub.artifacts.get(path);
-    return (True, carrier.native_engine if carrier is not None else None);
-}
-
-impl JacCompiler._adopt_native_unit(
-    unit: UnitProducts,
-    program: JacProgram,
-    options: CompileOptions,
-    compile_deps: bytes
-) -> dict[int, bytes] {
-    registry = program.native_units();
-    ent = registry.adopt_lowered(
-        unit.path,
-        unit.native_ir,
-        unit.native_iface,
-        unit.native_layout,
-        unit.native_deps,
-        compile_deps,
-        options
-    );
-    if ent is None {
-        raise RuntimeError(
-            "the native compiler kernel lowered "
-            f"{unit.path} but its products could not be adopted: "
-            f"{registry.failures.get(
-                os.path.realpath(unit.path), 'no reason recorded'
-            )}"
-        );
-    }
-    return registry.product_sections(unit.path);
 }
 
 impl JacCompiler._wants_native_engine(full_target: str, program: JacProgram) -> bool {
@@ -482,8 +289,7 @@ impl JacCompiler._wants_native_engine(full_target: str, program: JacProgram) -> 
 impl JacCompiler._load_native_from_cache(
     full_target: str,
     target_program: JacProgram,
-    cached_interop: (dict[str, any] | None),
-    options: (CompileOptions | None) = None
+    cached_interop: (dict[str, any] | None)
 ) -> None {
     engine: ExecutionEngine | SharedNativeEngine | None = self._sealed_native_engine(
         full_target
@@ -491,9 +297,7 @@ impl JacCompiler._load_native_from_cache(
     if engine is None {
         import from jaclang.compiler.backends.native.link_plan { jit_engine_for_cached }
         engine = jit_engine_for_cached(
-            target_program,
-            full_target,
-            options or target_program.options or CompileOptions()
+            target_program, full_target, target_program.options or CompileOptions()
         );
     }
     if engine is None {
@@ -596,39 +400,45 @@ impl JacCompiler._restore_sections(
     }
 }
 
-impl JacCompiler._sealed_jir_data(full_target: str) -> (tuple[bytes, str] | None) {
-    import from pathlib { Path as _Path }
+impl JacCompiler._precompiled_location(
+    full_target: str
+) -> (tuple[str, str, str, str] | None) {
     norm_file = os.path.normpath(os.path.abspath(full_target));
     d = os.path.dirname(norm_file);
-    pyver = f"cpython-{sys.version_info.major}{sys.version_info.minor}";
-    while True {
-        bundle_dir = os.path.join(d, '_precompiled');
-        if os.path.isdir(bundle_dir) {
-            if _sealed.image_for_bundle_dir(bundle_dir) is None {
-                return None;
-            }
-            norm_root = os.path.normpath(d);
-            if not norm_file.startswith(norm_root + os.sep) {
-                return None;
-            }
-            rel_path = norm_file[len(norm_root) + 1:];
-            jir_path = os.path.join(
-                bundle_dir, pyver, os.path.splitext(rel_path)[0] + '.jir'
-            );
-            if os.path.isfile(jir_path) {
-                try {
-                    return (_Path(jir_path).read_bytes(), d);
-                } except OSError {
-                    return None;
-                }
-            }
-            return None;
-        }
+    while not os.path.isdir(os.path.join(d, '_precompiled')) {
         parent = os.path.dirname(d);
         if parent == d {
             return None;
         }
         d = parent;
+    }
+    if not norm_file.startswith(d + os.sep) {
+        return None;
+    }
+    rel_path = norm_file[len(d) + 1:];
+    bundle_dir = os.path.join(d, '_precompiled');
+    pyver = f"cpython-{sys.version_info.major}{sys.version_info.minor}";
+    jir_path = os.path.join(bundle_dir, pyver, os.path.splitext(rel_path)[0] + '.jir');
+    return (norm_file, d, bundle_dir, jir_path);
+}
+
+impl JacCompiler._sealed_jir_data(full_target: str) -> (tuple[bytes, str] | None) {
+    located = JacCompiler._precompiled_location(full_target);
+    if located is None {
+        return None;
+    }
+    (_, pkg_root, bundle_dir, jir_path) = located;
+    if not os.path.isfile(jir_path) {
+        return None;
+    }
+    if _sealed.image_for_bundle_dir(bundle_dir) is None {
+        return None;
+    }
+    import from pathlib { Path as _Path }
+    try {
+        return (_Path(jir_path).read_bytes(), pkg_root);
+    } except OSError {
+        return None;
     }
 }
 
@@ -647,112 +457,59 @@ impl JacCompiler._precompiled_jir_data(full_target: str) -> (tuple[bytes, str] |
     if rebuild_flag or no_precompile {
         return None;
     }
-    norm_file = os.path.normpath(os.path.abspath(full_target));
-    d = os.path.dirname(norm_file);
-    pyver = f"cpython-{sys.version_info.major}{sys.version_info.minor}";
-    while True {
-        bundle_dir = os.path.join(d, '_precompiled');
-        if os.path.isdir(bundle_dir) {
-            if not bundle_dir_allowed(bundle_dir) {
-                return None;
-            }
-            norm_root = os.path.normpath(d);
-            if not norm_file.startswith(norm_root + os.sep) {
-                return None;
-            }
-            rel_path = norm_file[len(norm_root) + 1:];
-            jir_path = os.path.join(
-                bundle_dir, pyver, os.path.splitext(rel_path)[0] + '.jir'
-            );
-            if not os.path.isfile(jir_path) {
-                return None;
-            }
-            try {
-                data = _Path(jir_path).read_bytes();
-                if precompiled_jir_matches_source(
-                    data, norm_file, package_root=norm_root
-                ) {
-                    return (data, norm_root);
-                }
-            } except Exception {}
-            return None;
-        }
-        parent = os.path.dirname(d);
-        if parent == d {
-            return None;
-        }
-        d = parent;
+    located = JacCompiler._precompiled_location(full_target);
+    if located is None {
+        return None;
     }
+    (norm_file, pkg_root, bundle_dir, jir_path) = located;
+    if not bundle_dir_allowed(bundle_dir) or not os.path.isfile(jir_path) {
+        return None;
+    }
+    try {
+        data = _Path(jir_path).read_bytes();
+        if precompiled_jir_matches_source(data, norm_file, package_root=pkg_root) {
+            return (data, pkg_root);
+        }
+    } except Exception {}
+    return None;
 }
 
 impl JacCompiler._get_precompiled_jir_bytecode(
-    full_target: str, allow_unsealed: bool = True
+    full_target: str
 ) -> (tuple[bytes, bytes] | None) {
-    import from pathlib { Path as _Path }
     (rebuild_flag, no_precompile) = cache_mode();
     if rebuild_flag or no_precompile {
         return None;
     }
-    norm_file = os.path.normpath(os.path.abspath(full_target));
-    d = os.path.dirname(norm_file);
-    pyver = f"cpython-{sys.version_info.major}{sys.version_info.minor}";
-    while True {
-        bundle_dir = os.path.join(d, '_precompiled');
-        if os.path.isdir(bundle_dir) {
-            if not bundle_dir_allowed(bundle_dir) {
-                break;
-            }
-            norm_root = os.path.normpath(d);
-            if not norm_file.startswith(norm_root + os.sep) {
-                break;
-            }
-            rel_path = norm_file[len(norm_root) + 1:];
-            jir_rel = os.path.splitext(rel_path)[0] + '.jir';
-            jir_path = os.path.join(bundle_dir, pyver, jir_rel);
-
-            sealed_img = _sealed.image_for_bundle_dir(bundle_dir);
-            if sealed_img is None and not allow_unsealed {
-                break;
-            }
-            if os.path.isfile(jir_path) {
-                served: (tuple[bytes, bytes] | None) = None;
-                try {
-                    jir_data = _Path(jir_path).read_bytes();
-                    trusted = (
-                        sealed_img is not None
-                        or (
-                            precompiled_jir_matches_source(
-                                jir_data, norm_file, package_root=norm_root
-                            )
-                        )
-                    );
-                    if trusted {
-                        bc = read_bytecode_only(jir_data);
-                        if bc is not None {
-                            _ct_raw = read_section_bytes(jir_data, SEC_CTDEPS);
-                            served = (
-                                patch_co_filenames_bytes(bc, PRECOMPILE_SENTINEL, d),
-                                absolutize_ct_deps_section(_ct_raw, norm_root)
-                                    if _ct_raw
-                                    else b"",
-
-                            );
-                        }
-                    }
-                } except Exception {}
-                if served is not None {
-                    return served;
-                }
-            }
-            break;
-        }
-        parent = os.path.dirname(d);
-        if parent == d {
-            break;
-        }
-        d = parent;
+    located = JacCompiler._precompiled_location(full_target);
+    if located is None {
+        return None;
     }
-    return None;
+    (norm_file, pkg_root, bundle_dir, jir_path) = located;
+    if not bundle_dir_allowed(bundle_dir) or not os.path.isfile(jir_path) {
+        return None;
+    }
+    import from pathlib { Path as _Path }
+    try {
+        jir_data = _Path(jir_path).read_bytes();
+        if _sealed.image_for_bundle_dir(bundle_dir) is None
+            and not precompiled_jir_matches_source(
+                jir_data, norm_file, package_root=pkg_root
+            ) {
+            return None;
+        }
+        bc = read_bytecode_only(jir_data);
+        if bc is None {
+            return None;
+        }
+        ct_raw = read_section_bytes(jir_data, SEC_CTDEPS);
+        return (
+            patch_co_filenames_bytes(bc, PRECOMPILE_SENTINEL, pkg_root),
+            absolutize_ct_deps_section(ct_raw, pkg_root) if ct_raw else b""
+        );
+    } except Exception {
+        return None;
+    }
 }
 
 impl JacCompiler._restore_native_clibs(
@@ -783,9 +540,7 @@ impl JacCompiler.enter_compile(ctx: SessionContext) -> CompileFrame {
         and not target_program.internal {
         self.ensure_stub_catalog();
     }
-    frame = HostCompileFrame(
-        nested=self._reentrant_depth > 0, depth_prev=self._reentrant_depth
-    );
+    frame = CompileFrame(depth_prev=self._reentrant_depth);
     self._reentrant_depth += 1;
     if frame.depth_prev == 0 {
         self._closure_opts = ctx.options;
@@ -804,67 +559,29 @@ impl JacCompiler.enter_compile(ctx: SessionContext) -> CompileFrame {
     frame.retain_selfhost = target_program.internal;
     if frame.retain_selfhost {
         self.selfhost.enter_execution();
-        import from jaclang.compiler.frontend.host { active_host, install_host }
-        session_host = active_host();
-        host_side = session_host.host_side();
-        if host_side is not session_host {
-            frame.session_host = session_host;
-            install_host(host_side);
-        }
     }
     return frame;
 }
 
-impl JacCompiler.assemble_python(program: JacProgram, module: uni.Module) {
-    require(program, module, CompilationProduct.BYTECODE);
-}
-
-impl JacCompiler.assemble_native(
-    program: JacProgram, module: uni.Module, checking: bool
-) {
-    import copy;
-    if not checking {
-        require(program, module, CompilationProduct.NATIVE_OBJECT);
-        return;
-    }
-    previous = program.options;
-    checked = copy.copy(previous);
-    checked.aot_mode = True;
-    checked.skip_native_engine = False;
-    program.options = checked;
-    try {
-        require(program, module, CompilationProduct.NATIVE_OBJECT);
-    } finally {
-        program.options = previous;
-    }
-}
-
 impl JacCompiler.leave_compile(ctx: SessionContext, frame: CompileFrame) {
-    self._reentrant_depth = max(self._reentrant_depth - 1, 0)
-        if isinstance(frame, HostCompileFrame)
-        else 0;
+    self._reentrant_depth = max(self._reentrant_depth - 1, 0);
     if self._reentrant_depth == 0 {
         self._closure_opts = None;
         if ctx.caller is not ctx.target {
-            self._release_compile_scratch(ctx.caller);
+            try {
+                ctx.caller.release_check_caches();
+            } except Exception {}
         }
     }
 }
 
 impl JacCompiler.finish_compile(frame: CompileFrame) {
-    if not isinstance(frame, HostCompileFrame) {
-        return;
-    }
     if frame.gc_prev is not None {
         import gc;
         gc.set_threshold(*frame.gc_prev);
     }
     if frame.retain_selfhost {
         self.selfhost.exit_execution();
-    }
-    if frame.session_host is not None {
-        import from jaclang.compiler.frontend.host { install_host }
-        install_host(frame.session_host);
     }
 }
 
@@ -933,14 +650,12 @@ impl JacCompiler._persist_native_unit(
         registry = actual_program.native_units();
         registry.record_module(result, actual_program.options);
         sections = registry.product_sections(full_target);
-        interop = interop_record(result);
-        if interop {
-            sections[SEC_INTEROP] = json.dumps(interop).encode('utf-8');
-        }
-        placement = placement_record(result, actual_program);
-        if placement {
-            sections[SEC_PLACEMENT] = placement.encode('utf-8');
-        }
+        boundary = UnitProducts(
+            path=full_target,
+            interop=interop_json(result),
+            placement=placement_record(result, actual_program)
+        );
+        sections.update(unit_sections(boundary, None));
         write_module_cache(full_target, None, extra_sections=sections);
     } except Exception as exc {
         import logging;
@@ -948,12 +663,6 @@ impl JacCompiler._persist_native_unit(
             f"Could not persist native products for {full_target}: {exc}", exc_info=True
         );
     }
-}
-
-impl JacCompiler._release_compile_scratch(target_program: JacProgram) -> None {
-    try {
-        target_program.release_check_caches();
-    } except Exception {}
 }
 
 impl JacCompiler.run_module(
@@ -976,7 +685,7 @@ impl JacCompiler.run_module(
         }
     }
     if registry is None {
-        plain = self._compile_pipeline(file_path, target_program, use_str, options);
+        plain = compile_module(self, target_program, file_path, options, use_str);
         if use_str is None {
             self._persist_native_unit(iface_target, plain, target_program);
         }
@@ -987,7 +696,7 @@ impl JacCompiler.run_module(
     registry.frame_push(iface_target);
     compiled: (uni.Module | None) = None;
     try {
-        compiled = self._compile_pipeline(file_path, target_program, use_str, options);
+        compiled = compile_module(self, target_program, file_path, options, use_str);
         try {
             registry.persist_after_compile(
                 iface_target, compiled, options, err_start, warn_start
@@ -999,25 +708,6 @@ impl JacCompiler.run_module(
     }
     assert compiled is not None;
     return compiled;
-}
-
-impl JacCompiler._compile_pipeline(
-    file_path: str,
-    actual_program: JacProgram,
-    use_str: (str | None) = None,
-    options: CompileOptions = CompileOptions()
-) -> uni.Module {
-    return compile_module(self, actual_program, file_path, options, use_str);
-}
-
-impl JacCompiler.build(
-    file_path: str, target_program: JacProgram, use_str: (str | None) = None
-) -> uni.Module {
-    actual_program = target_program;
-    mod_targ = self.compile(
-        file_path, actual_program, use_str, options=CompileOptions()
-    );
-    return mod_targ;
 }
 
 impl JacCompiler._prepare_tool_program(
@@ -1067,12 +757,11 @@ impl JacCompiler._format_program(
     if current_mod is None {
         return prog;
     }
-    import from jaclang.compiler.driver.pipeline { require }
-    require(
-        prog,
-        current_mod,
-        CompilationProduct.FORMAT_LINTFIX if auto_lint else CompilationProduct.FORMAT
-    );
+    import from jaclang.compiler.driver.pipeline { execute_passes }
+    passes = [CommentAttachPass, JacAutoLintPass, DocIRGenPass, JacFormatPass]
+        if auto_lint
+        else [CommentAttachPass, DocIRGenPass, JacFormatPass];
+    execute_passes(prog, current_mod, passes, cancel_token=prog.options.cancel_token);
     prog.reset_module_root(uni.ProgramModule(main_mod=current_mod));
     return prog;
 }
@@ -1083,8 +772,10 @@ impl JacCompiler.jac_file_linter(file_path: str) -> JacProgram {
     if current_mod is None {
         return prog;
     }
-    import from jaclang.compiler.driver.pipeline { require }
-    require(prog, current_mod, CompilationProduct.LINT);
+    import from jaclang.compiler.driver.pipeline { execute_passes }
+    execute_passes(
+        prog, current_mod, [JacLintCheckPass], cancel_token=prog.options.cancel_token
+    );
     prog.reset_module_root(uni.ProgramModule(main_mod=current_mod));
     return prog;
 }
@@ -1110,10 +801,6 @@ impl JacCompiler.ensure_client_codegen(
     }
     import from jaclang.compiler.driver.pipeline { require }
     return require(target_program, mod, CompilationProduct.CLIENT);
-}
-
-impl JacCompiler._cached_client_artifact(full_target: str) -> (ClientArtifact | None) {
-    return cached_client_artifact(full_target);
 }
 
 impl JacCompiler.last_client_artifact(
@@ -1172,10 +859,9 @@ impl JacCompiler._get_client_artifact(
     full_target = JacProgram.hub_key(full_target);
     actual_program = self.selfhost.resolve(full_target, target_program);
     previous = actual_program.hub.client_artifacts.get(full_target);
-    if previous is None {
-        previous = self._cached_client_artifact(full_target);
-    }
-    if previous is not None and not JacCompiler._client_deps_fresh(previous) {
+    stored = cached_client_artifact(full_target) if previous is None else None;
+    seen = previous if previous is not None else stored;
+    if seen is not None and not JacCompiler._client_deps_fresh(seen) {
         actual_program.invalidate_module(full_target);
     }
     ready = self.client_codegen_target(full_target, actual_program);
@@ -1196,44 +882,27 @@ impl JacCompiler._get_client_artifact(
         if not has_live_tree
         else None;
     if held is None and not has_live_tree {
-        held = self._cached_client_artifact(full_target);
+        held = stored if previous is None else cached_client_artifact(full_target);
     }
     if held is not None {
-        import from jaclang.compiler.backends.es.backends.registry {
-            resolve_active_backend
-        }
-        if (
-            held.framework == resolve_active_backend().name()
-            and JacCompiler._client_deps_fresh(held)
-        ) {
+        if client_artifact_current(held) {
             actual_program.hub.client_artifacts[full_target] = held;
             return held;
         }
         actual_program.hub.client_artifacts.pop(full_target, None);
     }
     mark = len(actual_program.errors_had);
-    if not has_live_tree and not actual_program.internal {
-        (handled, _) = self._adopt_kernel_compile(
-            full_target,
-            actual_program,
-            CompileOptions(
-                skip_native_engine=True,
-                client_source_root=actual_program.options.client_source_root
-            )
-        );
-        if len(actual_program.errors_had) > mark {
-            return None;
-        }
-        if handled {
-            return actual_program.hub.client_artifacts.get(full_target);
-        }
-    }
+    held_errors = len(actual_program.diags.owned_errors(full_target));
     compiled = self.compile(
         file_path=full_target,
         target_program=actual_program,
         options=CompileOptions(no_cgen=True)
     );
     if len(actual_program.errors_had) > mark {
+        if len(actual_program.diags.owned_errors(full_target)) > held_errors {
+            import from jaclang.compiler.driver.pipeline { mark_failed }
+            mark_failed(actual_program, compiled, CompilationProduct.CLIENT);
+        }
         return None;
     }
     if not self.ensure_client_codegen(compiled, actual_program) {
@@ -1255,8 +924,8 @@ impl JacCompiler.release_compile_state(target_program: JacProgram) -> None {
     owner = target_program.context_root or target_program;
     internal = self._selfhost.peek_program() if self._selfhost is not None else None;
     if self._reentrant_depth
-        or owner.scratch.compile_depth
-        or (internal is not None and internal.scratch.compile_depth) {
+        or owner.compile_depth
+        or (internal is not None and internal.compile_depth) {
         raise RuntimeError("Cannot release compiler state during compilation");
     }
     owner.release_compile_closure(collect=False, retain_stubs=False);
@@ -1327,75 +996,17 @@ impl cached_client_artifact(full_target: str) -> (ClientArtifact | None) {
     return client_artifact_from_bytes(raw);
 }
 
+impl client_artifact_current(artifact: ClientArtifact) -> bool {
+    return artifact.framework == resolve_active_backend().name()
+        and JacCompiler._client_deps_fresh(artifact);
+}
+
 impl cached_client_pulls(full_target: str) -> str {
     held = cached_client_artifact(full_target);
-    if held is None or not held.pulled {
-        return "";
-    }
-    import from jaclang.compiler.backends.es.backends.registry {
-        resolve_active_backend
-    }
-    if held.framework != resolve_active_backend().name()
-        or not JacCompiler._client_deps_fresh(held) {
+    if held is None or not held.pulled or not client_artifact_current(held) {
         return "";
     }
     return ",".join([str(index) for index in held.pulled]);
-}
-
-impl native_first(units: list[UnitProducts]) -> list[UnitProducts] {
-    by_path: dict[str, UnitProducts] = {os.path.realpath(u.path): u for u in units};
-    ordered: list[UnitProducts] = [];
-    placed: set[str] = set();
-    def place(unit: UnitProducts) {
-        real = os.path.realpath(unit.path);
-        if real in placed {
-            return;
-        }
-        placed.add(real);
-        for dep in unit.native_deps {
-            needed = by_path.get(os.path.realpath(dep));
-            if needed is not None {
-                place(needed);
-            }
-        }
-        ordered.append(unit);
-    }
-    for unit in units {
-        place(unit);
-    }
-    return ordered;
-}
-
-impl assemble_jcir(jcir: bytes, path: str) -> tuple[(bytes | None), list[Alert]] {
-    if not jcir {
-        return (None, []);
-    }
-    import from jaclang.compiler.backends.py.codegen_shim { compile_ir }
-    result = compile_ir(jcir);
-    if result.modules and not result.diags {
-        return (result.modules[0].bytecode, []);
-    }
-    import from jaclang.compiler.backends.py.jcir_bc_gen_pass { JcirBytecodeGenPass }
-    import from jaclang.compiler.frontend.diagnostics { E5043 }
-    import from jaclang.compiler.frontend.srcloc { Span }
-    import from jaclang.compiler.passes.context { Alert }
-    return (
-        None,
-        [
-            Alert(
-                msg=E5043.format_message(error=d.message),
-                loc=Span(
-                    mod_path=d.mod_path or path,
-                    first_line=d.first_line,
-                    last_line=d.last_line,
-                    col_start=d.col_start,
-                    col_end=d.col_end
-                ),
-                from_pass=JcirBytecodeGenPass,
-                code=E5043
-            ) for d in result.diags
-        ]
-    );
 }
 
 impl unit_sections(
@@ -1411,13 +1022,10 @@ impl unit_sections(
     if products.interop {
         sections[SEC_INTEROP] = products.interop.encode("utf-8");
     }
-    if products.client {
-        artifact = client_artifact_from_json(products.client);
-        if artifact is not None {
-            sections[SEC_CLIENT] = client_artifact_bytes(
-                stamp_client_artifact(artifact)
-            );
-        }
+    if products.client is not None {
+        sections[SEC_CLIENT] = client_artifact_bytes(
+            stamp_client_artifact(products.client)
+        );
     }
     if products.placement {
         sections[SEC_PLACEMENT] = products.placement.encode("utf-8");
@@ -1427,16 +1035,8 @@ impl unit_sections(
         sections[SEC_CTDEPS] = ct_deps_section(
             products.ct_file_deps,
             products.ct_body_deps,
-            definitions=definition_deps(products)
+            definitions=products.ct_def_deps
         );
-    }
-    if products.iface_jir {
-        import base64;
-        sections[SEC_IFACE] = base64.b64decode(products.iface_jir);
-        sections[SEC_PATH_ROOT] = JirPaths(
-            base_dir=os.path.dirname(os.path.realpath(products.path))
-        ).to_bytes();
-        sections[SEC_DEPS] = deps_section([DepRow(path=products.path, digest="")]);
     }
     return sections;
 }

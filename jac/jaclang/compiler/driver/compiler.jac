@@ -1,4 +1,3 @@
-import json;
 import marshal;
 import os;
 import sys;
@@ -19,24 +18,15 @@ def client_artifact_from_bytes(raw: bytes) -> (ClientArtifact | None);
 
 def cached_client_artifact(full_target: str) -> (ClientArtifact | None);
 
+def client_artifact_current(artifact: ClientArtifact) -> bool;
+
 def cached_client_pulls(full_target: str) -> str;
-
-def native_first(units: list[UnitProducts]) -> list[UnitProducts];
-
-def assemble_jcir(jcir: bytes, path: str) -> tuple[(bytes | None), list[Alert]];
 
 def unit_sections(
     products: UnitProducts, bytecode: (bytes | None)
 ) -> dict[int, bytes];
 
-obj HostCompileFrame(CompileFrame) {
-    has depth_prev: int = 0,
-        gc_prev: (tuple[int, int, int] | None) = None,
-        retain_selfhost: bool = False,
-        session_host: (HostServices | None) = None;
-}
-
-obj JacCompiler(SessionHooks) {
+obj JacCompiler {
     has _selfhost: (SelfHostCache | None) = None,
         _reentrant_depth: int = 0,
         _closure_opts: (CompileOptions | None) = None,
@@ -50,19 +40,11 @@ obj JacCompiler(SessionHooks) {
     def release_compile_state(target_program: JacProgram) -> None;
     def stub_catalog -> StubCatalog | None;
     def ensure_stub_catalog -> StubCatalog | None;
-    def product_program(
-        full_target: str, target_program: JacProgram, execution: bool = False
-    ) -> JacProgram;
-
+    def product_program(full_target: str, target_program: JacProgram) -> JacProgram;
     def get_native_interop_setup(
         full_target: str, target_program: JacProgram
     ) -> tuple[((object | None), (dict[(str, object)] | None))];
 
-    def get_native_layout(
-        full_target: str, target_program: JacProgram
-    ) -> (NativeModuleLayout | None);
-
-    static def _check_native_abi(layout: NativeModuleLayout, full_target: str) -> None;
     def get_bytecode(
         full_target: str, target_program: JacProgram, skip_analysis: bool = False
     ) -> (types.CodeType | None);
@@ -84,35 +66,18 @@ obj JacCompiler(SessionHooks) {
     ) -> (uni.Module | None);
 
     def ensure_client_codegen(mod: uni.Module, target_program: JacProgram) -> bool;
-    def _cached_client_artifact(full_target: str) -> (ClientArtifact | None);
     def last_client_artifact(
         full_target: str, target_program: JacProgram
     ) -> (ClientArtifact | None);
 
     static def _client_deps_fresh(artifact: ClientArtifact) -> bool;
     def _persist_client_artifact(full_target: str, artifact: ClientArtifact) -> None;
-    def _adopt_kernel_compile(
-        full_target: str, program: JacProgram, options: CompileOptions
-    ) -> tuple[bool, (bytes | None)];
-
     def _wants_native_engine(full_target: str, program: JacProgram) -> bool;
-    def kernel_native_entry(
-        full_target: str, target_program: JacProgram, options: (CompileOptions | None)
-    ) -> tuple[bool, any];
-
     def native_entry_engine(full_target: str, target_program: JacProgram) -> any;
-    def _adopt_native_unit(
-        unit: UnitProducts,
-        program: JacProgram,
-        options: CompileOptions,
-        compile_deps: bytes
-    ) -> dict[int, bytes];
-
     def _load_native_from_cache(
         full_target: str,
         target_program: JacProgram,
-        cached_interop: (dict[str, any] | None),
-        options: (CompileOptions | None) = None
+        cached_interop: (dict[str, any] | None)
     ) -> None;
 
     def _sealed_native_engine(full_target: str) -> (SharedNativeEngine | None);
@@ -123,8 +88,12 @@ obj JacCompiler(SessionHooks) {
         base_dir: str = ""
     ) -> None;
 
+    static def _precompiled_location(
+        full_target: str
+    ) -> (tuple[str, str, str, str] | None);
+
     def _get_precompiled_jir_bytecode(
-        full_target: str, allow_unsealed: bool = True
+        full_target: str
     ) -> (tuple[bytes, bytes] | None);
 
     def _sealed_jir_data(full_target: str) -> (tuple[bytes, str] | None);
@@ -141,7 +110,6 @@ obj JacCompiler(SessionHooks) {
         full_target: str, result: uni.Module, actual_program: JacProgram
     ) -> None;
 
-    def _release_compile_scratch(target_program: JacProgram) -> None;
     def compile(
         file_path: str,
         target_program: JacProgram,
@@ -150,8 +118,6 @@ obj JacCompiler(SessionHooks) {
     ) -> uni.Module;
 
     def enter_compile(ctx: SessionContext) -> CompileFrame;
-    def assemble_python(program: JacProgram, module: uni.Module);
-    def assemble_native(program: JacProgram, module: uni.Module, checking: bool);
     def leave_compile(ctx: SessionContext, frame: CompileFrame);
     def finish_compile(frame: CompileFrame);
     def check_crash(crash: Exception, file_path: str);
@@ -161,17 +127,6 @@ obj JacCompiler(SessionHooks) {
         target_program: JacProgram,
         use_str: (str | None),
         options: CompileOptions
-    ) -> uni.Module;
-
-    def _compile_pipeline(
-        file_path: str,
-        actual_program: JacProgram,
-        use_str: (str | None) = None,
-        options: CompileOptions = CompileOptions()
-    ) -> uni.Module;
-
-    def build(
-        file_path: str, target_program: JacProgram, use_str: (str | None) = None
     ) -> uni.Module;
 
     static def _prepare_tool_program(
