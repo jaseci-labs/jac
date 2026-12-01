@@ -537,7 +537,7 @@ impl _pod_log_lines(
 ) -> list[dict[str, any]] {
     out: list[dict[str, any]] = [];
     trace_short = trace_id.split("-")[0];
-    for raw in text.splitlines() {
+    for raw in text.split("\n") {
         (stamp, _, body) = raw.partition(" ");
         (head, _, frac) = stamp.rstrip("Z").partition(".");
         try {
@@ -553,7 +553,9 @@ impl _pod_log_lines(
             continue;
         }
         line = _parse_log_body(body, labels, str(ts_ns));
-        if trace_short and str(line["trace_id"] or "").split("-")[0] != trace_short {
+        if trace_short
+            and f"[trace={trace_short}]" not in body
+            and str(line["trace_id"] or "").split("-")[0] != trace_short {
             continue;
         }
         out.append(line);
