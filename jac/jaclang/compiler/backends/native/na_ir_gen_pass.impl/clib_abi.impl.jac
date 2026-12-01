@@ -403,7 +403,7 @@ impl NaIRGenPass._declare_clib_definitions -> None {
         self.scope.unbind_function(name);
         self.clib_extern_names.discard(name);
         self._clib_symbol_lib.pop(name, None);
-        self._maybe_declare_ability(decl, symbol=f"{name}.jac");
+        self._maybe_declare_ability(decl, symbol=native_body_symbol(name));
         jac_fn = self.scope.function(name);
         if isinstance(jac_fn, ir.Function) {
             jac_fn.linkage = "internal";

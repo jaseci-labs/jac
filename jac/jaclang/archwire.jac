@@ -1971,7 +1971,7 @@ graph import {
             | client.client_deps._resolve_client_framework
             | client.jac_client_compiler.JacClientCompiler._app_root
             | client.vite_bundler.ViteBundler._client_app_dir
-            | server.server._occ_policy { get_config },
+            | server.session.conflict_policy { get_config },
         cli.dispatch._discover_project_config
             | client.jac_client_compiler.JacClientCompiler._client_app_dir
             | client.vite_bundler.ViteBundler._get_client_dir { get_config },
@@ -5508,9 +5508,9 @@ graph import compiler {
         backends.es.esast_gen_pass.EsastGenPass.prepare { ClientManifest },
         backends.native.link_glue.inject_heap_accounting { HDR_TOTAL },
         backends.native.link_plan { JAC_ENTRY_SYMBOL, kernel_unit_path },
-        backends.native.link_plan.LinkPlan.plan_digest | pkg_paths.package_host_edge {
-            native_unit_identity
-        },
+        backends.native.link_plan.LinkPlan.plan_digest
+            | backends.native.na_ir_gen_pass.NaIRGenPass._exports_bare
+            | pkg_paths.package_host_edge { native_unit_identity },
         backends.native.link_plan._build_link_plan
             | backends.native.na_ir_gen_pass.NaIRGenPass._is_kernel_unit
             | driver.program.JacProgram.prefers_native_codespace {
@@ -5546,6 +5546,9 @@ graph import compiler {
             native_runtime_probe_name
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_test { native_test_symbol },
+        backends.native.na_ir_gen_pass.NaIRGenPass._declare_clib_definitions {
+            native_body_symbol
+        },
         backends.native.na_ir_gen_pass.NaIRGenPass._default_repr_fn { native_safe_sym },
         backends.native.na_ir_gen_pass.NaIRGenPass._demote_native_test {
             native_test_symbol
@@ -5596,7 +5599,8 @@ graph import compiler {
             | passes.layout_pass.record_interface_twins
             | types.types.ClassDetailsShared.same_class { bundled_stdlib_module_of },
         backends.native.na_ir_gen_pass.NaIRGenPass._maybe_declare_ability {
-            NativeModuleLayout
+            NativeModuleLayout,
+            native_body_symbol
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._native_imports
             | driver.program.JacProgram.stamp_boundary_facts {
@@ -5640,7 +5644,6 @@ graph import compiler {
         backends.native.na_ir_gen_pass.NaIRGenPass._symbol_for {
             native_def_symbol,
             native_symbol_name,
-            native_unit_identity,
             native_unit_spelling
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._sys_stream_of {
@@ -6232,6 +6235,9 @@ graph import compiler {
         passes.boundary_analysis_pass.BoundaryAnalysisPass._check_app_cycle { E5104 },
         passes.boundary_analysis_pass.BoundaryAnalysisPass._check_provider_pub {
             E5106
+        },
+        passes.boundary_analysis_pass.BoundaryAnalysisPass._register_client_bridged_import {
+            E2036
         },
         passes.boundary_analysis_pass.BoundaryAnalysisPass._reject_owned_type_import {
             E5108
@@ -13172,8 +13178,7 @@ graph import scale {
             | tests.deploy.test_database_intent
             | tests.microservices.test_binary_injector { ApiException },
         deploy.autoscale.keda_autoscaler.KEDAAutoscaler.watch_scale_targets { watch },
-        deploy.target.kubernetes.cluster_provider
-            | deploy.target.kubernetes.database_provisioner { client },
+        deploy.target.kubernetes.database_provisioner { client },
         deploy.target.kubernetes.kubernetes_target {
             ApiException,
             ConfigException,
@@ -13527,8 +13532,7 @@ graph import scale {
         DatabaseProvisioner
     }
     deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer
-        | tests.deploy.test_ingress_tls_preservation { IngressDeployer }
+        | tests.deploy.test_ingress_deployer { IngressDeployer }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -13552,7 +13556,6 @@ graph import scale {
             | tests.deploy.test_gateway_config_isolation
             | tests.deploy.test_http_activation_microservices
             | tests.deploy.test_ingress_deployer
-            | tests.deploy.test_ingress_tls_preservation
             | tests.deploy.test_memory_trigger_guard
             | tests.deploy.test_monitoring_switch
             | tests.deploy.test_ops_rbac
@@ -14031,7 +14034,6 @@ graph import scale {
         | deploy.autoscale.keda_autoscaler
         | deploy.target.deployment_target
         | deploy.target.factory
-        | deploy.target.kubernetes.cluster_provider
         | deploy.target.kubernetes.ingress
         | deploy.target.kubernetes.kubernetes_target
         | deploy.target.kubernetes.monitoring
@@ -14772,10 +14774,11 @@ graph import scale.deploy.target {
 }
 
 graph import scale.deploy.target.kubernetes {
-    cluster_provider ++> [
-        ingress { ClusterProvider },
-        utils.kubernetes_utils { AWSProvider, ClusterProvider, LocalProvider },
-    ]
+    cluster_provider ++> utils.kubernetes_utils {
+        AWSProvider,
+        ClusterProvider,
+        LocalProvider
+    }
     database_provisioner ++> target { DatabaseProvisioner }
     ingress ++> kubernetes_target { IngressDeployer }
     kubernetes_config ++> ingress
@@ -15533,6 +15536,7 @@ graph import server {
             ClientRequestNotSent
         },
         identity.policy | sv_client._http_spawn { request_sync },
+        settings.ServeSettings.warnings { IDLE_TIMEOUT },
         sv_client._http_call { post_stream_aware_sync },
     ]
     serving.coerce ++> endpoints.walkers { is_upload_type }
@@ -15592,7 +15596,7 @@ graph import server {
     ]
     session ++> outbox._writable_txn { Session }
     session --> [
-        server._run_function_with_occ { Session, transient_db_error },
+        server._run_function_with_occ { Session, conflict_policy, transient_db_error },
         shared_store.shared_store {
             conninfo_from_url,
             promotions_for,

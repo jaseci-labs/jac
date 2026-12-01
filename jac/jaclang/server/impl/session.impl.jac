@@ -248,6 +248,23 @@ impl transient_db_error(e: Exception) -> bool {
 }
 
 
+impl conflict_policy -> tuple[int, int] {
+    mode = "retry";
+    max_attempts = 5;
+    backoff_ms = 0;
+    try {
+        import from jaclang.project.config { get_config }
+        cfg = get_config();
+        if cfg is not None {
+            mode = str(cfg.serve.on_conflict).strip().lower();
+            max_attempts = cfg.serve.conflict_max_attempts;
+            backoff_ms = cfg.serve.conflict_backoff_ms;
+        }
+    } except Exception {}
+    return (1 if mode == "fail" else max(1, max_attempts), backoff_ms);
+}
+
+
 def _is_lock_timeout(e: Exception) -> bool;
 
 
@@ -357,6 +374,7 @@ impl Session.postinit -> None {
     self._ro_units = 0;
     self._ro_retry_raised = None;
     self._unit_stack = [];
+    self._rerun_threads = set();
     self._snapshot_reads = set();
     self._txn_gen = 0;
     self._foreign_refs = set();
@@ -575,8 +593,13 @@ impl Session.commit(anchor: (Anchor | None) = None) -> None {
                     and self._active_units == 0 {
                     self._dirty.pop(e.anchor_id, None);
                     self._ensure_txn();
-                    for row in self._store.load_full([e.anchor_id]).values() {
+                    refreshed = self._store.load_full([e.anchor_id]);
+                    for row in refreshed.values() {
                         self._materialize(row);
+                    }
+                    if e.anchor_id not in refreshed {
+                        self.__mem__.pop(e.anchor_id, None);
+                        self._rows.forget(e.anchor_id);
                     }
                 }
                 raise;
@@ -997,7 +1020,7 @@ impl Session._flush_locked(full: bool) -> None {
     }
     wrote = bool(unflushed or self._deleted);
     if unflushed {
-        rows = [self._serialize(u.anchor, u.stored) for u in unflushed];
+        rows = [self._serialize(u.anchor, u.stored, u.known) for u in unflushed];
         retyped = [
             row.id
             for row in rows
@@ -1092,7 +1115,9 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
             continue;
         }
         out.append(
-            UnflushedAnchor(anchor=anchor, stored=stored, hash=h, written=written)
+            UnflushedAnchor(
+                anchor=anchor, stored=stored, hash=h, known=known, written=written
+            )
         );
     }
     self._scan_safe = safe;
@@ -1101,7 +1126,9 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
 
 
 impl Session._serialize(
-    anchor: Anchor, stored: (dict[str, object] | None) = None
+    anchor: Anchor,
+    stored: (dict[str, object] | None) = None,
+    known: (RowState | None) = None
 ) -> AnchorRow {
     if stored is None {
         stored = Serializer.stored_form(anchor);
@@ -1142,7 +1169,10 @@ impl Session._serialize(
         arch_module=arch_module,
         fingerprint=fingerprint,
         root_id=anchor.root,
-        version=self._rows.write_version(row_id),
+        version=known.version
+            if known is not None
+            else self._rows.write_version(row_id),
+        expect_existing=known is not None,
         props=stored,
         src=src,
         dst=dst,
@@ -1391,29 +1421,69 @@ impl Session._leave_queue -> None {
 }
 
 impl Session.run_request(body: Callable) -> any {
-    attempt = 0;
-    while True {
-        try {
-            result = body();
-            self.commit();
-            return result;
-        } except Exception as e {
-            if (
-                self._store is not None
-                and (isinstance(e, WriteConflict) or _is_serialization_conflict(e))
-                and attempt < MAX_RETRIES
-            ) {
-                attempt += 1;
-                logger.info(
-                    "serialization conflict; re-running request "
-                    f"(attempt {attempt}/{MAX_RETRIES})"
-                );
-                self.abort();
-                continue;
-            }
-            self.abort();
-            raise;
+    import asyncio;
+    import time;
+    thread = threading.get_ident();
+    if self._active_units > 0 or thread in self._rerun_threads {
+        return body();
+    }
+    import from jaclang { JacRuntimeInterface as JacRI }
+    (attempts, backoff_ms) = conflict_policy();
+    ctx = JacRI.get_context();
+    owner = ctx if ctx.mem is self else None;
+    before = owner.pending_effects if owner is not None else [];
+    queued = len(before);
+    def forget_effects {
+        if owner is not None {
+            start = queued if owner.pending_effects is before else 0;
+            del owner.pending_effects[start:];
         }
+    }
+    try {
+        asyncio.get_running_loop();
+        waits = False;
+    } except RuntimeError {
+        waits = True;
+    }
+    attempt = 0;
+    self._rerun_threads.add(thread);
+    try {
+        while True {
+            attempt += 1;
+            try {
+                result = body();
+                self.commit();
+                return result;
+            } except Exception as e {
+                if attempt >= attempts
+                    or self._store is None
+                    or not (isinstance(e, WriteConflict) or transient_db_error(e)) {
+                    raise;
+                }
+                self.abort();
+                forget_effects();
+                logger.info(
+                    f"conflict; re-running the unit (attempt {attempt + 1}/{attempts}"
+                    f"{', after its turn' if waits else ', at once on an event loop'})"
+                );
+            }
+            if waits {
+                if backoff_ms > 0 {
+                    time.sleep(backoff_ms * attempt / 1000.0);
+                }
+                self.wait_turn();
+            }
+        }
+    } except BaseException {
+        try {
+            self.abort();
+            forget_effects();
+        } finally {
+            self._leave_queue();
+        }
+        raise;
+    } finally {
+        self._rerun_threads.discard(thread);
     }
 }
 

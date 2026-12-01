@@ -40,7 +40,8 @@ import from jaclang.server.settings {
     LockoutSettings,
     PasswordSettings,
     ServeConfigError,
-    ServeSettings
+    ServeSettings,
+    TimeoutSettings
 }
 
 
@@ -628,6 +629,35 @@ test "an untrusted proxy makes the login limit per identity, and the server says
     with patch(target, return_value=False) {
         assert ServeSettings().warnings() == [];
     }
+}
+
+
+test "a service behind the gateway warns when its keep-alive is too short" {
+    cases: list[tuple[str, str, float, bool]] = [
+        ("service, short", "svc", 10.0, True),
+        ("service, equal", "svc", 30.0, True),
+        ("service, default", "svc", 65.0, False),
+        ("gateway", "__gateway__", 10.0, False),
+        ("standalone", "", 10.0, False)
+    ];
+    failures: list[str] = [];
+    with patch(ServeSettings.__module__ + '.in_cluster', return_value=False) {
+        for (name, service, keepalive, warns) in cases {
+            with patch.dict(os.environ) {
+                os.environ.pop('JAC_SV_NAME', None);
+                if service {
+                    os.environ['JAC_SV_NAME'] = service;
+                }
+                settings = ServeSettings(timeouts=TimeoutSettings(keepalive=keepalive));
+                warned = settings.warnings();
+            }
+            named = any('JAC_SERVE_KEEPALIVE_TIMEOUT' in w for w in warned);
+            if named != warns {
+                failures.append(f"{name}: got {warned!r}");
+            }
+        }
+    }
+    assert not failures , "\n".join(failures);
 }
 
 
