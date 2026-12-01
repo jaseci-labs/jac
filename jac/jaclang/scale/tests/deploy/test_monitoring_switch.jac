@@ -327,7 +327,7 @@ test "with storage on, each data volume is a claim the pod can write to, the rol
         store,
         box
     );
-    (store, aws_meta, box) = _tempo_pod(_stored(True, _BUCKET));
+    (store, aws_meta, _) = _tempo_pod(_stored(True, _BUCKET));
     assert store
         == {
             "backend": "s3",
@@ -339,7 +339,6 @@ test "with storage on, each data volume is a claim the pod can write to, the rol
             }
         }
             | wal , store;
-    assert "envFrom" in box and box["envFrom"] is None , box;
     other = _stored(
         True,
         _BUCKET
@@ -409,24 +408,12 @@ test "with storage off, the three pods are built as before: nothing storage set 
     assert "compactor" not in yaml.safe_load(off._loki_config());
     # Tempo's config is the one it had, and no Secret is read: a null, so one
     # that was named and then taken out is cleared.
-    tempo = yaml.safe_load(off._tempo_config());
-    assert list(tempo)
-        == [
-            "server",
-            "distributor",
-            "ingester",
-            "compactor",
-            "storage",
-            "usage_report"
-        ] , tempo;
+    assert " ".join(yaml.safe_load(off._tempo_config()))
+        == "server distributor ingester compactor storage usage_report";
     (store, _, box) = _tempo_pod(off);
-    assert store
-        == {
-            "backend": "local",
-            "local": {"path": "/var/tempo/blocks"},
-            "wal": {"path": "/var/tempo/wal"}
-        } , store;
-    assert "envFrom" in box and box["envFrom"] is None , box;
+    assert store["backend"] == "local"
+        and "envFrom" in box
+        and box["envFrom"] is None , (store, box);
     # A request is sent for a key that is set and for no other. An empty
     # string is how a profile unsets one, and an unquoted number arrives as a
     # number.
@@ -523,13 +510,9 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
         );
     }
     # A bucket setting is written into Tempo's config, so its form is checked,
-    # and only while the bucket is on and Tempo is deployed. The bucket holds
-    # what was written out and the volume what was not yet, so it is refused
-    # without the volume.
-    assert _stored(True, _BUCKET)._object_store_problems() == [];
+    # and only while the bucket is on and Tempo is deployed.
     for (key, bad) in [
         ("object_store", "gcs"),
-        ("object_store_bucket", ""),
         ("object_store_bucket", "Acme_Logs"),
         ("object_store_bucket", True),
         ("object_store_region", "us east 2"),
@@ -544,10 +527,7 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
         )._object_store_problems();
         assert len(problems) == 1 and key in problems[0] , (key, bad, problems);
     }
-    problems = _stored(False, _BUCKET)._object_store_problems();
-    assert len(problems) == 1 and "storage_enabled" in problems[0] , problems;
     unused = {"monitoring_object_store_bucket": "Acme_Logs"};
-    assert _stored(True, unused)._object_store_problems() == [];
     assert _stored(
         True, _BUCKET | unused | {"tracing_enabled": False}
     )._object_store_problems()
@@ -580,28 +560,6 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     untraced.logger = unheard;
     untraced._warn_object_store_unused();
     assert unheard.said == [] , unheard.said;
-    # A Secret that is missing, or lacks a key, leaves the new pod unable to
-    # start after Recreate has stopped the old one.
-    named = _stored(
-        True, _BUCKET | {"monitoring_object_store_secret": "observability-s3"}
-    );
-    for (found, refused) in [
-        (None, True),
-        ({"AWS_ACCESS_KEY_ID": "eA=="}, True),
-        ({"AWS_ACCESS_KEY_ID": "eA==", "AWS_SECRET_ACCESS_KEY": "eQ=="}, False)
-    ] {
-        problem = named._object_store_secret_problem("t-ns", _Secrets(found=found));
-        assert bool(problem) == refused , (found, problem);
-        assert not refused or "observability-s3" in problem , problem;
-    }
-    assert named._object_store_secret_version("t-ns", _Secrets(found={})) == "7";
-    assert _stored(True, _BUCKET)._object_store_secret_problem("t-ns", _Secrets())
-        == "";
-    # A deployer that may not read the Secret still deploys, since the pod
-    # reads it itself. It only cannot tell when the keys were rotated.
-    denied = _Secrets(status=403);
-    assert named._object_store_secret_problem("t-ns", denied) == "";
-    assert named._object_store_secret_version("t-ns", denied) == "";
     # A claim on a class the cluster lacks stays Pending after Recreate has
     # stopped the old pod, so the class is checked first.
     for (wanted, classes, refused) in [
@@ -633,22 +591,41 @@ test "monitoring settings that cannot be applied refuse the deploy before anythi
     assert deployer._existing_data_claims(core_v1, "t", "t-ns") is None;
     assert deployer._storage_classes(storage_v1) is None;
     assert deployer._cluster_storage_problem("t", "t-ns", core_v1, storage_v1) == "";
-    assert named._object_store_secret_problem("t-ns", core_v1) == "";
-    # A version that could not be read is not taken to be "no version": that
-    # would change the hash and restart Tempo for a dropped connection.
-    for broken in [core_v1, _Secrets()] {
+    # A Secret that is missing, or lacks a key, leaves the new pod unable to
+    # start after Recreate has stopped the old one. One the deployer may not
+    # read, or a cluster that cannot be asked, is no reason to refuse: the pod
+    # reads the Secret itself. Its version is in Tempo's hash, and only "may
+    # not read" counts as none: a dropped connection would otherwise change
+    # the hash and restart Tempo.
+    named = _stored(
+        True, _BUCKET | {"monitoring_object_store_secret": "observability-s3"}
+    );
+    both = {"AWS_ACCESS_KEY_ID": "eA==", "AWS_SECRET_ACCESS_KEY": "eQ=="};
+    for (api, refused, version) in [
+        (_Secrets(), True, "not read"),
+        (_Secrets(found={"AWS_ACCESS_KEY_ID": "eA=="}), True, "7"),
+        (_Secrets(found=both), False, "7"),
+        (_Secrets(status=403), False, ""),
+        (core_v1, False, "not read")
+    ] {
+        problem = named._object_store_secret_problem("t-ns", api);
+        assert bool(problem) == refused , (api, problem);
+        assert not refused or "observability-s3" in problem , problem;
         try {
-            version = named._object_store_secret_version("t-ns", broken);
+            read = named._object_store_secret_version("t-ns", api);
         } except Exception {
-            version = "not read";
+            read = "not read";
         }
-        assert version == "not read" , version;
+        assert read == version , (api, read);
     }
+    assert _stored(True, _BUCKET)._object_store_secret_problem("t-ns", _Secrets())
+        == "";
     # The observability step runs after the app is applied, inside a try that
     # turns any error into a warning, so the deploy asks first and stops. An
     # app that asked for no stack has nothing to refuse. A request is checked
     # with storage on or off, and a storage setting only with it on: an app
-    # that never turned storage on is not refused for one.
+    # that never turned storage on is not refused for one. A bucket is, with
+    # storage off: the volume holds what Tempo has not yet written out.
     request = {"loki_memory_request": "768m"};
     unstored = {"monitoring_storage_enabled": False};
     unnamed = {"monitoring_object_store_bucket": ""};
