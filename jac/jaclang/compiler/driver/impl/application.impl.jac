@@ -865,8 +865,15 @@ impl _prepare_revision(
     current = _client_inventory(`root, client_dirs, client_files)
         if client
         else _inventory(inventory_root, inputs=True);
+
+    seen = dict(current);
+    for path in inventory {
+        if path not in seen and os.path.isfile(path) {
+            seen[path] = compute_content_sha256(path);
+        }
+    }
     if (not client and current != inventory)
-        or any(current.get(path) != digest for (path, digest) in inventory.items())
+        or any(seen.get(path) != digest for (path, digest) in inventory.items())
         or any(current.get(path, '') != digest for (path, digest) in read.items())
         or any(
             ct_dep_digest(path, with_annexes=True) != digest
