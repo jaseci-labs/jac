@@ -71,7 +71,10 @@ obj JacCompiler {
     ) -> (ClientArtifact | None);
 
     static def _client_deps_fresh(artifact: ClientArtifact) -> bool;
-    def _persist_client_artifact(full_target: str, artifact: ClientArtifact) -> None;
+    def _persist_client_artifact(
+        full_target: str, artifact: ClientArtifact, actual_program: JacProgram
+    ) -> None;
+
     def _wants_native_engine(full_target: str, program: JacProgram) -> bool;
     def native_entry_engine(full_target: str, target_program: JacProgram) -> any;
     def _load_native_from_cache(
