@@ -194,11 +194,12 @@ obj _Provider {
         );
     }
 
-    # Pings LiteLLM drops; late, one ping, then text 0.8s in, past a 0.5s read_timeout.
+    # Pings LiteLLM drops. Late: a ping at 0.3s, then text at 0.65s, past a 0.5s
+    # read_timeout but within 0.5s of the ping, so a ping must not restart the clock.
     def pings(late: bool) -> any {
         ping = b'event: ping\ndata: {"type": "ping"}\n\n';
         text = b'data: {"type": "content_block_delta", "delta": {"text": "x"}}\n\n';
-        frames = [(0.3, ping), (0.5, text)] if late else [(0.1, ping)] * 30;
+        frames = [(0.3, ping), (0.35, text)] if late else [(0.1, ping)] * 30;
         try {
             for (gap, event) in frames {
                 time.sleep(gap);
@@ -246,9 +247,14 @@ def _nap -> str {
 }
 
 
-def _read_slowly(model: Model, fake: _Provider) -> str {
+def _read_slowly(model: Model, fake: _Provider, tools: bool = False) -> str {
+    stream = model.dispatch_streaming_with_tools(
+        mk_run(stream=True, tools=[_nap]), [], False
+    )
+        if tools
+        else model.dispatch_streaming(mk_run(stream=True));
     try {
-        for _piece in model.dispatch_streaming(mk_run(stream=True)) {
+        for _piece in stream {
             time.sleep(0.3);
         }
     } finally {
@@ -272,7 +278,8 @@ async def _aread_slowly(model: Model, fake: _Provider) -> str {
 
 
 """Run one row: `call` sends a request, `forced` one with a forced tool_choice,
-`stream`/`astream` read a stream slowly, `tool` runs a tool loop on a MockLLM."""
+`stream`/`astream`/`toolstream` read a stream slowly, `tool` runs a tool loop on a
+MockLLM."""
 def _run_row(mode: str, budget: float, fake: _Provider) -> str {
     if mode == "tool" {
         llm = MockLLM(outputs=[call("_nap"), say("done")], timeout=budget);
@@ -292,8 +299,10 @@ def _run_row(mode: str, budget: float, fake: _Provider) -> str {
         with mock.patch("litellm.acompletion", fake.acompletion) {
             if mode == "astream" {
                 got = _outcome(lambda { asyncio.run(_aread_slowly(model, fake)); });
-            } elif mode == "stream" {
-                got = _outcome(lambda { _read_slowly(model, fake); });
+            } elif mode in ("stream", "toolstream") {
+                got = _outcome(
+                    lambda { _read_slowly(model, fake, mode == "toolstream"); }
+                );
             } elif mode == "forced" {
                 got = _outcome(lambda { model.dispatch_no_streaming(forced).output; });
             } else {
@@ -345,6 +354,13 @@ test "one deadline covers everything a call does" {
         (
             "text after read_timeout is a stall",
             "stream",
+            30.0,
+            [late_text, chunks],
+            "read to the end"
+        ),
+        (
+            "pings stall a tool-loop stream",
+            "toolstream",
             30.0,
             [late_text, chunks],
             "read to the end"
