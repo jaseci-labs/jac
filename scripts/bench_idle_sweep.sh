@@ -92,7 +92,7 @@ def held(port: int) -> dict[str, int] {
 
 async def burst(base: str) -> int {
     calls = [raw_forward("GET", base + "/echo", {}, b"", 10) for _ in range(16)];
-    res: list[any] = await asyncio.gather(*calls);
+    res: any = await asyncio.gather(*calls);
     ok = 0;
     for r in res {
         if r is not None and r[0] == 200 {
