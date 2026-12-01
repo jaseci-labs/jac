@@ -7,58 +7,58 @@ codespace, and produces a project whose bare `jac run` resolves to the natural
 action for that kind. Every kind of the KIND_SPECS table is covered here."""
 
 import os;
-import shutil;
 import tempfile;
 import from pathlib { Path }
 import from jaclang.cli.commands { project }
 import from jaclang.project.config { JacConfig }
 import from jaclang.project.kinds { plan_app_run }
-import from jaclang.project.app_kinds { is_valid_kind, kind_entry }
+import from jaclang.project.app_kinds { VALID_KINDS, is_valid_kind, kind_entry }
 import from jaclang.project.template_registry { initialize_template_registry }
 
-glob _tmp_dirs: list[str] = [],
-     _orig_cwd: str = os.getcwd();
+glob _orig_cwd: str = os.getcwd();
 
-"""Scaffold a project of `kind` in a throwaway dir; return its project path."""
-def _scaffold(kind: str) -> Path {
+"""Create a project named `app` inside `folder` and return create's exit code.
+An empty `kind` leaves the choice to create's default."""
+def _create(folder: str, kind: str = "") -> int {
     initialize_template_registry();
-    d = tempfile.mkdtemp(prefix="jaccreate_");
-    _tmp_dirs.append(d);
-    os.chdir(d);
-    # Scaffold only — create-time dep install needs network and is not under test.
-    rc = project.create(name="app", kind=kind, force=True, `skip=True);
-    os.chdir(_orig_cwd);
-    assert rc == 0 , f"create --kind {kind} returned {rc}";
-    return Path(d) / "app";
+    os.chdir(folder);
+    try {
+        # Scaffold only — create-time dep install needs network and is not under test.
+        return project.create(name="app", kind=kind, force=True, `skip=True);
+    } finally {
+        os.chdir(_orig_cwd);
+    }
 }
 
-def _cleanup {
-    os.chdir(_orig_cwd);
-    for d in _tmp_dirs {
-        shutil.rmtree(d, ignore_errors=True);
+"""What a fresh `kind` scaffold in `folder` looks like: whether create succeeded,
+the kind stamped in jac.toml, its entry file, and how the config and the run
+planner see the project."""
+def _scaffold_view(folder: Path, kind: str, entry_file: str) -> dict[str, any] {
+    folder.mkdir();
+    if _create(str(folder), kind) != 0 {
+        return {"created": False};
     }
-    _tmp_dirs.clear();
-}
-
-"""A scaffolded project stamps its kind, lays its entry file, and round-trips
-through the run planner to the expected action."""
-def _assert_kind(kind: str, entry_name: str, action: str) {
-    proj = _scaffold(kind);
-    toml = (proj / "jac.toml").read_text();
-    assert f'kind = "{kind}"' in toml , f"[project] kind not stamped for {kind}";
-    if entry_name {
-        assert (proj / entry_name).exists() , f"entry {entry_name} missing for {kind}";
-    }
+    proj = folder / "app";
+    stamped = kind or "cli";
     cfg = JacConfig.discover(start_path=proj);
-    assert cfg is not None;
-    assert not cfg.is_workspace , f"{kind} scaffold is a single-app project";
-    assert cfg.project.kind == kind;
+    if cfg is None {
+        return {"created": True, "config found": False};
+    }
     app = cfg.resolve_app("");
-    assert app.implicit and app.kind == kind;
     plan = plan_app_run(cfg, str(proj), app);
-    assert plan is not None , f"no run plan for {kind}";
-    assert plan.action == action , f"{kind}: expected {action}, got {plan.action}";
-    assert plan.app == "" , "an implicit app plans without an app name";
+    return {
+        "created": True,
+        "kind stamped": f'kind = "{stamped}"' in (proj / "jac.toml").read_text(),
+        "entry file": (proj / entry_file).exists(),
+        "kind_entry": kind_entry(stamped) + ".jac",
+        "valid kind": is_valid_kind(stamped),
+        "workspace": cfg.is_workspace,
+        "project kind": cfg.project.kind,
+        "implicit app": app.implicit,
+        "app kind": app.kind,
+        "run action": plan.action if plan else None,
+        "planned app name": plan.app if plan else None
+    };
 }
 
 test "create --awetiny preserves the workspace and renames the project" {
@@ -97,132 +97,91 @@ test "create --awetiny preserves the workspace and renames the project" {
     }
 }
 
-test "create --awetiny rejects conflicting scaffold selectors" {
+test "create rejects an unknown kind and conflicting scaffold selectors" {
+    assert not is_valid_kind("nope");
+    with tempfile.TemporaryDirectory() as folder {
+        assert _create(folder, "not-a-kind") != 0 , "unknown kind should fail";
+    }
     assert project.create(awetiny=True, awesome=True, `skip=True) == 1;
     assert project.create(awetiny=True, kind="cli", `skip=True) == 1;
     assert project.create(awetiny=True, use="custom", `skip=True) == 1;
     assert project.create(awetiny=True, app="mobile", `skip=True) == 1;
 }
 
-test "create --kind cli" {
-    _assert_kind("cli", "main.jac", "execute");
-    _cleanup();
-}
-
-test "create --kind cli-native" {
-    _assert_kind("cli-native", "main.jac", "execute");
-    _cleanup();
-}
-
-test "create --kind native-binary" {
-    _assert_kind("native-binary", "main.jac", "execute");
-    _cleanup();
-}
-
-test "create --kind native-lib" {
-    _assert_kind("native-lib", "main.jac", "build");
-    _cleanup();
-}
-
-test "create --kind service" {
-    _assert_kind("service", "main.jac", "serve");
-    _cleanup();
-}
-
-test "create --kind service-mesh" {
-    _assert_kind("service-mesh", "main.jac", "serve");
-    _cleanup();
-}
-
-test "create --kind py-package" {
-    _assert_kind("py-package", "lib.jac", "build");
-    _cleanup();
-}
-
-test "create --kind js-package" {
-    _assert_kind("js-package", "lib.jac", "build");
-    _cleanup();
-}
-
-test "create --kind web-app" {
-    _assert_kind("web-app", "main.jac", "serve");
-    _cleanup();
-}
-
-test "create --kind web-static" {
-    _assert_kind("web-static", "main.jac", "serve");
-    _cleanup();
-}
-
-test "create --kind desktop" {
-    _assert_kind("desktop", "main.jac", "serve");
-    _cleanup();
+test "create stamps each kind (cli by default), lays its entry file and plans its run action" {
+    want = {
+        "": ("main.jac", "execute"),
+        "cli": ("main.jac", "execute"),
+        "cli-native": ("main.jac", "execute"),
+        "native-binary": ("main.jac", "execute"),
+        "native-lib": ("main.jac", "build"),
+        "service": ("main.jac", "serve"),
+        "service-mesh": ("main.jac", "serve"),
+        "py-package": ("lib.jac", "build"),
+        "js-package": ("lib.jac", "build"),
+        "web-app": ("main.jac", "serve"),
+        "web-static": ("main.jac", "serve"),
+        "desktop": ("main.jac", "serve"),
+        "mobile": ("main.jac", "serve")
+    };
+    assert sorted(
+        [
+            kind
+            for kind in want
+            if kind
+        ]
+    )
+        == sorted(VALID_KINDS) , "every kind has a row";
+    wrong: dict[str, any] = {};
+    with tempfile.TemporaryDirectory() as folder {
+        for (kind, row) in want.items() {
+            (entry_file, action) = row;
+            stamped = kind or "cli";
+            expected = {
+                "created": True,
+                "kind stamped": True,
+                "entry file": True,
+                "kind_entry": entry_file,
+                "valid kind": True,
+                "workspace": False,
+                "project kind": stamped,
+                "implicit app": True,
+                "app kind": stamped,
+                "run action": action,
+                "planned app name": ""
+            };
+            got = _scaffold_view(Path(folder) / (kind or "default"), kind, entry_file);
+            if got != expected {
+                wrong[kind or "(default)"] = got;
+            }
+        }
+    }
+    assert not wrong , wrong;
 }
 
 test "create --kind mobile scaffolds a single-app mobUI project" {
-    proj = _scaffold("mobile");
-    toml = (proj / "jac.toml").read_text();
-    assert "[apps." not in toml , "a single-app scaffold uses the [project] sugar";
-    assert 'kind = "mobile"' in toml;
-    assert (proj / "main.jac").exists();
-    assert (proj / "theme.jac").exists();
-    assert (proj / "screens" / "Home.jac").exists();
-    cfg = JacConfig.discover(start_path=proj);
-    assert cfg is not None;
-    assert not cfg.is_workspace;
-    assert cfg.project.kind == "mobile";
-    app = cfg.resolve_app("");
-    assert app.implicit;
-    assert app.kind == "mobile";
-    assert app.ui() == "mobui" , "a mobile app is mobUI by kind alone";
-    assert not hasattr(app, "client") and not hasattr(app, "client_kind") , (
-        "the scaffolded app carries no client axis"
-    );
-    assert "client =" not in toml and "client_kind" not in toml , (
-        "the scaffold writes no client / client_kind keys"
-    );
-    plan = plan_app_run(cfg, str(proj), app);
-    assert plan.action == "serve" , f"mobile: expected serve, got {plan.action}";
-    assert plan.app == "" , "an implicit app runs without an app positional";
-    assert "client" not in plan.flags , "the plan carries no client flag";
-    assert plan.spec.ui == "mobui";
-    assert plan.command_line() == "jac run main.jac --dev" , plan.command_line();
-    assert plan.build_line() == "jac build" , plan.build_line();
-    assert plan.entry_path.endswith("main.jac") , plan.entry_path;
-    _cleanup();
-}
-
-test "bare create defaults to cli kind" {
-    initialize_template_registry();
-    d = tempfile.mkdtemp(prefix="jaccreate_");
-    _tmp_dirs.append(d);
-    os.chdir(d);
-    rc = project.create(name="app", force=True, `skip=True);
-    os.chdir(_orig_cwd);
-    assert rc == 0;
-    toml = (Path(d) / "app" / "jac.toml").read_text();
-    assert 'kind = "cli"' in toml;
-    _cleanup();
-}
-
-test "create rejects an unknown kind" {
-    initialize_template_registry();
-    d = tempfile.mkdtemp(prefix="jaccreate_");
-    _tmp_dirs.append(d);
-    os.chdir(d);
-    rc = project.create(name="app", kind="not-a-kind", force=True);
-    os.chdir(_orig_cwd);
-    assert rc != 0 , "unknown kind should fail";
-    _cleanup();
-}
-
-test "kind_entry matches the scaffolded entry-point" {
-    assert kind_entry("cli") == "main";
-    assert kind_entry("cli-native") == "main";
-    assert kind_entry("service") == "main";
-    assert kind_entry("mobile") == "main";
-    assert is_valid_kind("cli");
-    assert is_valid_kind("service");
-    assert is_valid_kind("mobile");
-    assert not is_valid_kind("nope");
+    with tempfile.TemporaryDirectory() as folder {
+        assert _create(folder, "mobile") == 0;
+        proj = Path(folder) / "app";
+        toml = (proj / "jac.toml").read_text();
+        assert "[apps." not in toml , "a single-app scaffold uses the [project] sugar";
+        assert (proj / "theme.jac").exists();
+        assert (proj / "screens" / "Home.jac").exists();
+        cfg = JacConfig.discover(start_path=proj);
+        assert cfg is not None;
+        app = cfg.resolve_app("");
+        assert app.ui() == "mobui" , "a mobile app is mobUI by kind alone";
+        assert not hasattr(app, "client") and not hasattr(app, "client_kind") , (
+            "the scaffolded app carries no client axis"
+        );
+        assert "client =" not in toml and "client_kind" not in toml , (
+            "the scaffold writes no client / client_kind keys"
+        );
+        plan = plan_app_run(cfg, str(proj), app);
+        assert "client" not in plan.flags , "the plan carries no client flag";
+        assert plan.spec.ui == "mobui";
+        assert plan.command_line() == "jac run main.jac --dev" , plan.command_line();
+        assert plan.build_line() == "jac build" , plan.build_line();
+        assert plan.entry_path.endswith("main.jac") , plan.entry_path;
+    }
 }
