@@ -15,19 +15,55 @@ import from jaclang.cli.mcp.mode {
     DEFAULT_MODE
 }
 
-# ── Server Tests ──
-test "server creation with defaults" {
-    server = JacMcpServer();
-    assert server.transport == "stdio";
-    assert server.port == 3001;
-    assert server.host == "127.0.0.1";
+
+"""True when `result` is a dict holding every key of `spec`, each equal to
+its spec value, or an instance of it when the value is a type (`object`
+only requires the key)."""
+def meets(result: any, spec: dict[str, any]) -> bool {
+    if not isinstance(result, dict) {
+        return False;
+    }
+    for (key, want) in spec.items() {
+        if key not in result {
+            return False;
+        }
+        if isinstance(want, type) {
+            if not isinstance(result[key], want) {
+                return False;
+            }
+        } elif result[key] != want {
+            return False;
+        }
+    }
+    return True;
 }
 
-test "server creation with custom config" {
-    server = JacMcpServer(transport="sse", port=8080, host="0.0.0.0");
-    assert server.transport == "sse";
-    assert server.port == 8080;
-    assert server.host == "0.0.0.0";
+"""The rows whose result does not meet its spec, as {label: result}. A row is
+(name, args, spec) and `call(name, args)` produces its result."""
+def off_spec(
+    call: Callable[[str, any], any], rows: dict[str, tuple[str, any, dict[str, any]]]
+) -> dict[str, any] {
+    bad: dict[str, any] = {};
+    for (label, row) in rows.items() {
+        (name, args, spec) = row;
+        result = call(name, args);
+        if not meets(result, spec) {
+            bad[label] = result;
+        }
+    }
+    return bad;
+}
+
+# ── Server Tests ──
+test "server keeps its transport, port and host, defaulting to stdio on 127.0.0.1:3001" {
+    got = [
+        (s.transport, s.port, s.host)
+        for s in [
+            JacMcpServer(),
+            JacMcpServer(transport="sse", port=8080, host="0.0.0.0")
+        ]
+    ];
+    assert got == [("stdio", 3001, "127.0.0.1"), ("sse", 8080, "0.0.0.0")] , got;
 }
 
 # ── Protocol Engine Tests (stdlib MCP, no external deps) ──
@@ -208,19 +244,22 @@ test "get config schema" {
 }
 
 # ── Resource Provider Tests ──
-test "index creates resources" {
+test "the resource index lists the grammar, guide and examples resources" {
     rp = ResourceProvider();
     rp.index_resources();
-    resources = rp.list_resources();
-    assert len(resources) > 0;
-}
-
-test "grammar spec exists" {
-    rp = ResourceProvider();
-    rp.index_resources();
-    resources = rp.list_resources();
-    uris = [r["uri"] for r in resources];
-    assert "jac://grammar/spec" in uris;
+    uris = {r["uri"] for r in rp.list_resources()};
+    missing = [
+        uri
+        for uri in [
+            "jac://grammar/spec",
+            "jac://grammar/tokens",
+            "jac://guide/jac-core-cheatsheet",
+            "jac://guide/jac-walker-patterns",
+            "jac://examples/index"
+        ]
+        if uri not in uris
+    ];
+    assert not missing , missing;
 }
 
 test "grammar spec content" {
@@ -229,23 +268,6 @@ test "grammar spec content" {
     content = rp.read_resource("jac://grammar/spec");
     assert content;
     assert "module" in content.lower() or "::=" in content;
-}
-
-test "grammar tokens exists" {
-    rp = ResourceProvider();
-    rp.index_resources();
-    resources = rp.list_resources();
-    uris = [r["uri"] for r in resources];
-    assert "jac://grammar/tokens" in uris;
-}
-
-test "guide resources exist" {
-    rp = ResourceProvider();
-    rp.index_resources();
-    resources = rp.list_resources();
-    uris = [r["uri"] for r in resources];
-    assert "jac://guide/jac-core-cheatsheet" in uris;
-    assert "jac://guide/jac-walker-patterns" in uris;
 }
 
 test "guide resource content" {
@@ -285,14 +307,6 @@ test "the pitfalls guide teaches only endpoint forms and annotations the toolcha
         }
     }
     assert not found , "\n".join(found);
-}
-
-test "examples index exists" {
-    rp = ResourceProvider();
-    rp.index_resources();
-    resources = rp.list_resources();
-    uris = [r["uri"] for r in resources];
-    assert "jac://examples/index" in uris;
 }
 
 test "examples index content" {
@@ -349,77 +363,114 @@ test "example category readable" {
 }
 
 # ── Tool Provider Tests ──
-test "list tools returns tools" {
-    tp = ToolProvider();
-    tools = tp.list_tools();
-    assert len(tools) > 0;
-}
-
-test "all tools have required fields" {
-    tp = ToolProvider();
-    tools = tp.list_tools();
-    for tool in tools {
-        assert "name" in tool;
-        assert "description" in tool;
-        assert "inputSchema" in tool;
-    }
-}
-
-test "tool names" {
-    tp = ToolProvider();
-    tools = tp.list_tools();
+test "every tool lists a name, description and input schema; the core tools are listed" {
+    tools = ToolProvider().list_tools();
+    unshaped = [
+        t
+        for t in tools
+        if not ("name" in t and "description" in t and "inputSchema" in t)
+    ];
     names = [t["name"] for t in tools];
-    assert "validate_jac" in names;
-    assert "check_syntax" in names;
-    assert "format_jac" in names;
-    assert "py_to_jac" in names;
-    assert "explain_error" in names;
-    assert "list_examples" in names;
-    assert "get_example" in names;
-    assert "search_docs" in names;
-    assert "get_ast" in names;
-    assert "lint_jac" in names;
-    assert "jac_to_py" in names;
-    assert "jac_to_js" in names;
-    assert "run_jac" in names;
-    assert "graph_visualize" in names;
-    assert "list_commands" in names;
-    assert "get_command" in names;
-    assert "execute_command" in names;
-    assert "understand_jac_and_jaseci" in names;
-    assert "get_resource" in names;
+    missing = [
+        name
+        for name in [
+            "validate_jac",
+            "check_syntax",
+            "format_jac",
+            "py_to_jac",
+            "explain_error",
+            "list_examples",
+            "get_example",
+            "search_docs",
+            "get_ast",
+            "lint_jac",
+            "jac_to_py",
+            "jac_to_js",
+            "run_jac",
+            "graph_visualize",
+            "list_commands",
+            "get_command",
+            "execute_command",
+            "understand_jac_and_jaseci",
+            "get_resource"
+        ]
+        if name not in names
+    ];
+    assert tools and not unshaped and not missing , (unshaped, missing);
 }
 
-test "explain error unexpected token" {
+test "each tool call returns its result keys, or an error for bad input" {
     tp = ToolProvider();
-    result = tp.call_tool(
-        "explain_error", {"error_message": "unexpected token 'class'"}
+    bad = off_spec(
+        lambda (tool: str, args: any) { tp.call_tool(tool, args); },
+        {
+            "explain_error: unexpected token": (
+                "explain_error",
+                {"error_message": "unexpected token 'class'"},
+                {"explanation": object, "suggestion": object}
+            ),
+            "explain_error: undefined name": (
+                "explain_error",
+                {"error_message": "name 'foo' is not defined"},
+                {"explanation": object}
+            ),
+            "explain_error: type mismatch": (
+                "explain_error",
+                {"error_message": "type mismatch: expected int, got str"},
+                {"explanation": object}
+            ),
+            "list_examples": ("list_examples", {}, {"examples": list}),
+            "search_docs": ("search_docs", {"query": "walker node"}, {"results": list}),
+            "get_ast": (
+                "get_ast",
+                {"code": _VALID_JAC},
+                {"ast": object, "valid": object}
+            ),
+            "lint_jac": ("lint_jac", {"code": _VALID_JAC}, {"violations": list}),
+            "lint_jac auto_fix": (
+                "lint_jac",
+                {"code": _VALID_JAC, "auto_fix": True},
+                {"violations": object, "fixed_code": object, "changed": object}
+            ),
+            "jac_to_py": (
+                "jac_to_py",
+                {"code": _VALID_JAC},
+                {"python_code": object, "warnings": object}
+            ),
+            "jac_to_js": (
+                "jac_to_js",
+                {"code": _CLIENT_JAC},
+                {"js_code": object, "warnings": object}
+            ),
+            "graph_visualize": (
+                "graph_visualize",
+                {"code": _GRAPH_JAC},
+                {"graph": str}
+            ),
+            # bad input is an error, not a crash
+            "unknown tool": ("nonexistent_tool", {}, {"error": object}),
+            "validate_jac without code": ("validate_jac", {}, {"error": object}),
+            "get_ast without code": ("get_ast", {}, {"error": object}),
+            "lint_jac without code": ("lint_jac", {}, {"error": object}),
+            "run_jac without code": ("run_jac", {}, {"error": object}),
+            "graph_visualize without code": ("graph_visualize", {}, {"error": object}),
+            "get_command unknown": (
+                "get_command",
+                {"name": "nonexistent_cmd"},
+                {"error": object}
+            ),
+            "get_command without name": ("get_command", {}, {"error": object})
+        }
     );
-    assert "explanation" in result;
-    assert "suggestion" in result;
+    assert not bad , bad;
 }
 
-test "explain error undefined name" {
+# run_jac starts a `jac` process, so broken code is an exit code or, where
+# no `jac` is on PATH, an error
+test "run jac invalid code" {
     tp = ToolProvider();
-    result = tp.call_tool(
-        "explain_error", {"error_message": "name 'foo' is not defined"}
-    );
-    assert "explanation" in result;
-}
-
-test "explain error type mismatch" {
-    tp = ToolProvider();
-    result = tp.call_tool(
-        "explain_error", {"error_message": "type mismatch: expected int, got str"}
-    );
-    assert "explanation" in result;
-}
-
-test "list examples returns results" {
-    tp = ToolProvider();
-    result = tp.call_tool("list_examples", {});
-    assert "examples" in result;
-    assert isinstance(result["examples"], list);
+    result = tp.call_tool("run_jac", {"code": "this @@@ is broken"});
+    assert "exit_code" in result or "error" in result;
 }
 
 test "list examples returns results when repo root is None (PyPI install)" {
@@ -450,33 +501,66 @@ test "list examples returns results when repo root is None (PyPI install)" {
     }
 }
 
-test "unknown tool returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("nonexistent_tool", {});
-    assert "error" in result;
-}
-
-test "missing required arg returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("validate_jac", {});
-    assert "error" in result;
-}
-
-test "search docs" {
-    tp = ToolProvider();
-    result = tp.call_tool("search_docs", {"query": "walker node"});
-    assert "results" in result;
-    assert isinstance(result["results"], list);
-}
-
 # ── Compiler Bridge Tests ──
-test "parse valid code" {
-    result = CompilerBridge.parse_snippet("obj Foo { has x: int = 5; }");
-    assert isinstance(result, dict);
-    assert "valid" in result;
-    assert "errors" in result;
-    assert result["valid"] == True;
-    assert len(result["errors"]) == 0;
+test "each compiler bridge call returns its result keys" {
+    bad = off_spec(
+        lambda (method: str, args: any) { getattr(CompilerBridge, method)(*args); },
+        {
+            "parse_snippet valid code": (
+                "parse_snippet",
+                [_VALID_JAC],
+                {"valid": True, "errors": []}
+            ),
+            "parse_snippet empty code": ("parse_snippet", [""], {}),
+            "format_snippet": ("format_snippet", [_VALID_JAC], {"formatted": object}),
+            "py_to_jac": (
+                "py_to_jac",
+                ["x = 5\nprint(x)"],
+                {"jac_code": object, "warnings": object}
+            ),
+            "lint_snippet": (
+                "lint_snippet",
+                [_VALID_JAC],
+                {"violations": list, "changed": object}
+            ),
+            "lint_snippet auto_fix": (
+                "lint_snippet",
+                [_VALID_JAC, True],
+                {"violations": object, "fixed_code": object, "changed": object}
+            ),
+            "jac_to_py": (
+                "jac_to_py",
+                [_VALID_JAC],
+                {"python_code": str, "warnings": object}
+            ),
+            "jac_to_py broken code": (
+                "jac_to_py",
+                ["this @@@ is broken"],
+                {"python_code": ""}
+            ),
+            "jac_to_js": (
+                "jac_to_js",
+                [_CLIENT_JAC],
+                {"js_code": str, "warnings": object}
+            ),
+            "graph_viz_snippet dot": (
+                "graph_viz_snippet",
+                [_GRAPH_JAC],
+                {"graph": str}
+            ),
+            "graph_viz_snippet mermaid": (
+                "graph_viz_snippet",
+                [_GRAPH_JAC, "mermaid"],
+                {"graph": str}
+            ),
+            "create_project without a name": (
+                "create_project",
+                [""],
+                {"success": False, "error": object}
+            )
+        }
+    );
+    assert not bad , bad;
 }
 
 test "parse invalid code" {
@@ -497,11 +581,6 @@ test "parse errors have correct line and col" {
     assert len(err["message"]) > 0;
     assert isinstance(err["line"], int);
     assert isinstance(err["col"], int);
-}
-
-test "parse empty code" {
-    result = CompilerBridge.parse_snippet("");
-    assert isinstance(result, dict);
 }
 
 test "input size limit" {
@@ -536,105 +615,71 @@ test "get ast invalid code" {
     assert len(result.get("errors", [])) > 0;
 }
 
-test "format valid code" {
-    result = CompilerBridge.format_snippet("obj Foo { has x: int = 5; }");
-    assert isinstance(result, dict);
-    assert "formatted" in result;
-}
-
-test "py to jac basic" {
-    result = CompilerBridge.py_to_jac("x = 5\nprint(x)");
-    assert isinstance(result, dict);
-    assert "jac_code" in result;
-    assert "warnings" in result;
-}
-
 # ── Prompt Provider Tests ──
-test "list prompts returns prompts" {
-    pp = PromptProvider();
-    prompts = pp.list_prompts();
-    assert len(prompts) > 0;
-}
-
-test "all prompts have required fields" {
-    pp = PromptProvider();
-    prompts = pp.list_prompts();
-    for prompt in prompts {
-        assert "name" in prompt;
-        assert "description" in prompt;
-        assert "arguments" in prompt;
-    }
-}
-
-test "prompt names" {
-    pp = PromptProvider();
-    prompts = pp.list_prompts();
+test "every prompt lists a name, description and arguments; the core prompts are listed" {
+    prompts = PromptProvider().list_prompts();
+    unshaped = [
+        p
+        for p in prompts
+        if not ("name" in p and "description" in p and "arguments" in p)
+    ];
     names = [p["name"] for p in prompts];
-    assert "write_module" in names;
-    assert "write_impl" in names;
-    assert "write_walker" in names;
-    assert "write_node" in names;
-    assert "write_test" in names;
-    assert "write_ability" in names;
-    assert "debug_error" in names;
-    assert "fix_type_error" in names;
-    assert "migrate_python" in names;
+    missing = [
+        name
+        for name in [
+            "write_module",
+            "write_impl",
+            "write_walker",
+            "write_node",
+            "write_test",
+            "write_ability",
+            "debug_error",
+            "fix_type_error",
+            "migrate_python"
+        ]
+        if name not in names
+    ];
+    assert prompts and not unshaped and not missing , (unshaped, missing);
 }
 
-test "write module returns messages" {
+test "each prompt opens with the assistant and puts its arguments in the user message" {
     pp = PromptProvider();
-    result = pp.get_prompt(
-        "write_module", {"name": "my_module", "purpose": "manage user data"}
-    );
-    assert "messages" in result;
-    assert len(result["messages"]) > 0;
-    assert result["messages"][0]["role"] == "assistant";
-    assert result["messages"][1]["role"] == "user";
-    assert "my_module" in result["messages"][1]["content"];
-}
-
-test "write module with impl" {
-    pp = PromptProvider();
-    result = pp.get_prompt(
-        "write_module",
-        {"name": "calc", "purpose": "basic calculations", "has_impl": "true"}
-    );
-    content = result["messages"][1]["content"];
-    assert "impl" in content.lower();
-}
-
-test "write walker returns messages" {
-    pp = PromptProvider();
-    result = pp.get_prompt(
-        "write_walker",
-        {
-            "name": "data_collector",
-            "purpose": "collect data from graph nodes",
-            "node_types": "DataNode, SummaryNode"
+    want = {
+        "write_module": (
+            {"name": "my_module", "purpose": "manage user data"},
+            "my_module"
+        ),
+        "write_module with impl": (
+            {"name": "calc", "purpose": "basic calculations", "has_impl": "true"},
+            "impl"
+        ),
+        "write_walker": (
+            {
+                "name": "data_collector",
+                "purpose": "collect data from graph nodes",
+                "node_types": "DataNode, SummaryNode"
+            },
+            "data_collector"
+        ),
+        "debug_error": (
+            {"error_output": "unexpected token", "code": "class Foo:"},
+            "Jac"
+        ),
+        "migrate_python": (
+            {"python_code": "class Foo:\n    def __init__(self):\n        self.x = 5"},
+            "class Foo"
+        )
+    };
+    bad: dict[str, any] = {};
+    for (label, row) in want.items() {
+        (args, text) = row;
+        msgs = pp.get_prompt(label.split(" ")[0], args)["messages"];
+        roles = [m["role"] for m in msgs[:2]];
+        if roles != ["assistant", "user"] or text not in msgs[1]["content"] {
+            bad[label] = (roles, msgs[1]["content"][:200] if len(msgs) > 1 else None);
         }
-    );
-    assert "messages" in result;
-    assert "data_collector" in result["messages"][1]["content"];
-}
-
-test "debug error includes context" {
-    pp = PromptProvider();
-    result = pp.get_prompt(
-        "debug_error", {"error_output": "unexpected token", "code": "class Foo:"}
-    );
-    content = result["messages"][1]["content"];
-    assert "Jac" in content;
-}
-
-test "migrate python returns messages" {
-    pp = PromptProvider();
-    result = pp.get_prompt(
-        "migrate_python",
-        {"python_code": "class Foo:\n    def __init__(self):\n        self.x = 5"}
-    );
-    assert "messages" in result;
-    content = result["messages"][1]["content"];
-    assert "class Foo" in content;
+    }
+    assert not bad , bad;
 }
 
 test "unknown prompt returns error" {
@@ -685,34 +730,23 @@ def _run_mcp_cmd(
     return captured[0];
 }
 
-test "jac.toml values override CLI defaults for all three fields" {
-    # User ran `jac mcp` with no explicit args (all CLI defaults).
-    kw = _run_mcp_cmd(_MCP_TOML_CFG);
-    assert kw["transport"] == "streamable-http" , "jac.toml transport should override CLI default";
-    assert kw["port"] == 9000 , "jac.toml port should override CLI default";
-    assert kw["host"] == "0.0.0.0" , "jac.toml host should override CLI default";
-}
-
-test "explicit CLI args take priority over jac.toml for all three fields" {
-    # User ran `jac mcp --transport sse --port 8080 --host 10.0.0.1`.
-    kw = _run_mcp_cmd(_MCP_TOML_CFG, transport="sse", port=8080, host="10.0.0.1");
-    assert kw["transport"] == "sse" , "explicit CLI --transport must win over jac.toml";
-    assert kw["port"] == 8080 , "explicit CLI --port must win over jac.toml";
-    assert kw["host"] == "10.0.0.1" , "explicit CLI --host must win over jac.toml";
-}
-
-test "CLI defaults used when jac.toml has no mcp section" {
-    kw = _run_mcp_cmd({});
-    assert kw["transport"] == "stdio";
-    assert kw["port"] == 3001;
-    assert kw["host"] == "127.0.0.1";
-}
-
-test "CLI defaults used when no jac.toml is present" {
-    kw = _run_mcp_cmd(None);
-    assert kw["transport"] == "stdio";
-    assert kw["port"] == 3001;
-    assert kw["host"] == "127.0.0.1";
+test "explicit CLI args beat jac.toml, which beats the CLI defaults" {
+    # (jac.toml [mcp] section, explicit CLI args) -> (transport, port, host)
+    rows = [
+        (_MCP_TOML_CFG, {}, ("streamable-http", 9000, "0.0.0.0")),
+        (
+            _MCP_TOML_CFG,
+            {"transport": "sse", "port": 8080, "host": "10.0.0.1"},
+            ("sse", 8080, "10.0.0.1")
+        ),
+        ({}, {}, ("stdio", 3001, "127.0.0.1")),  # no [mcp] section
+        (None, {}, ("stdio", 3001, "127.0.0.1"))  # no jac.toml
+    ];
+    got = [
+        (kw["transport"], kw["port"], kw["host"])
+        for kw in [_run_mcp_cmd(cfg, **cli) for (cfg, cli, _) in rows]
+    ];
+    assert got == [want for (_, _, want) in rows] , got;
 }
 
 test "all prompt messages use only MCP-valid roles" {
@@ -785,40 +819,6 @@ test "knowledge map guide URIs all resolve" {
 glob _VALID_JAC = "obj Foo { has x: int = 5; }",
      _GRAPH_JAC = "node A { has val: int = 1; }\nwith entry { a = A(val=1); root ++> a; }",
      _CLIENT_JAC = "def:pub greet(name: str) -> str { return name; }";
-
-test "lint snippet clean code" {
-    result = CompilerBridge.lint_snippet(_VALID_JAC);
-    assert "violations" in result;
-    assert "changed" in result;
-    assert isinstance(result["violations"], list);
-}
-
-test "lint snippet auto fix" {
-    result = CompilerBridge.lint_snippet(_VALID_JAC, auto_fix=True);
-    assert "violations" in result;
-    assert "fixed_code" in result;
-    assert "changed" in result;
-}
-
-test "jac to py produces python" {
-    result = CompilerBridge.jac_to_py(_VALID_JAC);
-    assert "python_code" in result;
-    assert "warnings" in result;
-    assert isinstance(result["python_code"], str);
-}
-
-test "jac to py invalid code" {
-    result = CompilerBridge.jac_to_py("this @@@ is broken");
-    assert "python_code" in result;
-    assert result["python_code"] == "";
-}
-
-test "jac to js client code shape" {
-    result = CompilerBridge.jac_to_js(_CLIENT_JAC);
-    assert "js_code" in result;
-    assert "warnings" in result;
-    assert isinstance(result["js_code"], str);
-}
 
 test "run snippet prints hello" {
     result = CompilerBridge.run_snippet("with entry { print(\"hello\"); }");
@@ -913,18 +913,6 @@ test "run snippet large stderr is truncated" {
     assert "truncated" in result["stderr"];
 }
 
-test "graph viz snippet dot format" {
-    result = CompilerBridge.graph_viz_snippet(_GRAPH_JAC);
-    assert "graph" in result;
-    assert isinstance(result["graph"], str);
-}
-
-test "graph viz snippet mermaid format" {
-    result = CompilerBridge.graph_viz_snippet(_GRAPH_JAC, format="mermaid");
-    assert "graph" in result;
-    assert isinstance(result["graph"], str);
-}
-
 test "list templates has cli" {
     result = CompilerBridge.list_templates();
     assert "templates" in result;
@@ -935,12 +923,6 @@ test "list templates has cli" {
         assert "name" in t;
         assert "description" in t;
     }
-}
-
-test "create project empty name returns error" {
-    result = CompilerBridge.create_project("");
-    assert not result["success"];
-    assert "error" in result;
 }
 
 test "create project default template" {
@@ -957,54 +939,6 @@ test "create project default template" {
 }
 
 # ── Tool Provider — New Tool Tests ──
-test "get ast via tool" {
-    tp = ToolProvider();
-    result = tp.call_tool("get_ast", {"code": _VALID_JAC});
-    assert "ast" in result;
-    assert "valid" in result;
-}
-
-test "get ast missing code returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("get_ast", {});
-    assert "error" in result;
-}
-
-test "lint jac via tool" {
-    tp = ToolProvider();
-    result = tp.call_tool("lint_jac", {"code": _VALID_JAC});
-    assert "violations" in result;
-    assert isinstance(result["violations"], list);
-}
-
-test "lint jac auto fix via tool" {
-    tp = ToolProvider();
-    result = tp.call_tool("lint_jac", {"code": _VALID_JAC, "auto_fix": True});
-    assert "violations" in result;
-    assert "fixed_code" in result;
-    assert "changed" in result;
-}
-
-test "lint jac missing code returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("lint_jac", {});
-    assert "error" in result;
-}
-
-test "jac to py via tool" {
-    tp = ToolProvider();
-    result = tp.call_tool("jac_to_py", {"code": _VALID_JAC});
-    assert "python_code" in result;
-    assert "warnings" in result;
-}
-
-test "jac to js via tool" {
-    tp = ToolProvider();
-    result = tp.call_tool("jac_to_js", {"code": _CLIENT_JAC});
-    assert "js_code" in result;
-    assert "warnings" in result;
-}
-
 test "run jac prints output" {
     tp = ToolProvider();
     result = tp.call_tool(
@@ -1016,31 +950,6 @@ test "run jac prints output" {
     assert "hello world" in result["stdout"];
 }
 
-test "run jac invalid code" {
-    tp = ToolProvider();
-    result = tp.call_tool("run_jac", {"code": "this @@@ is broken"});
-    assert "exit_code" in result or "error" in result;
-}
-
-test "run jac missing code returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("run_jac", {});
-    assert "error" in result;
-}
-
-test "graph visualize returns dot" {
-    tp = ToolProvider();
-    result = tp.call_tool("graph_visualize", {"code": _GRAPH_JAC});
-    assert "graph" in result;
-    assert isinstance(result["graph"], str);
-}
-
-test "graph visualize missing code returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("graph_visualize", {});
-    assert "error" in result;
-}
-
 test "get command returns full args" {
     tp = ToolProvider();
     result = tp.call_tool("get_command", {"name": "run"});
@@ -1049,18 +958,6 @@ test "get command returns full args" {
     assert "args" in result;
     assert isinstance(result["args"], list);
     assert len(result["args"]) > 0;
-}
-
-test "get command unknown returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("get_command", {"name": "nonexistent_cmd"});
-    assert "error" in result;
-}
-
-test "get command missing name returns error" {
-    tp = ToolProvider();
-    result = tp.call_tool("get_command", {});
-    assert "error" in result;
 }
 
 test "understand returns knowledge map with key sections and guide URIs" {
