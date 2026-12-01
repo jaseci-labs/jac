@@ -762,27 +762,22 @@ glob _PROBE_VAR: contextvars.ContextVar = contextvars.ContextVar(
 
 
 def _ctx_probe -> str {
-    return _PROBE_VAR.get();
-}
-
-
-def _id_probe -> str {
     return f"{_PROBE_VAR.get()}|{current_tool_call_id()}";
 }
 
 
-async def _id_probe_async -> str {
-    return f"{_PROBE_VAR.get()}|{current_tool_call_id()}";
+async def _ctx_probe_async -> str {
+    return _ctx_probe();
 }
 
 
-def _id_probe_nested -> str {
+def _ctx_probe_nested -> str {
     inner = list(
         dispatch_batch(
-            [MockToolCall(tool=_id_probe, args={}, call_id="inner").to_tool_call()]
+            [MockToolCall(tool=_ctx_probe, args={}, call_id="inner").to_tool_call()]
         )
     );
-    return f"{inner[0][1].content}>{_PROBE_VAR.get()}|{current_tool_call_id()}";
+    return f"{inner[0][1].content}>{_ctx_probe()}";
 }
 
 
@@ -801,22 +796,22 @@ test "tools observe the caller's contextvars and their own call id on every disp
     # nested dispatch must hand the outer id back.
     sync = "caller-value|{}";
     cases: list[tuple[str, list[tuple[any, str, any]], dict[str, str]]] = [
-        ("inline", [(_id_probe, "c1", None)], {"c1": sync.format("c1")}),
-        ("inline async", [(_id_probe_async, "c1", None)], {"c1": sync.format("c1")}),
+        ("inline", [(_ctx_probe, "c1", None)], {"c1": sync.format("c1")}),
+        ("inline async", [(_ctx_probe_async, "c1", None)], {"c1": sync.format("c1")}),
         (
             "pool",
-            [(_id_probe, "c1", None), (_id_probe, "c2", None)],
+            [(_ctx_probe, "c1", None), (_ctx_probe, "c2", None)],
             {"c1": sync.format("c1"), "c2": sync.format("c2")}
         ),
         (
             "pool async",
-            [(_id_probe_async, "c1", None), (_id_probe_async, "c2", None)],
+            [(_ctx_probe_async, "c1", None), (_ctx_probe_async, "c2", None)],
             {"c1": sync.format("c1"), "c2": sync.format("c2")}
         ),
-        ("timeout thread", [(_id_probe, "c1", 5.0)], {"c1": sync.format("c1")}),
+        ("timeout thread", [(_ctx_probe, "c1", 5.0)], {"c1": sync.format("c1")}),
         (
             "nested dispatch",
-            [(_id_probe_nested, "outer", None)],
+            [(_ctx_probe_nested, "outer", None)],
             {"outer": f"{sync.format('inner')}>{sync.format('outer')}"}
         )
     ];
@@ -844,7 +839,7 @@ test "concurrent callers do not observe each other's context" {
     # caller's.
     def _ctx_setter -> str {
         _PROBE_VAR.set("mutated-by-tool");
-        return _PROBE_VAR.get();
+        return _ctx_probe();
     }
     def _one_caller(tag: str) -> list[any] {
         token = _PROBE_VAR.set(tag);
@@ -867,7 +862,7 @@ test "concurrent callers do not observe each other's context" {
         futures = [pool.submit(_one_caller, f"tenant-{n}") for n in range(4)];
         for (n, fut) in enumerate(futures) {
             seen = fut.result();
-            allowed = {f"tenant-{n}", "mutated-by-tool"};
+            allowed = {f"tenant-{n}|", "mutated-by-tool|"};
             for content in seen {
                 assert content in allowed , f"tenant-{n} saw foreign context: {content}";
             }
