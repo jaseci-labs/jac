@@ -176,7 +176,9 @@ test "def pub and endpoint effects" {
     assert js.strip() , "Expected JavaScript output for client code";
     assert "__jacCallFunction" in js , "__jacCallFunction should be present in generated JS";
     assert "@jac/runtime" in js , "__jacCallFunction should be imported from @jac/runtime";
-    assert '__jacCallFunction("get_server_data"' in js , "Should generate __jacCallFunction call with function name";
+    assert re.search(r'__jacCallFunction\("[\w.]*\bget_server_data"', js) , (
+        "Should generate __jacCallFunction call with function name"
+    );
 
     # --- endpoint effects classifies walkers and functions ---
     effects_code = '"""Test auto endpoint effects."""\n\nnode Todo {\n    has title: str,\n        done: bool = False;\n}\n\nwalker get_todos {\n    can visit_root with Root entry {\n        report [-->];\n    }\n}\n\nwalker create_todo {\n    has title: str;\n    can do_create with Root entry {\n        here ++> Todo(title=self.title);\n    }\n}\n\ndef:pub get_stats() -> dict[any, any] {\n    return {"count": 10};\n}\n\ndef:pub reset_data() -> dict[any, any] {\n    items: list[any] = [];\n    del items;\n    return {};\n}\n\nasync def:pub app() -> Any {\n    todos = root spawn get_todos();\n    root spawn create_todo(title="test");\n    stats = await get_stats();\n    result = await reset_data();\n    return <div>{stats}{result}{todos}</div>;\n}\n';

@@ -406,7 +406,7 @@ impl function_callback(
             return _unavailable('Function', func_name);
         }
         mismatch = check_endpoint_contract(
-            request, func_obj, "func", func_name, consumer_app()
+            request, func_obj, "func", func_name.rsplit('.', 1)[-1], consumer_app()
         );
         if mismatch is not None {
             return mismatch;
@@ -463,25 +463,33 @@ impl register_function_endpoints(server: JacAPIServer) {
         method: HTTPMethod = (
             HTTPMethod(restspec.method) if restspec?.method else HTTPMethod.POST
         );
-        path: str = str(restspec.path) if restspec?.path else f"/function/{func_name}";
+        paths: list[str] = [str(restspec.path)]
+            if restspec?.path
+            else [
+                f"/function/{name}" for name in {func_name, rec.qualified or func_name}
+            ];
         raw_body: bool = restspec is not None and not restspec.envelope;
         raw_media: (str | None) = (
             str(restspec.produces or 'text/plain') if raw_body else None
         );
-        server.add_endpoint(
-            JEndPoint(
-                method=method,
-                path=path,
-                callback=function_callback(server, func_name, restspec),
-                parameter_source=_function_parameter_source(server, func_name, method),
-                media_type=raw_media,
-                tags=['Functions'],
-                summary=f"Call {func_name}",
-                description=f"Call the {func_name} function.",
-                requires_auth=introspector.is_auth_required_for_function(func_name),
-                forward_undeclared_query_params=False
-            )
-        );
+        for path in sorted(paths) {
+            server.add_endpoint(
+                JEndPoint(
+                    method=method,
+                    path=path,
+                    callback=function_callback(server, func_name, restspec),
+                    parameter_source=_function_parameter_source(
+                        server, func_name, method
+                    ),
+                    media_type=raw_media,
+                    tags=['Functions'],
+                    summary=f"Call {func_name}",
+                    description=f"Call the {func_name} function.",
+                    requires_auth=introspector.is_auth_required_for_function(func_name),
+                    forward_undeclared_query_params=False
+                )
+            );
+        }
     }
 }
 

@@ -18,6 +18,7 @@ import from jaclang.runtime.prepared {
 glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
          3: {
              'manifest': {
+                 'ambiguous_functions',
                  'app',
                  'client',
                  'endpoint_effects',
@@ -30,6 +31,7 @@ glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
                  'surface'
              },
              'module': {
+                 'ambiguous_functions',
                  'app',
                  'client',
                  'endpoint_effects',
@@ -43,6 +45,7 @@ glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
                  'exposure',
                  'kind',
                  'placement',
+                 'qualified',
                  'reflect',
                  'route',
                  'scheduled',
@@ -78,8 +81,14 @@ test "sealing retains each colocated service's access metadata" {
         path = base / 'main.jac';
         path.write_text(
             'import from scoring { top_score }\n'
+                + 'import books;\nimport users;\n'
                 + 'def:pub ping -> int { return 1; }\n'
         );
+        for module in ('books', 'users') {
+            (base / f'{module}.jac').write_text(
+                f'def:pub get -> str {{ return "{module}"; }}\n'
+            );
+        }
         (base / 'scoring.jac').write_text(
             'walker:pub Score { can run with Root entry { report 42; } }\n'
                 + 'def private_score -> int { return 42; }\n'
@@ -105,7 +114,19 @@ test "sealing retains each colocated service's access metadata" {
             );
             assert modules['scoring.jac']['surface']['top_score']['exposure']
                 == 'public';
-            assert 'ping' in manifest['surface'];
+            assert manifest['surface']['ping']['qualified'] == 'main.ping';
+            assert manifest['ambiguous_functions'] == ['get'] , (
+                f"{manifest['ambiguous_functions']} {sorted(manifest['surface'])}"
+            );
+            for module in ('books', 'users') {
+                served = manifest['surface'].get(f'{module}.get');
+                assert served and served['src'] == f'{module}.jac' , (
+                    f"a clashing name is served by its module: {manifest['surface']}"
+                );
+            }
+            assert 'get' not in manifest['surface'] , (
+                "two functions named get must not both claim /function/get"
+            );
             assert 'top_score' not in manifest['surface'] , (
                 "an app importing a colocated service's function must not serve it"
             );

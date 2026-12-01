@@ -1040,6 +1040,18 @@ impl endpoint_descriptor(module: Module, kind: str, name: str) -> dict[str, str]
     return {"app": app, "module": source, "kind": kind, "name": name};
 }
 
+impl endpoint_route_name(module: Module, name: str) -> str {
+    import os;
+    path = module.loc.mod_path;
+    workspace = active_host().workspace(path);
+    source = os.path.relpath(
+        os.path.realpath(path), os.path.realpath(workspace.project_root)
+    )
+        if workspace
+        else module.name;
+    return qualified_name(source.replace(os.sep, "/"), name);
+}
+
 impl endpoint_key(module: Module, kind: str, name: str) -> str {
     import json;
     d = endpoint_descriptor(module, kind, name);

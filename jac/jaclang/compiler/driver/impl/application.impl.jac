@@ -192,7 +192,9 @@ impl build_manifest(
             }
         }
     }
+    import from jaclang.runtime.surface { qualified_name }
     surface: dict[str, dict[str, any]] = {};
+    functions: dict[str, list[dict[str, any]]] = {};
     private_declarations: set[str] = set();
     effects: dict[str, dict[str, any]] = {};
     ordered = list(sources)
@@ -229,10 +231,33 @@ impl build_manifest(
             ) {
                 private_declarations.add(f'{rel}:{name}');
             }
-            if name in surface or not rec.is_served() {
+            if not rec.is_served() {
                 continue;
             }
-            surface[name] = {** rec.to_dict(), 'src': rel};
+            if rec.kind == 'function' {
+                functions.setdefault(name, []).append(
+                    {
+                        ** rec.to_dict(),
+                        'src': rel,
+                        'qualified': qualified_name(rel, name)
+                    }
+                );
+                continue;
+            }
+            if name not in surface {
+                surface[name] = {** rec.to_dict(), 'src': rel};
+            }
+        }
+    }
+    ambiguous: list[str] = [];
+    for (name, entries) in functions.items() {
+        if len(entries) == 1 and name not in surface {
+            surface[name] = entries[0];
+            continue;
+        }
+        ambiguous.append(name);
+        for served in entries {
+            surface[served['qualified']] = served;
         }
     }
     client = main.client;
@@ -251,6 +276,7 @@ impl build_manifest(
             else {},
         surface=surface,
         private_declarations=sorted(private_declarations),
+        ambiguous_functions=sorted(ambiguous),
         endpoint_effects=effects
     );
 }
@@ -270,6 +296,13 @@ impl _warn_private_declarations(application: PreparedApplication, console: any) 
                 + ". "
                 + "Review the migration with jac fix access --dry-run; "
                 + "use :protect or :pub for endpoints, or :priv to keep them private."
+        );
+    }
+    for name in metadata.get('ambiguous_functions', []) {
+        console.warning(
+            f"App '{app.name}' has more than one function named '{name}', so "
+                + f"/function/{name} is not served. Call each one by its module, "
+                + f"e.g. /function/<module>.{name}."
         );
     }
 }
