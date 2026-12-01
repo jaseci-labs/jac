@@ -646,14 +646,17 @@ test "each prompt opens with the assistant and puts its arguments in the user me
     pp = PromptProvider();
     want = {
         "write_module": (
+            "write_module",
             {"name": "my_module", "purpose": "manage user data"},
             "my_module"
         ),
         "write_module with impl": (
+            "write_module",
             {"name": "calc", "purpose": "basic calculations", "has_impl": "true"},
             "impl"
         ),
         "write_walker": (
+            "write_walker",
             {
                 "name": "data_collector",
                 "purpose": "collect data from graph nodes",
@@ -662,18 +665,20 @@ test "each prompt opens with the assistant and puts its arguments in the user me
             "data_collector"
         ),
         "debug_error": (
+            "debug_error",
             {"error_output": "unexpected token", "code": "class Foo:"},
             "Jac"
         ),
         "migrate_python": (
+            "migrate_python",
             {"python_code": "class Foo:\n    def __init__(self):\n        self.x = 5"},
             "class Foo"
         )
     };
     bad: dict[str, any] = {};
     for (label, row) in want.items() {
-        (args, text) = row;
-        msgs = pp.get_prompt(label.split(" ")[0], args)["messages"];
+        (prompt, args, text) = row;
+        msgs = pp.get_prompt(prompt, args)["messages"];
         roles = [m["role"] for m in msgs[:2]];
         if roles != ["assistant", "user"] or text not in msgs[1]["content"] {
             bad[label] = (roles, msgs[1]["content"][:200] if len(msgs) > 1 else None);
