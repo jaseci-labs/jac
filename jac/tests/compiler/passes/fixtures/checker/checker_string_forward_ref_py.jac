@@ -1,4 +1,4 @@
-"""String forward refs in a Python library resolve to types, not Literal[...].
+"""String forward refs in a Python library stub resolve to types, not Literal[...].
 
 Covers a TypeVar bound given as a string (`bound="Client"`) and a string
 annotation that is not a bare name (`"Box[int]"`, `"ChunkIter[V]"`).
@@ -41,6 +41,7 @@ with entry {
     h: str = described();
     # TypeVar("S", "Client", "Builder"): string constraints resolve.
     wrong_s: str = pick(Client());  # E1001: Client
+    pick(1);  # int is neither constraint, so the constraints were kept
     # bound="Missing" names nothing: Unknown bound, so no false error.
     k: int = keep(1);
 }

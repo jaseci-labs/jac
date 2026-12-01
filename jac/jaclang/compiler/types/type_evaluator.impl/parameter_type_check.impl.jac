@@ -567,8 +567,6 @@ impl TypeEvaluator._validate_call_type(
                             and isinstance(arg.value, Bool) {
                             is_contravariant = arg.value.lit_value;
                         } elif arg.key.value == "bound" {
-                            # `bound="Cls"` is a forward ref, not a str literal;
-                            # one that names nothing is Unknown, not `str`.
                             if isinstance(arg.value, (String, MultiString)) {
                                 bound_type = self._try_resolve_forward_ref(arg.value);
                                 if bound_type is None {
@@ -586,7 +584,6 @@ impl TypeEvaluator._validate_call_type(
                     continue;
                 }
 
-                # A string constraint (`TypeVar("T", "A", "B")`) is a forward ref too.
                 if isinstance(arg, (String, MultiString)) {
                     constraint_type = self._try_resolve_forward_ref(arg);
                     if constraint_type is None {

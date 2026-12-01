@@ -1206,7 +1206,7 @@ Cannot return int, expected bool
              "string_forward_refs_in_python_library",
              "checker",
              "checker_string_forward_ref_py.jac",
-             8,
+             9,
              True,
              [
                  (
@@ -1263,6 +1263,13 @@ Cannot return int, expected bool
                      """
         Cannot assign Client to str
         wrong_s: str = pick(Client());
+    """
+                 ),
+                 (
+                     8,
+                     """
+        Cannot assign int to parameter 'item' of type S
+        pick(1);
     """
                  )
              ]
