@@ -800,12 +800,7 @@ test "tools observe the caller's contextvars and their own call id on every disp
         ("inline async", [(_ctx_probe_async, "c1", None)], {"c1": sync.format("c1")}),
         (
             "pool",
-            [(_ctx_probe, "c1", None), (_ctx_probe, "c2", None)],
-            {"c1": sync.format("c1"), "c2": sync.format("c2")}
-        ),
-        (
-            "pool async",
-            [(_ctx_probe_async, "c1", None), (_ctx_probe_async, "c2", None)],
+            [(_ctx_probe, "c1", None), (_ctx_probe_async, "c2", None)],
             {"c1": sync.format("c1"), "c2": sync.format("c2")}
         ),
         ("timeout thread", [(_ctx_probe, "c1", 5.0)], {"c1": sync.format("c1")}),

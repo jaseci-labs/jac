@@ -1117,25 +1117,16 @@ obj Calculator {
 
 ### Reading the Tool Call ID
 
-A tool receives only the arguments the model chose. To learn which tool call it is serving, it calls `current_tool_call_id()`, which returns the same `call_id` that the `tool_call`, `tool_result` and `tool_timing` [stream events](#streamevent-reference) carry. That lets the tool's own record of how the call went (a log line, a trace span, an audit entry) be matched to those events, even when the model asks for the same tool twice with identical arguments.
+A tool receives only the model's arguments. Inside a tool, `current_tool_call_id()` returns the `call_id` that the `tool_call`, `tool_result` and `tool_timing` [stream events](#streamevent-reference) carry, so the tool's own record of a call can be matched to them. Outside a tool call it returns `""`.
 
 ```jac
-import os;
 import from jaclang.byllm.lib { current_tool_call_id }
 
-glob audit: list[dict[str, any]] = [];
-
 def read_file(path: str) -> str {
-    if not os.path.exists(path) {
-        audit.append({"call_id": current_tool_call_id(), "ok": False});
-        return "Error: file not found";
-    }
-    audit.append({"call_id": current_tool_call_id(), "ok": True});
+    print(f"[{current_tool_call_id()}] reading {path}");
     return open(path).read();
 }
 ```
-
-The id is set for sync and async tools, on the inline, sequential and parallel paths, and in the thread that runs a tool with a timeout. A tool that runs a nested `by llm()` call gets its own id back once the inner tool calls return. Outside a tool call, `current_tool_call_id()` returns `""`. The id is held in a `contextvars.ContextVar`, so a thread the tool starts itself sees it only if the tool runs that thread in a copied context (`contextvars.copy_context().run(...)`).
 
 ### Interrupting the ReAct Loop
 
