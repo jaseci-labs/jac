@@ -105,6 +105,45 @@ def assert_no_jac_keywords(js_code: str, fixture_name: str) {
     }
 }
 
+def off_js(
+    js_of: dict[str, str], want: dict[str, tuple[list[str], list[str]]]
+) -> dict[str, list[str]] {
+    off: dict[str, list[str]] = {};
+    for (key, (must, must_not)) in want.items() {
+        js = js_of[key];
+        bad = [
+            f"missing {s}"
+            for s in must
+            if s not in js
+        ];
+        bad.extend(
+            [
+                f"unexpected {s}"
+                for s in must_not
+                if s in js
+            ]
+        );
+        try {
+            assert_balanced_syntax(js, key);
+        } except AssertionError as err {
+            bad.append(str(err));
+        }
+        if bad {
+            off[key] = bad;
+        }
+    }
+    return off;
+}
+
+def source_to_js(code: str) -> str {
+    path = write_temp_jac(code);
+    try {
+        return compile_fixture_to_js(path);
+    } finally {
+        os.unlink(path);
+    }
+}
+
 test "core fixture emits expected constructs" {
     core_fixture = "core_language_features.jac";
     js_code = compile_fixture_to_js(core_fixture, FIXTURES);
@@ -212,186 +251,93 @@ test "advanced fixture emits expected constructs" {
     assert len(js_code) > 150;
 }
 
-# (case, input, text the output must contain, text it must not contain, check brackets balance)
-glob JS_CASES: list[tuple[str, str, list[any], list[str], bool]] = [
-         (
-             "props-destructured JSX components wrap direct call arguments",
-             "component_direct_call_props_wrap.jac",
-             [
-                 "function Greeting(props) {",
-                 'const {name, title: title = "!"} = props;',
-                 "return Greeting({name: \"World\"});",
-                 "return Greeting({name: \"World\", title: \"?\"});",
-                 "return SingleKeyStyle({payload: payload});",
-                 "([...vals], {})",
-                 "([\"Hi\", ...vals], {})",
-                 "return PropsPassthrough(bundle);",
-                 "return plain(...vals);"
-             ],
-             ["{...vals}"],
-             True
-         ),
-         (
-             "client fixture generates client bundle",
-             "client_jsx.jac",
-             [
-                 "let API_URL = \"https://api.example.com\";",
-                 "function component()",
-                 "__jacJsx(\"div\"",
-                 "class ButtonProps",
-                 "constructor(props"
-             ],
-             ["server_only"],
-             True
-         ),
-         (
-             "keyword variables",
-             "advanced_language_features.jac",
-             [
-                 "function def(from, class) {",
-                 "console.log(\"From is:\", from);",
-                 "console.log(\"Class is:\", class);"
-             ],
-             [],
-             False
-         ),
-         (
-             "lexer does not treat comparison lt as jsx tag",
-             "jsx_lt_comparison_bug.jac",
-             ["for ", ("i < points.length", "(i < points.length)"), "filter_points"],
-             [],
-             True
-         ),
-         (
-             "any typed callee emits plain call not new expression",
-             "any_callee_not_new.jac",
-             ["await handler(payload)"],
-             ["await new handler", "new handler("],
-             True
-         ),
-         ("compr list basic map", "comprehensions.jac", [".map(", "x =>"], [], False),
-         (
-             "compr list filter only",
-             "comprehensions.jac",
-             [".filter(", "(x > 0)"],
-             [],
-             False
-         ),
-         (
-             "compr list map and filter",
-             "comprehensions.jac",
-             [".filter(", ".map("],
-             [],
-             False
-         ),
-         (
-             "compr list multiple filters",
-             "comprehensions.jac",
-             ["(x < 100)"],
-             [],
-             False
-         ),
-         (
-             "compr list method call",
-             "comprehensions.jac",
-             ["_jac.poly.call(x, \"strip\")"],
-             [],
-             False
-         ),
-         (
-             "str methods on local vars and chained calls",
-             "str_method_chaining.jac",
-             [
-                 "temp.toLowerCase()",
-                 "__jacS_text.val.trim().toLowerCase()",
-                 "__jacS_text.val.toUpperCase().trim()",
-                 "__jacS_text.val.trim().toUpperCase()",
-                 "__jacS_text.val.toUpperCase().trim().toLowerCase()"
-             ],
-             [],
-             False
-         ),
-         (
-             "issue 5508 case1 in operator on str method call",
-             "issue_5508_str_method_dispatch.jac",
-             ["name.toLowerCase().includes(\"a\")"],
-             ["(\"a\" in name.toLowerCase())"],
-             False
-         ),
-         ("compr list ternary output", "comprehensions.jac", ["?", ":"], [], False),
-         (
-             "compr set basic",
-             "comprehensions.jac",
-             ["new Set(", "new Set(items.map("],
-             [],
-             False
-         ),
-         ("compr set with filter", "comprehensions.jac", ["new Set("], [], False),
-         ("compr dict basic", "comprehensions.jac", ["Object.fromEntries("], [], False),
-         (
-             "compr dict with filter",
-             "comprehensions.jac",
-             ["Object.fromEntries(", ".filter("],
-             [],
-             False
-         ),
-         (
-             "compr dict transform",
-             "comprehensions.jac",
-             ["Object.fromEntries(", "(v * 2)"],
-             [],
-             False
-         ),
-         ("compr generator basic", "comprehensions.jac", [".map("], [], False),
-         ("compr generator filter", "comprehensions.jac", [".filter("], [], False),
-         ("compr nested basic", "comprehensions.jac", [".flatMap("], [], False),
-         (
-             "compr nested with filter",
-             "comprehensions.jac",
-             [".flatMap(", "!=="],
-             [],
-             False
-         ),
-         ("compr balanced syntax", "comprehensions.jac", [], [], True),
-         (
-             "jsx preserves single-space whitespace between adjacent expression children",
-             "jsx_adjacent_expressions_spaces.jac",
-             [
-                 "[count, \" \", ((count === 1) ? \"task\" : \"tasks\"), \" remaining\"]",
-                 "[amount, \" \", unit]",
-                 "__jacJsx(\"p\", {}, [count, unit])"
-             ],
-             [],
-             True
-         )
-     ];
-
-test "each js case emits the expected JavaScript" {
-    failed: list[str] = [];
-    for (label, arg, present, absent, balanced) in JS_CASES {
-        out = compile_fixture_to_js(arg, FIXTURES);
-        missing = [
-            p
-            for p in present
-            if not (any(a in out for a in p) if isinstance(p, tuple) else p in out)
-        ];
-        leaked = [
-            a
-            for a in absent
-            if a in out
-        ];
-        if missing or leaked {
-            failed.append(f"{label}: missing {missing}, unexpected {leaked}");
-        }
-        if balanced {
-            try {
-                assert_balanced_syntax(out, label);
-            } except AssertionError as err {
-                failed.append(f"{label}: {err}");
-            }
-        }
-    }
-    assert not failed , "\n".join(failed);
+test "each fixture's JavaScript has its snippets and balanced brackets" {
+    # fixture: (snippets its JS must contain, snippets it must not contain)
+    want = {
+        "component_direct_call_props_wrap.jac": (
+            [
+                "function Greeting(props) {",
+                'const {name, title: title = "!"} = props;',
+                'return Greeting({name: "World"});',
+                'return Greeting({name: "World", title: "?"});',
+                "return SingleKeyStyle({payload: payload});",
+                "([...vals], {})",
+                '(["Hi", ...vals], {})',
+                "return PropsPassthrough(bundle);",
+                "return plain(...vals);"
+            ],
+            ["{...vals}"]
+        ),
+        "client_jsx.jac": (
+            [
+                'let API_URL = "https://api.example.com";',
+                "function component()",
+                '__jacJsx("div"',
+                "class ButtonProps",
+                "constructor(props"
+            ],
+            ["server_only"]
+        ),
+        "advanced_language_features.jac": (
+            [
+                "function def(from, class) {",
+                'console.log("From is:", from);',
+                'console.log("Class is:", class);'
+            ],
+            []
+        ),
+        "jsx_lt_comparison_bug.jac": (
+            ["for ", "i < points.length", "filter_points"],
+            []
+        ),
+        "any_callee_not_new.jac": (
+            ["await handler(payload)"],
+            ["await new handler", "new handler("]
+        ),
+        "comprehensions.jac": (
+            [
+                ".map(",
+                "x =>",
+                ".filter(",
+                "(x > 0)",
+                "(x < 100)",
+                '_jac.poly.call(x, "strip")',
+                "?",
+                ":",
+                "new Set(",
+                "new Set(items.map(",
+                "Object.fromEntries(",
+                "(v * 2)",
+                ".flatMap(",
+                "!=="
+            ],
+            []
+        ),
+        "str_method_chaining.jac": (
+            [
+                "temp.toLowerCase()",
+                "__jacS_text.val.trim().toLowerCase()",
+                "__jacS_text.val.toUpperCase().trim()",
+                "__jacS_text.val.trim().toUpperCase()",
+                "__jacS_text.val.toUpperCase().trim().toLowerCase()"
+            ],
+            []
+        ),
+        "issue_5508_str_method_dispatch.jac": (
+            ['name.toLowerCase().includes("a")'],
+            ['("a" in name.toLowerCase())']
+        ),
+        "jsx_adjacent_expressions_spaces.jac": (
+            [
+                '[count, " ", ((count === 1) ? "task" : "tasks"), " remaining"]',
+                '[amount, " ", unit]',
+                '__jacJsx("p", {}, [count, unit])'
+            ],
+            []
+        )
+    };
+    off = off_js({fx: compile_fixture_to_js(fx, FIXTURES) for fx in want}, want);
+    assert not off , off;
 }
 
 test "iife fixture generates function expressions" {
@@ -463,189 +409,127 @@ test "cl only js command outputs js" {
     assert 'function greet(name = "World") {' in result.stdout;
 }
 
-# (case, input, text the output must contain, text it must not contain, check brackets balance)
-glob SOURCE_CASES: list[tuple[str, str, list[any], list[str], bool]] = [
-         (
-             "dict literal with an expression key emits a computed property",
-             "def build(k: str) -> dict {\n"
-             "    return {\"lit\": 2, (k + \"x\"): 3, k.upper(): 4};\n"
-             "}\n",
-             [
-                 ("[(k + \"x\")]: 3", "[k + \"x\"]: 3"),
-                 "[k.toUpperCase()]: 4",
-                 ("\"lit\": 2", "lit: 2")
-             ],
-             ["\"key\":", "key:"],
-             False
-         ),
-         (
-             "type() lowers to the runtime type object",
-             "\"\"\"Test type() lowering.\"\"\"\n\ndef check_types() {\n    x = 42;\n    y = \"hello\";\n    my_obj = {\"key\": \"value\"};\n    arr = [1, 2, 3];\n\n    t1 = type(x);\n    t2 = type(y);\n    t3 = type(my_obj);\n    t4 = type(arr[0]);\n\n    return t1;\n}\n",
-             [
-                 "_jac.builtin.type(x)",
-                 "_jac.builtin.type(y)",
-                 "_jac.builtin.type(my_obj)",
-                 "_jac.builtin.type(arr[0])"
-             ],
-             [],
-             True
-         ),
-         (
-             "effect lambda local hoists its declaration into the effect body",
-             "def:pub app -> JsxElement {\n    has status: str = \"starting\";\n\n    can with entry {\n        setup = lambda {\n            probe = \"READY\";\n            status = probe;\n        };\n        setup();\n    }\n\n    <div>{status}</div>\n}\n",
-             ['let probe = "READY";', "let setup = () => {"],
-             [],
-             True
-         ),
-         (
-             "lambda-body local stays per-invocation so map closures capture their own item",
-             "def:pub app -> any {\n    has items: any = [{\"id\": \"a\"}, {\"id\": \"b\"}];\n    return <div>{items.map(lambda (t: any, ti: any) -> any {\n        tid = str(t.id);\n        return <button onClick={lambda { print(tid); }}>{tid}</button>;\n    })}</div>;\n}\n",
-             ["let tid = "],
-             ["let tid;"],
-             True
-         ),
-         (
-             "annotated lambda-body local stays per-invocation",
-             "def:pub app -> any {\n    has items: any = [{\"id\": \"a\"}, {\"id\": \"b\"}];\n    return <div>{items.map(lambda (t: any, ti: any) -> any {\n        aid: any = str(t.id);\n        return <button onClick={lambda { print(aid); }}>{aid}</button>;\n    })}</div>;\n}\n",
-             ["let aid = "],
-             ["let aid;"],
-             True
-         ),
-         (
-             "lambda assignment to an enclosing local stays a closure rebind",
-             "def:pub app -> any {\n    can with entry {\n        count = 0;\n        inc = lambda -> int { count = count + 1; return count; };\n        inc();\n    }\n    return <div>ok</div>;\n}\n",
-             ["let count = 0;", "count = (count + 1);"],
-             ["let count = (count + 1);"],
-             True
-         ),
-         (
-             "lambda returning dict literal parenthesises the arrow body",
-             "def:pub app -> str {\n    style_of = lambda (kind: str) { {\"color\": \"red\" if kind == \"warn\" else \"blue\"}; };\n    return style_of(\"warn\")[\"color\"];\n}\n",
-             ['kind => ({"color":'],
-             [],
-             True
-         ),
-         (
-             "lambda body starting with dict literal parenthesises the arrow body",
-             "def:pub app -> int {\n    f = lambda (k: str) { {\"a\": 1}[k]; };\n    return f(\"a\");\n}\n",
-             ['k => ({"a": 1}[k])'],
-             [],
-             True
-         ),
-         (
-             "fstring simple variable interpolation",
-             "\"\"\"Test f-string with simple variables.\"\"\"\n\ndef greet_user(name: str, age: int) -> str {\n    return f\"Hello, {name}! You are {age} years old.\";\n}\n",
-             [
-                 "function greet_user",
-                 "`",
-                 "${name}",
-                 "${age}",
-                 "Hello,",
-                 "You are",
-                 "years old.",
-                 "`Hello, ${name}! You are ${age} years old.`"
-             ],
-             [],
-             True
-         ),
-         (
-             "fstring with expressions",
-             "\"\"\"Test f-string with expressions.\"\"\"\n\ndef calculate_message(x: int, y: int) -> str {\n    return f\"The sum of {x} and {y} is {x + y}\";\n}\n\ndef conditional_message(score: int) -> str {\n    return f\"Score: {score}, Status: {score >= 60}\";\n}\n",
-             [
-                 "function calculate_message",
-                 "function conditional_message",
-                 "`",
-                 "${x}",
-                 "${y}",
-                 "${(x + y)}",
-                 "${score}",
-                 "${(score >= 60)}",
-                 "The sum of",
-                 "and",
-                 "is",
-                 "Score:",
-                 "Status:"
-             ],
-             [],
-             True
-         ),
-         (
-             "fstring edge cases",
-             "\"\"\"Test f-string edge cases.\"\"\"\n\ndef test_edge_cases() -> dict[any, any] {\n    name = \"Alice\";\n    value = 42;\n\n    # Text only (no interpolation)\n    text_only = f\"This is just plain text\";\n\n    # Expression only (no static text)\n    expr_only = f\"{value}\";\n\n    # Multiple consecutive expressions\n    consecutive = f\"{name}{value}\";\n\n    # Mixed with spaces\n    mixed = f\"Name: {name}, Value: {value}\";\n\n    return {\"text\": text_only, \"expr\": expr_only, \"cons\": consecutive, \"mixed\": mixed};\n}\n",
-             [
-                 "function test_edge_cases",
-                 "`This is just plain text`",
-                 "`${value}`",
-                 "`${name}${value}`",
-                 "Name:",
-                 "Value:",
-                 "${name}",
-                 "${value}"
-             ],
-             [],
-             True
-         ),
-         (
-             "is and is not emit identity comparison operators",
-             "\"\"\"Test is/is not codegen.\"\"\"\n\ndef check(x: int | None) -> int {\n    if x is None {\n        return 1;\n    }\n    if x is not None {\n        return 2;\n    }\n    return 3;\n}\n",
-             ["x == null", "x != null"],
-             ["x === null", "x !== null"],
-             True
-         ),
-         (
-             "fstring format spec invokes runtime format helper",
-             "\"\"\"Test f-string format spec.\"\"\"\n\ndef fmt_price(x: float) -> str {\n    return f\"${x:.2f}\";\n}\n\ndef fmt_plain(x: float) -> str {\n    return f\"${x}\";\n}\n",
-             ["_jac.builtin.format(x, \".2f\")", "${x}"],
-             [],
-             True
-         ),
-         (
-             "walrus in if-condition still hoists its let despite alt-branch scope finalization",
-             "\"\"\"Test walrus hoist preservation across alt-branch finalization.\"\"\"\n\ndef check(seed: int) -> int {\n    if (n := seed) > 5 {\n        x: int = 1;\n    } else {\n        x: int = 2;\n    }\n    return 0;\n}\n",
-             ["let n", "let x;"],
-             ["let x = 1", "let x = 2"],
-             True
-         ),
-         (
-             "builtin name used as a dict key lowers to that key, not the 'key' fallback (#6458)",
-             "def make_cfg() -> dict[any, any] {\n    return {type: \"email\", label: \"Email\"};\n}\n",
-             [("\"type\": \"email\"", "type: \"email\"")],
-             ["key: \"email\"", "\"key\": \"email\""],
-             True
-         )
-     ];
-
-test "each source case emits the expected JavaScript" {
-    failed: list[str] = [];
-    for (label, arg, present, absent, balanced) in SOURCE_CASES {
-        temp_path = write_temp_jac(arg);
-        try {
-            out = compile_fixture_to_js(temp_path);
-        } finally {
-            os.unlink(temp_path);
-        }
-        missing = [
-            p
-            for p in present
-            if not (any(a in out for a in p) if isinstance(p, tuple) else p in out)
-        ];
-        leaked = [
-            a
-            for a in absent
-            if a in out
-        ];
-        if missing or leaked {
-            failed.append(f"{label}: missing {missing}, unexpected {leaked}");
-        }
-        if balanced {
-            try {
-                assert_balanced_syntax(out, label);
-            } except AssertionError as err {
-                failed.append(f"{label}: {err}");
-            }
-        }
-    }
-    assert not failed , "\n".join(failed);
+test "each source's JavaScript has its snippets and balanced brackets" {
+    # case: (Jac source, snippets its JS must contain, snippets it must not contain)
+    cases = {
+        "dict literal with an expression key emits a computed property": (
+            'def build(k: str) -> dict {\n    return {"lit": 2, (k + "x"): 3, k.upper(): 4};\n}\n',
+            ['[(k + "x")]: 3', "[k.toUpperCase()]: 4", '"lit": 2'],
+            ['"key":', "key:"]
+        ),
+        "type() lowers to the runtime type object": (
+            '"""Test type() lowering."""\n\ndef check_types() {\n    x = 42;\n    y = "hello";\n    my_obj = {"key": "value"};\n    arr = [1, 2, 3];\n\n    t1 = type(x);\n    t2 = type(y);\n    t3 = type(my_obj);\n    t4 = type(arr[0]);\n\n    return t1;\n}\n',
+            [
+                "_jac.builtin.type(x)",
+                "_jac.builtin.type(y)",
+                "_jac.builtin.type(my_obj)",
+                "_jac.builtin.type(arr[0])"
+            ],
+            []
+        ),
+        "effect lambda local hoists its declaration into the effect body": (
+            'def:pub app -> JsxElement {\n    has status: str = "starting";\n\n    can with entry {\n        setup = lambda {\n            probe = "READY";\n            status = probe;\n        };\n        setup();\n    }\n\n    <div>{status}</div>\n}\n',
+            ['let probe = "READY";', "let setup = () => {"],
+            []
+        ),
+        "lambda-body local stays per-invocation so map closures capture their own item": (
+            'def:pub app -> any {\n    has items: any = [{"id": "a"}, {"id": "b"}];\n    return <div>{items.map(lambda (t: any, ti: any) -> any {\n        tid = str(t.id);\n        return <button onClick={lambda { print(tid); }}>{tid}</button>;\n    })}</div>;\n}\n',
+            ["let tid = "],
+            ["let tid;"]
+        ),
+        "annotated lambda-body local stays per-invocation": (
+            'def:pub app -> any {\n    has items: any = [{"id": "a"}, {"id": "b"}];\n    return <div>{items.map(lambda (t: any, ti: any) -> any {\n        aid: any = str(t.id);\n        return <button onClick={lambda { print(aid); }}>{aid}</button>;\n    })}</div>;\n}\n',
+            ["let aid = "],
+            ["let aid;"]
+        ),
+        "lambda assignment to an enclosing local stays a closure rebind": (
+            "def:pub app -> any {\n    can with entry {\n        count = 0;\n        inc = lambda -> int { count = count + 1; return count; };\n        inc();\n    }\n    return <div>ok</div>;\n}\n",
+            ["let count = 0;", "count = (count + 1);"],
+            ["let count = (count + 1);"]
+        ),
+        "lambda returning dict literal parenthesises the arrow body": (
+            'def:pub app -> str {\n    style_of = lambda (kind: str) { {"color": "red" if kind == "warn" else "blue"}; };\n    return style_of("warn")["color"];\n}\n',
+            ['kind => ({"color":'],
+            []
+        ),
+        "lambda body starting with dict literal parenthesises the arrow body": (
+            'def:pub app -> int {\n    f = lambda (k: str) { {"a": 1}[k]; };\n    return f("a");\n}\n',
+            ['k => ({"a": 1}[k])'],
+            []
+        ),
+        "fstring simple variable interpolation": (
+            '"""Test f-string with simple variables."""\n\ndef greet_user(name: str, age: int) -> str {\n    return f"Hello, {name}! You are {age} years old.";\n}\n',
+            [
+                "function greet_user",
+                "`",
+                "${name}",
+                "${age}",
+                "Hello,",
+                "You are",
+                "years old.",
+                "`Hello, ${name}! You are ${age} years old.`"
+            ],
+            []
+        ),
+        "fstring with expressions": (
+            '"""Test f-string with expressions."""\n\ndef calculate_message(x: int, y: int) -> str {\n    return f"The sum of {x} and {y} is {x + y}";\n}\n\ndef conditional_message(score: int) -> str {\n    return f"Score: {score}, Status: {score >= 60}";\n}\n',
+            [
+                "function calculate_message",
+                "function conditional_message",
+                "`",
+                "${x}",
+                "${y}",
+                "${(x + y)}",
+                "${score}",
+                "${(score >= 60)}",
+                "The sum of",
+                "and",
+                "is",
+                "Score:",
+                "Status:"
+            ],
+            []
+        ),
+        "fstring edge cases": (
+            '"""Test f-string edge cases."""\n\ndef test_edge_cases() -> dict[any, any] {\n    name = "Alice";\n    value = 42;\n\n    # Text only (no interpolation)\n    text_only = f"This is just plain text";\n\n    # Expression only (no static text)\n    expr_only = f"{value}";\n\n    # Multiple consecutive expressions\n    consecutive = f"{name}{value}";\n\n    # Mixed with spaces\n    mixed = f"Name: {name}, Value: {value}";\n\n    return {"text": text_only, "expr": expr_only, "cons": consecutive, "mixed": mixed};\n}\n',
+            [
+                "function test_edge_cases",
+                "`This is just plain text`",
+                "`${value}`",
+                "`${name}${value}`",
+                "Name:",
+                "Value:",
+                "${name}",
+                "${value}"
+            ],
+            []
+        ),
+        "is and is not emit identity comparison operators": (
+            '"""Test is/is not codegen."""\n\ndef check(x: int | None) -> int {\n    if x is None {\n        return 1;\n    }\n    if x is not None {\n        return 2;\n    }\n    return 3;\n}\n',
+            ["x == null", "x != null"],
+            ["x === null", "x !== null"]
+        ),
+        "fstring format spec invokes runtime format helper": (
+            '"""Test f-string format spec."""\n\ndef fmt_price(x: float) -> str {\n    return f"${x:.2f}";\n}\n\ndef fmt_plain(x: float) -> str {\n    return f"${x}";\n}\n',
+            ['_jac.builtin.format(x, ".2f")', "${x}"],
+            []
+        ),
+        "walrus in if-condition still hoists its let despite alt-branch scope finalization": (
+            '"""Test walrus hoist preservation across alt-branch finalization."""\n\ndef check(seed: int) -> int {\n    if (n := seed) > 5 {\n        x: int = 1;\n    } else {\n        x: int = 2;\n    }\n    return 0;\n}\n',
+            ["let n", "let x;"],
+            ["let x = 1", "let x = 2"]
+        ),
+        "builtin name used as a dict key lowers to that key, not the 'key' fallback": (
+            'def make_cfg() -> dict[any, any] {\n    return {type: "email", label: "Email"};\n}\n',
+            ['type: "email"'],
+            ['key: "email"', '"key": "email"']
+        )
+    };
+    off = off_js(
+        {name: source_to_js(row[0]) for (name, row) in cases.items()},
+        {name: (row[1], row[2]) for (name, row) in cases.items()}
+    );
+    assert not off , off;
 }
 
 test "empty file generates minimal js" {
