@@ -48,6 +48,29 @@ def _close_stream(stream: any);
 async def _aclose_stream(stream: any);
 
 
+obj _WatchedEvents {
+    has events: any,
+        deadline: CallDeadline,
+        read: float,
+        until: float = 0.0;
+
+    def __next__ -> object;
+    def arm;
+    def close;
+}
+
+
+def _stalled(deadline: CallDeadline, read: float) -> LLMTimeout;
+
+
+def _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None];
+
+
+async def _awatched(
+    stream: any, deadline: CallDeadline
+) -> AsyncGenerator[object, None];
+
+
 def _is_prompt_caching_eligible(model_name: str) -> bool;
 
 
@@ -1224,7 +1247,7 @@ impl BaseLLM.dispatch_streaming(
         response: any = None;
         try {
             response = self.model_call_with_stream(params);
-            for chunk in response {
+            for chunk in _watched(response, deadline) {
                 deadline.check();
                 if mt_run._call_kind == "final_answer_restream" {
                     mt_run._last_stream_chunks.append(chunk);
@@ -1334,7 +1357,7 @@ impl BaseLLM.dispatch_streaming_with_tools(
         _stream_resp: any = None;
         try {
             _stream_resp = self.model_call_with_stream(params);
-            for chunk in _stream_resp {
+            for chunk in _watched(_stream_resp, deadline) {
                 deadline.check();
                 chunks.append(chunk);
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -1570,7 +1593,7 @@ impl BaseLLM.adispatch_streaming(mt_run: MTRuntime) -> AsyncIterator[str] {
         response: any = None;
         try {
             response = await self.model_call_with_stream_async(params);
-            async for chunk in response {
+            async for chunk in _awatched(response, deadline) {
                 deadline.check();
                 stream_model = chunk?.model or stream_model;
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -3211,11 +3234,76 @@ impl _images_from_response(response: dict[str, any]) -> list[Image] {
 
 impl _close_stream(stream: any) {
     source = stream?.completion_stream or stream;
-    close = source?.close;
+    close = source?.close or source?.streaming_response?.close;
     if callable(close) {
         try {
             close();
         } except Exception {}
+    }
+}
+
+impl _WatchedEvents.__next__ -> object {
+    event = next(self.events);
+    if time.monotonic() >= self.until {
+        self.deadline.check();
+        raise _stalled(self.deadline, self.read);
+    }
+    return event;
+}
+
+impl _WatchedEvents.arm {
+    self.until = time.monotonic() + self.deadline.bound(self.read);
+}
+
+impl _WatchedEvents.close {
+    _close_stream(self.events);
+}
+
+impl _stalled(deadline: CallDeadline, read: float) -> LLMTimeout {
+    return LLMTimeout(
+        message=(
+            f"by llm() call to {deadline.model} received no chunk for {read:g}s "
+            "([byllm.streaming] read_timeout)"
+        ),
+        model=deadline.model
+    );
+}
+
+impl _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None] {
+    guard = _WatchedEvents(
+        events=stream?.completion_stream,
+        deadline=deadline,
+        read=_streaming_config.get("read_timeout", 90.0)
+    );
+    if isinstance(guard.events, Iterator) {
+        stream.completion_stream = guard;
+    }
+    guard.arm();
+    for chunk in stream {
+        yield chunk;
+        guard.arm();
+    }
+}
+
+impl _awatched(stream: any, deadline: CallDeadline) -> AsyncGenerator[object, None] {
+    import asyncio;
+    read = _streaming_config.get("read_timeout", 90.0);
+    chunks = aiter(stream);
+    while True {
+        try {
+            async with asyncio.timeout(deadline.bound(read)) as limit {
+                chunk = await anext(chunks);
+            }
+        } except StopAsyncIteration {
+            break;
+        } except TimeoutError as e {
+            if not limit.expired() {
+                raise;
+            }
+            deadline.check();
+            raise _stalled(deadline, read) from e;
+        }
+        yield chunk;
     }
 }
 
