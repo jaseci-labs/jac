@@ -126,7 +126,8 @@ obj UnflushedAnchor {
         stored: (dict[str, object] | None),
         hash: int,
         known: (RowState | None) = None,
-        written: int = 0;
+        written: int = 0,
+        baseline: (dict[str, tuple[int, object]] | None) = None;
 }
 
 
