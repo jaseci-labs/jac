@@ -88,642 +88,451 @@ def lint_fmt(fixture: str, mode: (str | list[str]) = "lint") -> str {
     return lint_prog(fixture, mode).mod.main.gen.jac;
 }
 
-# Strings a text lacks (a tuple means any one of them) and strings it must not have.
-def text_problems(text: str, present: list[any], absent: list[str]) -> str {
-    missing = [
-        p
-        for p in present
-        if not (any(a in text for a in p) if isinstance(p, tuple) else p in text)
-    ];
-    leaked = [
-        a
-        for a in absent
-        if a in text
-    ];
-    return f"missing {missing}, unexpected {leaked}" if missing or leaked else "";
+# The `must` strings missing from `text` and the `must_not` strings found in it.
+def text_problems(text: str, must: list[str], must_not: list[str]) -> list[str] {
+    return [
+        f"missing {s}"
+        for s in must
+        if s not in text
+    ]
+        + [
+            f"unexpected {s}"
+            for s in must_not
+            if s in text
+        ];
 }
 
-# (case, fixture, mode, text the output must contain, text it must not contain)
-glob LINT_CASES: list[tuple[str, str, any, list[any], list[str]]] = [
-         (
-             "auto lint no lint flag",
-             "extractable.jac",
-             "plain",
-             ["with entry"],
-             ["glob x", "glob int_val"]
-         ),
-         (
-             "auto lint mixed extraction",
-             "mixed_extraction.jac",
-             "lint",
-             ["glob x = 5;", "glob y = 10;", "with entry", "print("],
-             []
-         ),
-         (
-             "auto lint all assignments extracted",
-             "non_extractable.jac",
-             "lint",
-             [
-                 "result = some_function()",
-                 "value = obj.attr",
-                 "item = arr[0]",
-                 ("with entry:__main__", "with entry :__main__")
-             ],
-             []
-         ),
-         (
-             "auto lint named entry not modified",
-             "non_extractable.jac",
-             "lint",
-             [("with entry:__main__", "with entry :__main__")],
-             ["glob named_x"]
-         ),
-         (
-             "auto lint existing globs preserved",
-             "non_extractable.jac",
-             "lint",
-             [
-                 "glob existing_x = 5,\n     existing_y = ",
-                 "existing_y = ",
-                 "existing_z = "
-             ],
-             []
-         ),
-         (
-             "auto lint class entry not extracted",
-             "class_entry.jac",
-             "lint",
-             [
-                 "class MyClass",
-                 "glob module_var = 100;",
-                 "cls_obj = MyClass();",
-                 "glob a = 5;",
-                 "glob b = 6;",
-                 "with entry {\n    if TYPE_CHECKING",
-                 "import from math { SupportsFloat }",
-                 "import from math { SupportsIndex }"
-             ],
-             ["glob instance_var", "glob another_var", "glob list_var", "glob cls_obj"]
-         ),
-         (
-             "auto lint reassigned entry var not globalized",
-             "reassigned_entry.jac",
-             "lint",
-             ["glob once = 5;", "with entry", "count = 0;", "count = count + 1;"],
-             ["glob count"]
-         ),
-         (
-             "auto lint entry reassignment of existing glob not globalized",
-             "entry_reassigns_glob.jac",
-             "lint",
-             ["with entry", "config = 2;", "glob fresh = 10;"],
-             []
-         ),
-         (
-             "auto lint init postinit conversion",
-             "init_conversion.jac",
-             "lint",
-             [
-                 "def init",
-                 "def postinit",
-                 "def greet",
-                 "super.__init__",
-                 "Person().__init__",
-                 "__init__ = 5",
-                 "print(__init__)"
-             ],
-             ["def __init__", "def __post_init__"]
-         ),
-         (
-             "combine glob consecutive",
-             "consecutive_glob.jac",
-             "lint",
-             [
-                 "glob x = 1,\n     y = 2,\n     z = 3;",
-                 "glob:pub a = 10,\n     b = 20;",
-                 "glob:protect c = 100,\n     d = 200,\n     e = 300;",
-                 "glob m1 = 1;",
-                 "glob:pub m2 = 2;",
-                 "glob:protect m3 = 3;",
-                 "glob before = 0;",
-                 "glob after = 99;"
-             ],
-             []
-         ),
-         (
-             "combine glob disabled without lint",
-             "consecutive_glob.jac",
-             "plain",
-             ["glob x = 1;", "glob y = 2;", "glob z = 3;"],
-             []
-         ),
-         (
-             "staticmethod already static not modified",
-             "staticmethod_decorator.jac",
-             "lint",
-             ["static def already_static"],
-             []
-         ),
-         (
-             "staticmethod multiple decorators preserved",
-             "staticmethod_decorator.jac",
-             "lint",
-             ["@some_decorator", "static def decorated_static"],
-             []
-         ),
-         (
-             "staticmethod no lint preserves decorator",
-             "staticmethod_decorator.jac",
-             "plain",
-             ["@staticmethod"],
-             []
-         ),
-         (
-             "unnecessary escape removed",
-             "unnecessary_escape.jac",
-             "lint",
-             [
-                 "foo = 1",
-                 "bar = 2",
-                 "myvar = 3",
-                 "`node = 10",
-                 "`edge = 20",
-                 "`walker = 30"
-             ],
-             [
-                 "`foo",
-                 "`bar",
-                 "`myvar",
-                 "`count",
-                 "`data",
-                 "`name",
-                 "`value",
-                 "`item",
-                 "`result",
-                 "`input_val",
-                 "`output_val",
-                 "`total"
-             ]
-         ),
-         (
-             "empty parens removed",
-             "empty_parens.jac",
-             "lint",
-             [
-                 "def no_params {",
-                 "def with_params(x: int)",
-                 "def no_params_with_return -> int",
-                 "def with_params_and_return(",
-                 "x: int"
-             ],
-             ["def no_params()", "def no_params_with_return()"]
-         ),
-         (
-             "empty parens method preserved when has self",
-             "empty_parens.jac",
-             "lint",
-             [
-                 "def method_with_self(self: MyClass)",
-                 "def method_with_params(self: MyClass, a: int, b: int) -> int"
-             ],
-             []
-         ),
-         (
-             "empty parens obj method removed",
-             "empty_parens.jac",
-             "lint",
-             ["def reset {", "def increment(amount: int)", "def get_count -> int"],
-             ["def reset()", "def get_count()"]
-         ),
-         (
-             "empty parens impl removed",
-             "empty_parens.jac",
-             "lint",
-             [
-                 "impl Calculator.compute -> int",
-                 "impl Calculator.process(x: int)",
-                 ("impl Calculator.run{", "impl Calculator.run {")
-             ],
-             ["impl Calculator.compute()", "impl Calculator.run()"]
-         ),
-         (
-             "hasattr to null ok",
-             "hasattr_conversion.jac",
-             "lint",
-             [
-                 "instance?.value",
-                 "instance?.name",
-                 'hasattr(instance, "name") or False',
-                 "instance?.value or 0",
-                 'instance?.name or "default"',
-                 "instance?.name",
-                 ("instance?.value and", "?.value and instance.value"),
-                 "hasattr(instance, attr_name)",
-                 "hasattr_lookalike(instance"
-             ],
-             [
-                 'hasattr(instance, "value")',
-                 "hasattr(instance, 'value')",
-                 "instance.value if instance?.value",
-                 "instance.name if instance?.name",
-                 "instance?.name or None"
-             ]
-         ),
-         (
-             "hasattr no lint preserves",
-             "hasattr_conversion.jac",
-             "plain",
-             ["hasattr(instance"],
-             ["instance?."]
-         ),
-         (
-             "getattr to null ok",
-             "getattr_conversion.jac",
-             "lint",
-             [
-                 "instance?.value",
-                 "instance?.name",
-                 "instance?.value is None",
-                 "return o?.name",
-                 "echo(instance?.name)",
-                 "if instance?.value {",
-                 'getattr(instance, "value", 0)',
-                 'getattr(instance, "value")',
-                 "getattr(instance, attr_name, None)",
-                 'getattr(instance, "not-an-ident", None)',
-                 'getattr(instance, "class", None)',
-                 "getattr_lookalike(instance"
-             ],
-             [
-                 'getattr(instance, "value", None)',
-                 "getattr(instance, 'name', None)",
-                 'getattr(instance, "name", None)',
-                 'getattr(obj, "name", None)'
-             ]
-         ),
-         (
-             "getattr no lint preserves",
-             "getattr_conversion.jac",
-             "plain",
-             ["getattr(instance"],
-             ["instance?."]
-         ),
-         (
-             "ternary to or",
-             "ternary_to_or.jac",
-             "lint",
-             [
-                 "instance.value or 0",
-                 'instance?.name or "default"',
-                 "instance?.value",
-                 "if instance.name else",
-                 ("instance?.value or -1", "instance?.value or (- 1)")
-             ],
-             [
-                 "instance.value if instance.value else 0",
-                 'instance?.name if instance?.name else "default"',
-                 "instance?.value or None"
-             ]
-         ),
-         (
-             "ternary no lint preserves",
-             "ternary_to_or.jac",
-             "plain",
-             ["if instance.value", "else 0"],
-             []
-         ),
-         (
-             "import from semicolons removed",
-             "import_semicolon.jac",
-             "lint",
-             [
-                 "import from typing { Optional }",
-                 "import from sys { argv }",
-                 "import json;",
-                 "import math;",
-                 "obj MyClass",
-                 "def main"
-             ],
-             ["}\n    ;"]
-         ),
-         (
-             "import semicolons preserved without lint",
-             "import_semicolon.jac",
-             "plain",
-             ["import from typing", ";"],
-             []
-         ),
-         (
-             "future annotations removed",
-             "future_annotations.jac",
-             "lint",
-             ["import from os", "obj Person", "def greet", "def main"],
-             ["import from __future__"]
-         ),
-         (
-             "future annotations preserved without lint",
-             "future_annotations.jac",
-             "plain",
-             ["__future__", "annotations"],
-             []
-         ),
-         (
-             "W3037 auto-fix removes unnecessary -> None from abilities",
-             "unnecessary_none_return.jac",
-             "lint",
-             [
-                 "def no_return_with_none {",
-                 "def with_params(x: int, y: str) {",
-                 "def method(self: Foo) {",
-                 "def has_return_with_none -> None",
-                 "def no_return_with_type -> int"
-             ],
-             []
-         ),
-         (
-             "W3037 auto-fix removes unnecessary -> None from lambdas",
-             "unnecessary_none_return.jac",
-             "lint",
-             ["lambda (e: str) {", "lambda (x: int", "y: int) {", "lambda {"],
-             []
-         ),
-         (
-             "W3038 auto-fix converts useState to has declaration",
-             "usestate_to_has.jac",
-             "lint",
-             [
-                 "has count: int = 0",
-                 "label: str = \"hello\"",
-                 "count = count + 1;",
-                 "label = \"clicked\";"
-             ],
-             ["setCount", "setLabel", "= useState(", "import from \"react\""]
-         ),
-         (
-             "W3038 removes useState from partial import without breaking commas",
-             "usestate_partial_import.jac",
-             "lint",
-             [
-                 "has name: str = \"\"",
-                 "name = str(e.target.value);",
-                 "import from \"react\"",
-                 "JsxElement",
-                 "useEffect"
-             ],
-             ["setName", "= useState(", "{ useState", "useState,", ", }", "{ ,"]
-         ),
-         (
-             "W3038 does not remove import when useState call is not a destructure assignment",
-             "usestate_calls_remain.jac",
-             "lint",
-             ["useState(", "import from \"react\"", "useState"],
-             []
-         ),
-         (
-             "W3042 converts map lambda to list comprehension",
-             "map_lambda_to_comprehension.jac",
-             "lint",
-             [
-                 "for hour in hours",
-                 "[<div className=\"text-xs text-center\">{hour}</div> for hour in hours]",
-                 "items.map(",
-                 "lambda (a: any",
-                 "b: any)"
-             ],
-             ["for a in items", "for a, b in items"]
-         ),
-         (
-             "W3042 filter-map chain converts to filtered comprehension",
-             "filter_map_lambda_to_comprehension.jac",
-             "lint",
-             [
-                 "<li className=\"active\">{item.name}</li>",
-                 "for item in items",
-                 "if item.active"
-             ],
-             [".map(", ".filter("]
-         ),
-         (
-             "W3050 strip-comments removes all comments when selected",
-             "deslop.jac",
-             ["default", "strip-comments"],
-             ["Module docstring to deslop", "Archetype docstring to deslop"],
-             ["# standalone comment", "# inline comment", "# field comment"]
-         ),
-         (
-             "W3050 strip-comments keeps jac:ignore directives",
-             "deslop.jac",
-             ["default", "strip-comments"],
-             ["# jac:ignore[E1053]"],
-             ["# field comment"]
-         ),
-         (
-             "W3051 strip-docstrings removes all docstrings when selected",
-             "deslop.jac",
-             ["default", "strip-docstrings"],
-             ["# standalone comment", "# inline comment"],
-             ["Module docstring to deslop", "Archetype docstring to deslop"]
-         ),
-         (
-             "W3051 strip-docstrings removes string statements inside bodies",
-             "deslop_string_stmts.jac",
-             ["default", "strip-docstrings"],
-             [
-                 "KEPT_FSTRING",
-                 "KEPT_SUPPRESSED",
-                 "KEPT_LONE_CASE",
-                 "KEPT_LAMBDA_RETURN",
-                 "KEPT_BEFORE_LONE_EXPR",
-                 "KEPT_SLOT_CONTENT",
-                 "return m;"
-             ],
-             [
-                 "FIRST_STMT_DOC",
-                 "MID_BODY_DOC",
-                 "SINGLE_QUOTED_NOTE",
-                 "MULTI_",
-                 "NESTED_NOTE",
-                 "CASE_NOTE",
-                 "LAMBDA_NOTE"
-             ]
-         ),
-         (
-             "deslop rules fire under select all",
-             "deslop.jac",
-             ["all"],
-             ["# jac:ignore[E1053]"],
-             [
-                 "# standalone comment",
-                 "Module docstring to deslop",
-                 "Archetype docstring to deslop"
-             ]
-         ),
-         (
-             "property-to-native folds '@x.getter' into the accessor block",
-             "property_getter_decorator.jac",
-             ["all"],
-             [
-                 "has val: int {",
-                 "return self._val + 1;",
-                 "setter(new_val: int)",
-                 "@Container.val.setter"
-             ],
-             ["@property", "@val.getter", "@val.setter"]
-         )
-     ];
-
-test "each lint case formats its fixture as expected" {
-    failed: list[str] = [];
-    for (label, fixture, mode, present, absent) in LINT_CASES {
-        problems = text_problems(lint_fmt(fixture, mode), present, absent);
-        if problems {
-            failed.append(f"{label}: {problems}");
-        }
-    }
-    assert not failed , "\n".join(failed);
+test "each fixture lint-formats with its expected text" {
+    # fixture: (text the output must contain, text it must not contain)
+    want = {
+        "mixed_extraction.jac": (
+            ["glob x = 5;", "glob y = 10;", "with entry", "print("],
+            []
+        ),
+        "non_extractable.jac": (
+            [
+                "result = some_function()",
+                "value = obj.attr",
+                "item = arr[0]",
+                "with entry:__main__",
+                "glob existing_x = 5,\n     existing_y = ",
+                "existing_y = ",
+                "existing_z = "
+            ],
+            ["glob named_x"]
+        ),
+        "class_entry.jac": (
+            [
+                "class MyClass",
+                "glob module_var = 100;",
+                "cls_obj = MyClass();",
+                "glob a = 5;",
+                "glob b = 6;",
+                "with entry {\n    if TYPE_CHECKING",
+                "import from math { SupportsFloat }",
+                "import from math { SupportsIndex }"
+            ],
+            ["glob instance_var", "glob another_var", "glob list_var", "glob cls_obj"]
+        ),
+        "reassigned_entry.jac": (
+            ["glob once = 5;", "with entry", "count = 0;", "count = count + 1;"],
+            ["glob count"]
+        ),
+        "entry_reassigns_glob.jac": (
+            ["with entry", "config = 2;", "glob fresh = 10;"],
+            []
+        ),
+        "init_conversion.jac": (
+            [
+                "def init",
+                "def postinit",
+                "def greet",
+                "super.__init__",
+                "Person().__init__",
+                "__init__ = 5",
+                "print(__init__)"
+            ],
+            ["def __init__", "def __post_init__"]
+        ),
+        "consecutive_glob.jac": (
+            [
+                "glob x = 1,\n     y = 2,\n     z = 3;",
+                "glob:pub a = 10,\n     b = 20;",
+                "glob:protect c = 100,\n     d = 200,\n     e = 300;",
+                "glob m1 = 1;",
+                "glob:pub m2 = 2;",
+                "glob:protect m3 = 3;",
+                "glob before = 0;",
+                "glob after = 99;"
+            ],
+            []
+        ),
+        "staticmethod_decorator.jac": (
+            [
+                "static def already_static",
+                "@some_decorator",
+                "static def decorated_static"
+            ],
+            []
+        ),
+        "unnecessary_escape.jac": (
+            [
+                "foo = 1",
+                "bar = 2",
+                "myvar = 3",
+                "`node = 10",
+                "`edge = 20",
+                "`walker = 30"
+            ],
+            [
+                "`foo",
+                "`bar",
+                "`myvar",
+                "`count",
+                "`data",
+                "`name",
+                "`value",
+                "`item",
+                "`result",
+                "`input_val",
+                "`output_val",
+                "`total"
+            ]
+        ),
+        "empty_parens.jac": (
+            [
+                "def no_params {",
+                "def with_params(x: int)",
+                "def no_params_with_return -> int",
+                "def with_params_and_return(",
+                "x: int",
+                "def method_with_self(self: MyClass)",
+                "def method_with_params(self: MyClass, a: int, b: int) -> int",
+                "def reset {",
+                "def increment(amount: int)",
+                "def get_count -> int",
+                "impl Calculator.compute -> int",
+                "impl Calculator.process(x: int)",
+                "impl Calculator.run {"
+            ],
+            [
+                "def no_params()",
+                "def no_params_with_return()",
+                "def reset()",
+                "def get_count()",
+                "impl Calculator.compute()",
+                "impl Calculator.run()"
+            ]
+        ),
+        "hasattr_conversion.jac": (
+            [
+                "instance?.value",
+                "instance?.name",
+                'hasattr(instance, "name") or False',
+                "instance?.value or 0",
+                'instance?.name or "default"',
+                "instance?.value and",
+                "hasattr(instance, attr_name)",
+                "hasattr_lookalike(instance"
+            ],
+            [
+                'hasattr(instance, "value")',
+                "hasattr(instance, 'value')",
+                "instance.value if instance?.value",
+                "instance.name if instance?.name",
+                "instance?.name or None"
+            ]
+        ),
+        "getattr_conversion.jac": (
+            [
+                "instance?.value",
+                "instance?.name",
+                "instance?.value is None",
+                "return o?.name",
+                "echo(instance?.name)",
+                "if instance?.value {",
+                'getattr(instance, "value", 0)',
+                'getattr(instance, "value")',
+                "getattr(instance, attr_name, None)",
+                'getattr(instance, "not-an-ident", None)',
+                'getattr(instance, "class", None)',
+                "getattr_lookalike(instance"
+            ],
+            [
+                'getattr(instance, "value", None)',
+                "getattr(instance, 'name', None)",
+                'getattr(instance, "name", None)',
+                'getattr(obj, "name", None)'
+            ]
+        ),
+        "ternary_to_or.jac": (
+            [
+                "instance.value or 0",
+                'instance?.name or "default"',
+                "instance?.value",
+                "if instance.name else",
+                "instance?.value or -1"
+            ],
+            [
+                "instance.value if instance.value else 0",
+                'instance?.name if instance?.name else "default"',
+                "instance?.value or None"
+            ]
+        ),
+        "import_semicolon.jac": (
+            [
+                "import from typing { Optional }",
+                "import from sys { argv }",
+                "import json;",
+                "import math;",
+                "obj MyClass",
+                "def main"
+            ],
+            ["}\n    ;"]
+        ),
+        "future_annotations.jac": (
+            ["import from os", "obj Person", "def greet", "def main"],
+            ["import from __future__"]
+        ),
+        "unnecessary_none_return.jac": (
+            [
+                "def no_return_with_none {",
+                "def with_params(x: int, y: str) {",
+                "def method(self: Foo) {",
+                "def has_return_with_none -> None",
+                "def no_return_with_type -> int",
+                "lambda (e: str) {",
+                "lambda (x: int",
+                "y: int) {",
+                "lambda {"
+            ],
+            []
+        ),
+        "usestate_to_has.jac": (
+            [
+                "has count: int = 0",
+                'label: str = "hello"',
+                "count = count + 1;",
+                'label = "clicked";'
+            ],
+            ["setCount", "setLabel", "= useState(", 'import from "react"']
+        ),
+        "usestate_partial_import.jac": (
+            [
+                'has name: str = ""',
+                "name = str(e.target.value);",
+                'import from "react"',
+                "JsxElement",
+                "useEffect"
+            ],
+            ["setName", "= useState(", "{ useState", "useState,", ", }", "{ ,"]
+        ),
+        "usestate_calls_remain.jac": (
+            ["useState(", 'import from "react"', "useState"],
+            []
+        ),
+        "map_lambda_to_comprehension.jac": (
+            [
+                "for hour in hours",
+                '[<div className="text-xs text-center">{hour}</div> for hour in hours]',
+                "items.map(",
+                "lambda (a: any",
+                "b: any)"
+            ],
+            ["for a in items", "for a, b in items"]
+        ),
+        "filter_map_lambda_to_comprehension.jac": (
+            [
+                '<li className="active">{item.name}</li>',
+                "for item in items",
+                "if item.active"
+            ],
+            [".map(", ".filter("]
+        )
+    };
+    off = {fx: text_problems(lint_fmt(fx), m, n) for (fx, (m, n)) in want.items()};
+    assert not any(off.values()) , {
+        fx: bad
+        for (fx, bad) in off.items()
+        if bad
+    };
 }
 
-# Comments the auto-lint pass must keep when it rewrites the comment stress file.
-glob STRESS_COMMENTS: list[tuple[str, list[str]]] = [
-         (
-             "comment glob comments preserved",
-             [
-                 "# Comment before first glob",
-                 "# Comment between glob statements",
-                 "# Comment before third glob",
-                 "# Inline on private glob"
-             ]
-         ),
-         (
-             "comment has comments preserved",
-             [
-                 "# Comment before first has",
-                 "# Comment between has statements",
-                 "# Comment before third has",
-                 "# Inline on private has"
-             ]
-         ),
-         (
-             "comment method and impl comments preserved",
-             [
-                 "# Comment before method declaration",
-                 "# Comment before staticmethod",
-                 "# Comment before init",
-                 "# Implementation comments",
-                 "# Comment inside impl body",
-                 "# Inline return comment",
-                 "# Comment on staticmethod impl",
-                 "# Comment inside helper"
-             ]
-         ),
-         (
-             "comment enum comments preserved",
-             [
-                 "# Enum with consecutive assignments and comments",
-                 "# Comment before GREEN",
-                 "# Comment before BLUE"
-             ]
-         ),
-         (
-             "comment hasattr conversion comments preserved",
-             [
-                 "# Test hasattr conversion with comments",
-                 "# Comment before hasattr usage",
-                 "# Comment inside if block",
-                 "# Comment after if"
-             ]
-         ),
-         (
-             "comment ternary conversion comments preserved",
-             [
-                 "# Test ternary to or simplification with comments",
-                 "# Comment before ternary that should become or",
-                 "# Comment after ternary"
-             ]
-         ),
-         (
-             "comment entry block comments preserved",
-             [
-                 "# Test with entry block transformation",
-                 "# Comment at start of entry",
-                 "# Comment between statements",
-                 "# Comment before print"
-             ]
-         ),
-         (
-             "comment escaped name comments preserved",
-             [
-                 "# Test backtick escaped names with comments",
-                 "# Comment before escaped name",
-                 "# Method with escaped param"
-             ]
-         ),
-         (
-             "comment nested obj comments preserved",
-             ["# Nested obj with comments", "# Comment in inner obj has"]
-         )
-     ];
+test "each fixture keeps its source form when formatted without lint" {
+    want = {
+        "extractable.jac": (["with entry"], ["glob x", "glob int_val"]),
+        "consecutive_glob.jac": (["glob x = 1;", "glob y = 2;", "glob z = 3;"], []),
+        "staticmethod_decorator.jac": (["@staticmethod"], []),
+        "hasattr_conversion.jac": (["hasattr(instance"], ["instance?."]),
+        "getattr_conversion.jac": (["getattr(instance"], ["instance?."]),
+        "ternary_to_or.jac": (["if instance.value", "else 0"], []),
+        "import_semicolon.jac": (["import from typing", ";"], []),
+        "future_annotations.jac": (["__future__", "annotations"], [])
+    };
+    off = {
+        fx: text_problems(lint_fmt(fx, "plain"), m, n) for (fx, (m, n)) in want.items()
+    };
+    assert not any(off.values()) , {
+        fx: bad
+        for (fx, bad) in off.items()
+        if bad
+    };
+}
+
+test "each selected rule set rewrites its fixture as expected" {
+    # (fixture, selected rules, text the output must contain, text it must not contain)
+    cases = [
+        (
+            "deslop.jac",
+            ["default", "strip-comments"],
+            [
+                "Module docstring to deslop",
+                "Archetype docstring to deslop",
+                "# jac:ignore[E1053]"
+            ],
+            ["# standalone comment", "# inline comment", "# field comment"]
+        ),
+        (
+            "deslop.jac",
+            ["default", "strip-docstrings"],
+            ["# standalone comment", "# inline comment"],
+            ["Module docstring to deslop", "Archetype docstring to deslop"]
+        ),
+        (
+            "deslop_string_stmts.jac",
+            ["default", "strip-docstrings"],
+            [
+                "KEPT_FSTRING",
+                "KEPT_SUPPRESSED",
+                "KEPT_LONE_CASE",
+                "KEPT_LAMBDA_RETURN",
+                "KEPT_BEFORE_LONE_EXPR",
+                "KEPT_SLOT_CONTENT",
+                "return m;"
+            ],
+            [
+                "FIRST_STMT_DOC",
+                "MID_BODY_DOC",
+                "SINGLE_QUOTED_NOTE",
+                "MULTI_",
+                "NESTED_NOTE",
+                "CASE_NOTE",
+                "LAMBDA_NOTE"
+            ]
+        ),
+        (
+            "deslop.jac",
+            ["all"],
+            ["# jac:ignore[E1053]"],
+            [
+                "# standalone comment",
+                "Module docstring to deslop",
+                "Archetype docstring to deslop"
+            ]
+        ),
+        (
+            "property_getter_decorator.jac",
+            ["all"],
+            [
+                "has val: int {",
+                "return self._val + 1;",
+                "setter(new_val: int)",
+                "@Container.val.setter"
+            ],
+            ["@property", "@val.getter", "@val.setter"]
+        )
+    ];
+    off = {
+        f"{fx} {rules}": text_problems(lint_fmt(fx, rules), m, n)
+        for (fx, rules, m, n) in cases
+    };
+    assert not any(off.values()) , {
+        k: bad
+        for (k, bad) in off.items()
+        if bad
+    };
+}
 
 test "each comment in the stress file survives auto-lint" {
     formatted = JacProgram.jac_file_formatter(
         STRESS_TEST_PATH, auto_lint=True
     ).mod.main.gen.jac;
-    failed: list[str] = [];
-    for (label, comments) in STRESS_COMMENTS {
-        problems = text_problems(formatted, comments, []);
-        if problems {
-            failed.append(f"{label}: {problems}");
-        }
-    }
-    assert not failed , "\n".join(failed);
+    missing = [
+        c
+        for c in [
+            "# Comment before first glob",
+            "# Comment between glob statements",
+            "# Comment before third glob",
+            "# Inline on private glob",
+            "# Comment before first has",
+            "# Comment between has statements",
+            "# Comment before third has",
+            "# Inline on private has",
+            "# Comment before method declaration",
+            "# Comment before staticmethod",
+            "# Comment before init",
+            "# Implementation comments",
+            "# Comment inside impl body",
+            "# Inline return comment",
+            "# Comment on staticmethod impl",
+            "# Comment inside helper",
+            "# Enum with consecutive assignments and comments",
+            "# Comment before GREEN",
+            "# Comment before BLUE",
+            "# Test hasattr conversion with comments",
+            "# Comment before hasattr usage",
+            "# Comment inside if block",
+            "# Comment after if",
+            "# Test ternary to or simplification with comments",
+            "# Comment before ternary that should become or",
+            "# Comment after ternary",
+            "# Test with entry block transformation",
+            "# Comment at start of entry",
+            "# Comment between statements",
+            "# Comment before print",
+            "# Test backtick escaped names with comments",
+            "# Comment before escaped name",
+            "# Method with escaped param",
+            "# Nested obj with comments",
+            "# Comment in inner obj has"
+        ]
+        if c not in formatted
+    ];
+    assert not missing , missing;
 }
 
-# (case, fixture, how many [no-print] errors it reports under select ["all"])
-glob NO_PRINT_COUNTS: list[tuple[str, str, int]] = [
-         ("comment no print error", "no_print.jac", 2),
-         ("comment no print ignores qualified calls", "no_print.jac", 2),
-         (
-             "inline suppress wrong code does not suppress",
-             "inline_suppress_wrong_code.jac",
-             1
-         ),
-         ("inline suppress multiple codes", "inline_suppress.jac", 1)
-     ];
-
-test "each no-print case reports the expected error count" {
-    failed: list[str] = [];
-    for (label, fixture, expected) in NO_PRINT_COUNTS {
-        found = [
-            e.msg
-            for e in lint_prog(fixture, ["all"]).errors_had
-            if "[no-print]" in e.msg
-        ];
-        if len(found) != expected {
-            failed.append(f"{label}: expected {expected}, got {len(found)}: {found}");
-        }
-    }
-    assert not failed , "\n".join(failed);
+test "each fixture reports its expected no-print error count" {
+    want = {
+        # the 2 bare print() calls; console.print() is not flagged
+        "no_print.jac": 2,
+        "inline_suppress_wrong_code.jac": 1,
+        "inline_suppress.jac": 1
+    };
+    got = {
+        fx: len(
+            [
+                e
+                for e in lint_prog(fx, ["all"]).errors_had
+                if "[no-print]" in e.msg
+            ]
+        ) for fx in want
+    };
+    assert got == want , {
+        fx: (got[fx], want[fx])
+        for fx in want
+        if got[fx] != want[fx]
+    };
 }
-
-# (case, line a jac:ignore suppresses, line that must still report no-print)
-glob SUPPRESS_LINES: list[tuple[str, int, int]] = [
-         ("inline suppress by code", 4, 5),
-         ("inline suppress by alias", 9, 5)
-     ];
 
 test "inline jac:ignore suppresses no-print only on its own line" {
     prog = lint_prog("inline_suppress.jac", ["all"]);
-    lines = [
+    lines = {
         e.loc.first_line
         for e in prog.errors_had
         if "[no-print]" in e.msg
-    ];
-    failed = [
-        f"{label}: line {off} still reported or line {on} not reported: {lines}"
-        for (label, off, on) in SUPPRESS_LINES
-        if off in lines or on not in lines
-    ];
-    assert not failed , "\n".join(failed);
+    };
+    # line 4 is suppressed by code and line 9 by alias; line 5 still reports
+    assert lines & {4, 5, 9} == {5} , lines;
 }
 
 # ── TestCombineConsecutiveHas ────────────────────────────────────────────
