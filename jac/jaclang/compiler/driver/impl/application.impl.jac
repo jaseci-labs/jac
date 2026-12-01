@@ -603,6 +603,11 @@ impl _prepare(
             return _prepare_revision(
                 `entry, program, `root, entries, client, dev, console, inputs
             );
+        } except SourcesChanged {
+            for path in inputs {
+                (program.context_root or program).release_module(path);
+            }
+            raise;
         } finally {
             end_prepare_memo(memo);
         }

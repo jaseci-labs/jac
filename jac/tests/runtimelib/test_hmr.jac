@@ -29,6 +29,7 @@ def _as_any(v: any) -> any {
 test "prepared modules reload through their source path, retrying a mid-reload source change" {
     import sys;
     import jaclang.compiler.driver.application as driver;
+    import from jaclang.compiler.driver.progstate { ModuleHub }
     import from jaclang.runtime.runtime { JacRuntime as Jac }
     import from jaclang.runtime.preparation_lock { SourcesChanged }
     import from jaclang.server.hmr { SOURCES_CHANGED_ATTEMPTS }
@@ -52,9 +53,11 @@ test "prepared modules reload through their source path, retrying a mid-reload s
                 watcher=JacFileWatcher(watch_paths=[tmp])
             );
             original = driver.reprepare_application;
-            # (value, SourcesChanged raised before preparation succeeds)
-            for (value, failures) in [(2, 0), (3, 1), (4, SOURCES_CHANGED_ATTEMPTS)] {
-                label = f"failures={failures}";
+            original_install = ModuleHub.install;
+            # (value, SourcesChanged raised first, value written while main compiles)
+            rows = [(2, 0, 0), (3, 1, 0), (4, SOURCES_CHANGED_ATTEMPTS, 0), (5, 0, 60)];
+            for (value, failures, late) in rows {
+                label = f"failures={failures} late={late}";
                 calls: list[int] = [];
                 def flaky(*args: any, **kwargs: any) -> any {
                     calls.append(1);
@@ -63,12 +66,25 @@ test "prepared modules reload through their source path, retrying a mid-reload s
                     }
                     return original(*args, **kwargs);
                 }
+                def install(hub: any, path: str, mod: any) -> any {
+                    if late
+                        and path == os.path.realpath(source_path)
+                        and not calls[1:] {
+                        source_path.write_text(
+                            f'def value -> int {{ return {late}; }}\n'
+                        );
+                    }
+                    return original_install(hub, path, mod);
+                }
                 source_path.write_text(
                     'def value -> int { return ' + str(value) + '; }\n'
                 );
                 with patch.object(driver, 'reprepare_application', flaky) {
-                    reloader._process_change(str(source_path));
+                    with patch.object(ModuleHub, 'install', install) {
+                        reloader._process_change(str(source_path));
+                    }
                 }
+                value = late or value;
                 updated: any = load_prepared_module(str(source_path));
                 if failures < SOURCES_CHANGED_ATTEMPTS {
                     assert not reloader.diagnostics() , label;

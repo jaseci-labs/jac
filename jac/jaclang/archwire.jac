@@ -2518,6 +2518,7 @@ graph import {
     ]
     runtime.preparation_lock ++> [
         compiler.driver.application._check { BuildFailed },
+        compiler.driver.application._prepare { SourcesChanged },
         compiler.driver.application._prepare_revision { SourcesChanged },
         server.hmr.HotReloader._reload_server_module {
             PREPARATION_LOCK,
