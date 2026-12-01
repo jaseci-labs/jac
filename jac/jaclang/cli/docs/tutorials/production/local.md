@@ -121,7 +121,9 @@ One exception, for now. When a workspace's service apps run as a fleet
 (`jac run <app> --fleet`, or `[scale.gateway] colocate = false`), a
 `[scale.gateway] gateway_port` in `jac.toml` does **not** pin, because the loaded
 config supplies a default for that key and nothing downstream can tell a port you chose
-from one that was merely assumed. Pass `--port` to pin the gateway.
+from one that was merely assumed. Pass `--port` to pin the gateway. For the same
+reason `[serve] port = 8000` reads as the default and can still move; pin 8000 with
+`--port 8000` or `JAC_SERVE_PORT=8000`.
 
 Leave the port unset and the default behaves as before, relocating with a notice:
 

@@ -124,6 +124,7 @@ test "kind service -> serve headless" {
 test "a served file binds --port, then JAC_SERVE_PORT, then [serve] port, then 8000" {
     import from unittest.mock { patch }
     import from jaclang.server.settings { ServeConfigError, ServeSettings }
+    import from jaclang.cli.dispatch { _apply_profile }
     cli = "kind = \"cli\"\nentry-point = \"main\"\n";
     service = "kind = \"service\"\nentry-point = \"main\"\n";
     pinned = "\n[serve]\nport = 18002\n";
@@ -139,7 +140,9 @@ test "a served file binds --port, then JAC_SERVE_PORT, then [serve] port, then 8
         ("file", cli + pinned, None, None, True, 18003, False),
         ("file", app_overlay, None, None, None, 8100, True),
         ("fleet", fleet + pinned, None, None, None, 18002, True),
-        ("bundle", service + pinned, "18003", None, None, 18003, True)
+        ("bundle", service + pinned, "18003", None, None, 18003, True),
+        ("outside", pinned, None, None, None, None, None),
+        ("outside", pinned, None, None, False, None, None)
     ];
     seen: list[dict[str, any]] = [];
     def stop_at_settings(base: any, overrides: any = None, config: any = None) -> any {
@@ -165,16 +168,30 @@ test "a served file binds --port, then JAC_SERVE_PORT, then [serve] port, then 8
         ), patch("jaclang.scale.plugin.scale_local_serve", stop_at_fleet), patch(
             "jaclang.dist.jab.jab_app_meta", sealed_service
         ) {
-            if via == "bundle" {
-                execution.run_jab_image(Path(d), typed, [], True, "p.jab");
+            if via == "outside" {
+                tool = tempfile.mkdtemp();
+                _tmp_dirs.append(tool);
+                Path(tool, "hello.jac").write_text("with entry { print(\"ok\"); }");
+                saved = os.getcwd();
+                args: dict[str, any] = {"port": None, "profile": ""};
+                os.chdir(d);
+                set_config(None);
+                _apply_profile(execution.SPEC_RUN, args);
+                rc = execution.run(
+                    target=f"{tool}/hello.jac", serve_mode=dev, port=args["port"]
+                );
+                os.chdir(saved);
+            } elif via == "bundle" {
+                rc = execution.run_jab_image(Path(d), typed, [], True, "p.jab");
             } else {
-                execution.run(
+                rc = execution.run(
                     target=f"{d}/main.jac", serve_mode=True, port=typed, dev=dev
                 );
             }
         }
         got = [(s.get("port"), s.get("strict_port")) for s in seen];
-        assert got == [(want_port, want_strict)] , f"{row}: bound {got}";
+        want = [(want_port, want_strict)] if want_port else [];
+        assert got == want and (want or rc == 0) , f"{row}: bound {got}, rc {rc}";
     }
     _cleanup();
 }
