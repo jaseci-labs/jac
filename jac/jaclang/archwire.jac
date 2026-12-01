@@ -2882,7 +2882,6 @@ graph import {
     server.identity.user_manager ++> [
         runtime.runtime.JacPersistence.get_user_manager
             | scale.admin.admin_portal
-            | scale.runtime.gateway.microservice_gateway
             | scale.sso.oauth_session
             | scale.sso.sso_auth
             | scale.tests.data.test_gateway_owned_identity
@@ -2895,6 +2894,7 @@ graph import {
             | scale.tests.server.test_sso_grants
             | scale.tests.server.test_stream_ws
             | scale.tests.server.test_ws_hardening { UserManager },
+        scale.runtime.gateway.microservice_gateway { GATEWAY_ISSUER, UserManager },
         scale.server.jobs_ext { SYSTEM_USER, UserRole },
         scale.server.webhook_ext { SYSTEM_USER },
         scale.tests.server.oauth_fixtures
