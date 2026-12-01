@@ -144,9 +144,14 @@ test "trace filter renders bracket escapes Loki's parser accepts" {
         + f"2024-05-22T21:12:27Z [trace={hex_tid}] undashed\n"
         + "2024-05-22T21:12:28Z [trace=ffffffff] other\n"
         + '2024-05-22T21:12:29Z {"trace_id": 123, "msg": "numeric"}\n'
+        + "2024-05-22T21:12:30Z INFO - [trace=abc12345] prefixed\n"
     );
     for (level, trace_id, expected) in (
-        ("", tid, ["[trace=abc12345] plain", "json"]),
+        (
+            "",
+            tid,
+            ["[trace=abc12345] plain", "json", "INFO - [trace=abc12345] prefixed"]
+        ),
         ("error", tid, ["json"]),
         ("", hex_tid, [f"[trace={hex_tid}] undashed"]),
         (
@@ -157,7 +162,8 @@ test "trace filter renders bracket escapes Loki's parser accepts" {
                 "json",
                 f"[trace={hex_tid}] undashed",
                 "[trace=ffffffff] other",
-                "numeric"
+                "numeric",
+                "INFO - [trace=abc12345] prefixed"
             ]
         )
     ) {
@@ -184,13 +190,27 @@ test "search filter doubles backslashes before escaping quotes" {
     # The final LogQL fragment must read: |= "say \"hi\""
     assert '|= "say \\"hi\\""' in q , f"unexpected escape shape: {q}";
 
+    import json;
     import from jaclang.scale.admin.logs { _pod_log_lines }
 
-    text = '2024-05-22T21:12:25Z they say "hi"\n2024-05-22T21:12:26Z they say hi\n';
-    pod = _pod_log_lines(
-        text, {"pod": "p1"}, 0, 2_000_000_000_000_000_000, "", 'say "hi"', ""
-    );
-    assert [line["msg"] for line in pod] == ['they say "hi"'] , f"search kept {pod}";
+    sep = chr(0x2028);
+    json_line = json.dumps({"msg": f"first{sep}second"}, ensure_ascii=False);
+    for (text, search, expected) in (
+        (
+            '2024-05-22T21:12:25Z they say "hi"\n2024-05-22T21:12:26Z they say hi\n',
+            'say "hi"',
+            ['they say "hi"']
+        ),
+        (f"2024-05-22T21:12:27Z {json_line}\n", "second", [f"first{sep}second"])
+    ) {
+        msgs = [
+            line["msg"]
+            for line in _pod_log_lines(
+                text, {"pod": "p1"}, 0, 2_000_000_000_000_000_000, "", search, ""
+            )
+        ];
+        assert msgs == expected , f"search {search!r} kept {msgs}";
+    }
 }
 
 
