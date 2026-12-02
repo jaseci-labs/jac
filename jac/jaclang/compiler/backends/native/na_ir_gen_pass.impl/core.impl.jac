@@ -2417,12 +2417,7 @@ impl NaIRGenPass._primitive_method_takes_kwargs(
     type_name: str, method_name: str
 ) -> bool {
     return (type_name, method_name)
-        in {
-            ("list", "sort"),
-            ("str", "splitlines"),
-            ("bytes", "decode"),
-            ("bytes", "splitlines")
-        };
+        in {("list", "sort"), ("str", "splitlines"), ("bytes", "decode")};
 }
 
 impl NaIRGenPass._dispatch_primitive_method(

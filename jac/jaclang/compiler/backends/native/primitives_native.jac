@@ -567,14 +567,6 @@ class NativeBytesEmitter(BytesEmitter[(ir.Value, NativeEmitCtx)]) {
         which: int
     ) -> (ir.Value | None);
 
-    def _emit_split(
-        self: NativeBytesEmitter,
-        ctx: NativeEmitCtx,
-        target: ir.Value,
-        args: list[ir.Value],
-        helper: str
-    ) -> (ir.Value | None);
-
     def emit_decode(
         self: NativeBytesEmitter,
         ctx: NativeEmitCtx,
