@@ -563,6 +563,13 @@ impl BoundaryAnalysisPass._register_client_bridged_import(nd: Import) -> None {
             continue;
         }
         prior = manifest.bindings.get(local_name);
+        key = local_name;
+        if prior is not None
+            and prior.ast_node is not ability
+            and prior.provider_app != provider_app {
+            key = f"{local_name}@{provider_app}";
+            prior = manifest.bindings.get(key);
+        }
         if prior is not None and prior.ast_node is not ability {
             self.ctx.emit(
                 E2036,
@@ -573,7 +580,7 @@ impl BoundaryAnalysisPass._register_client_bridged_import(nd: Import) -> None {
             continue;
         }
         (ret_type, param_types, param_names) = self._signature_of_decl(ability);
-        manifest.bindings[local_name] = InteropBinding(
+        manifest.bindings[key] = InteropBinding(
             name=sym_name,
             source_context=InteropContext.SERVER,
             callers={InteropContext.CLIENT},
