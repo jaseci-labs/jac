@@ -2493,7 +2493,11 @@ impl NativeBytesEmitter.emit_splitlines(
     }
     keepends: ir.Value = args[0] if args else ir.Constant(ir.IntType(1), 0);
     if "keepends" in kwargs {
-        keepends = ctx.pass_ref._codegen_expr(kwargs["keepends"]);
+        given = ctx.pass_ref._codegen_expr(kwargs["keepends"]);
+        if given is None {
+            return None;
+        }
+        keepends = given;
     }
     return self._kernel_call(ctx, "jac_bytes_splitlines", [target, keepends]);
 }
