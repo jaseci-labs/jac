@@ -450,7 +450,11 @@ impl function_callback(
 
 impl register_function_endpoints(server: JacAPIServer) {
     introspector = server.introspector;
-    claimed = set(introspector.declared_api_paths());
+    claimed = {
+        (HTTPMethod(spec.method or HTTPMethod.POST), str(spec.path))
+        for (_name, _kind, spec) in introspector.restspec_routes()
+        if spec.path
+    };
     for rec in introspector.served('function') {
         func_name = rec.name;
         if introspector.is_scheduled(func_name) {
@@ -465,16 +469,16 @@ impl register_function_endpoints(server: JacAPIServer) {
             HTTPMethod(restspec.method) if restspec?.method else HTTPMethod.POST
         );
         declared = str(restspec.path) if restspec?.path else '';
-        defaults = {
-            f"/function/{name}" for name in (func_name, rec.qualified or func_name)
-        };
-        paths = {declared}
-            if declared and declared != f"/function/{func_name}"
-            else {
-                path
-                for path in defaults
-                if path not in claimed or path == declared
-            };
+        default_path = f"/function/{func_name}";
+        module_path = f"/function/{rec.qualified or func_name}";
+        paths = {declared or default_path};
+        if declared in ('', default_path) {
+            if (method, module_path) in claimed and module_path != declared {
+                paths.discard(module_path);
+            } else {
+                paths.add(module_path);
+            }
+        }
         raw_body: bool = restspec is not None and not restspec.envelope;
         raw_media: (str | None) = (
             str(restspec.produces or 'text/plain') if raw_body else None

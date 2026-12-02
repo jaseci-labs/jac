@@ -49,6 +49,12 @@ def:pub named_path_func -> str {
     return "named_path_func";
 }
 
+"""Function declaring GET on the module path of `named_path_func`."""
+@restspec(method=HTTPMethod.GET, path="/function/restspec_fixtures.named_path_func")
+def:pub z_get_module_path_func -> str {
+    return "z_get_module_path_func";
+}
+
 """Function declaring the module path of `post_func`."""
 @restspec(path="/function/restspec_fixtures.post_func")
 def:pub z_module_path_func -> str {
