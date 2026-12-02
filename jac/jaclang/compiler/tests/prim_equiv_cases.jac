@@ -280,7 +280,7 @@ glob STR_NA_GAPS: list[any] = [
          ),
          ("set", "prim_set.jac", "set_py", "set_cl", "set_na", ["cl", "na"]),
          ("tuple", "prim_tuple.jac", "tuple_py", "tuple_cl", "tuple_na", ["cl"]),
-         ("range", "prim_range.jac", "range_py", "range_cl", "range_na", ["cl"]),
+         ("range", "prim_range.jac", "range_py", "range_cl", "range_na", ["cl", "na"]),
          (
              "builtins format long",
              "prim_format_builtin.jac",
