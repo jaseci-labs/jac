@@ -260,9 +260,7 @@ impl JacClientCompiler.emit_dependencies(
     }
 
     for asset in closure.assets {
-        self.input_files[str(asset)] = compute_content_sha256(str(asset))
-            if asset.is_file()
-            else "";
+        self.input_files[str(asset)] = ct_dep_digest(str(asset));
         if asset.suffix == '.js' {
             self._copy_js_file(asset, source_root);
         } elif asset.suffix in {'.ts', '.tsx'} {

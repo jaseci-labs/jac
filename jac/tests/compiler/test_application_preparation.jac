@@ -786,31 +786,80 @@ test "a torn prepared revision is rejected only for sources that changed" {
         }
         assert failed;
     }
-    # A client file the last build read and this one does not (a removed CSS
-    # import) is not a change while its content is the same.
+    # An imported client file is checked against its own recorded digest, so
+    # only an edit or a delete re-prepares and a removed import is not a change.
     import from jaclang.client.compiler { ViteCompiler }
-    import from jaclang.compiler.driver.jir { compute_content_sha256 }
+    import from jaclang.compiler.driver.jir { ct_dep_digest }
     with tempfile.TemporaryDirectory() as tmp {
         path = Path(tmp) / 'main.jac';
         css = Path(tmp) / 'styles' / 'x.css';
         css.parent.mkdir();
-        css.write_text('body { color: red; }\n');
-        reads = [{str(css): compute_content_sha256(str(css))}, {}];
+        builds: list[bool] = [];
+        imports: list[bool] = [True];
+        torn: list[bool] = [];
         def build(
             self: any, module: any, module_path: any
         ) -> tuple[list[str], list[str]] {
-            self.jac_client_compiler.input_files = reads.pop(0);
+            builds.append(True);
+            self.jac_client_compiler.input_files = {str(css): ct_dep_digest(str(css))}
+                if imports[0] and css.is_file()
+                else {};
             self.jac_client_compiler.client_modules = {};
+            if torn {
+                css.write_text('body { color: black; }\n');
+            }
             return ([], []);
         }
+        def source(body: str, imported: bool) {
+            path.write_text('def:pub app -> JsxElement { ' + body + ' }\n');
+            imports[0] = imported;
+        }
+        css.write_text('body { color: red; }\n');
+        source('return <div/>;', True);
         try {
             with patch.object(ViteCompiler, 'compile', build) {
-                for body in ['return <div/>;', 'return <p/>;'] {
-                    path.write_text('def:pub app -> JsxElement { ' + body + ' }\n');
+                for (label, change, rebuilt) in [
+                    ("a first build", lambda -> any { return None; }, True),
+                    ("no change", lambda -> any { return None; }, False),
+                    (
+                        "an edited import",
+                        lambda -> any { return css.write_text(
+                            'body { color: blue; }\n'
+                        ); },
+                        True
+                    ),
+                    (
+                        "a removed import",
+                        lambda -> any { return source('return <p/>;', False); },
+                        True
+                    ),
+                    (
+                        "a restored import",
+                        lambda -> any { return source('return <div/>;', True); },
+                        True
+                    ),
+                    ("a deleted import", lambda -> any { return css.unlink(); }, True)
+                ] {
+                    count = len(builds);
+                    change();
                     prepare_application(
                         str(path), JacProgram(), tmp, client=True, dev=True
                     );
+                    forget(str(path));
+                    assert (len(builds) > count) == rebuilt , label;
                 }
+                torn.append(True);
+                css.write_text('body { color: green; }\n');
+                source('return <span/>;', True);
+                failed = False;
+                try {
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                } except RuntimeError as error {
+                    failed = type(error).__name__ == 'SourcesChanged';
+                }
+                assert failed , "an import edited during the build";
             }
         } finally {
             forget(str(path));
