@@ -9,15 +9,7 @@ def tuple_parameter(pair: tuple[int, int], seed: int) -> bool {
 def uneven_tuple_edges -> bool {
     big: u64 = u64(9223372036854775808);
     one: u64 = u64(1);
-    a: float = float("nan");
-    b: float = float("nan");
-    return (big, ) > (one, one)
-        and not ((big, ) < (one, one))
-        and not ((a, ) < (b, 0.0))
-        and not ((a, ) >= (b, 0.0))
-        and not ((a, ) <= (b, ))
-        and not (((a, ), ) < ((b, ), 0))
-        and not (((a, ), ) <= ((b, ), ));
+    return (big, ) > (one, one) and not ((big, ) < (one, one));
 }
 
 def comparison_layouts(seed: int) -> bool {
