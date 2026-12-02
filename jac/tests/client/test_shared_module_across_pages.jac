@@ -14,6 +14,7 @@ import from pathlib { Path }
 import from tempfile { mkdtemp }
 
 import from jaclang.client.jac_client_compiler { JacClientCompiler }
+import from jaclang.compiler.driver.jir { ct_dep_digest }
 import from jaclang.compiler.frontend.codeinfo { ClientArtifact, ClientManifest }
 
 glob PAGE: str = 'def:pub page -> JsxPage {\n    return <div/>;\n}\n';
@@ -56,6 +57,7 @@ test "a shared module a later page grows is written with every page's pulls" {
         for path in [first, second] {
             _write(path, PAGE);
         }
+        before = ct_dep_digest(str(main), with_annexes=True);
         compiled: list[Path] = [];
         def compile_to_js(
             path: Path, source_root: (Path | None) = None
@@ -105,6 +107,9 @@ test "a shared module a later page grows is written with every page's pulls" {
                     {str(mid): ["Label"]}
                 );
             }
+            if compiled.count(main) == 2 {
+                _write(main, "# edited while it compiles\n");
+            }
             return _artifact("export function app() {}\n", ["app"]);
         }
         jcc = JacClientCompiler(
@@ -124,6 +129,8 @@ test "a shared module a later page grows is written with every page's pulls" {
         (exports, _) = jcc.compile(None, main);
         written = (proj / "compiled" / "shared.js").read_text(encoding="utf-8");
         helper_emitted = (proj / "compiled" / "helper.js").is_file();
+        recorded = jcc.client_modules[str(main)];
+        edited = main.read_text(encoding="utf-8");
     } finally {
         shutil.rmtree(proj, ignore_errors=True);
     }
@@ -133,43 +140,11 @@ test "a shared module a later page grows is written with every page's pulls" {
         + f"after the first page wrote the module; got:\n{written}"
     );
     assert "name_of" in exports;
+    assert edited and recorded == before , (
+        "the recorded digest is not of the source main.js was built from"
+    );
     assert helper_emitted , (
         "helper.js must be emitted: shared.js imports it only after the second page "
         "grew the module, so no earlier walk reached it"
     );
-}
-
-test "a client module's recorded digest matches the source its JS was built from" {
-    import from jaclang.compiler.driver.jir { ct_dep_digest }
-    proj = Path(mkdtemp(prefix="jac-client-record-")).resolve();
-    try {
-        main = proj / "main.jac";
-        _write(main, "first\n");
-        reads: list[str] = [];
-        def compile_to_js(
-            path: Path, source_root: (Path | None) = None
-        ) -> ClientArtifact {
-            reads.append(path.read_text(encoding="utf-8"));
-            if len(reads) == 2 {
-                _write(main, "second\n");  # edited while the written compile runs
-            }
-            return _artifact(f"export const v = {len(reads)};\n", ["v"]);
-        }
-        jcc = JacClientCompiler(
-            project_dir=proj,
-            runtime_path=None,
-            compile_to_js_func=compile_to_js,
-            extract_exports_func=lambda (m: any) -> list[str] { return list(
-                m.exports
-            ); },
-            extract_globals_func=lambda (m: any, mod: any) -> dict[str, any] { return {}; },
-            compiled_dir=proj / "compiled"
-        );
-        jcc.compile(None, main);
-        _write(main, reads[-1]);
-        assert jcc.client_modules[str(main)]
-            == ct_dep_digest(str(main), with_annexes=True) , "record does not match the compiled source";
-    } finally {
-        shutil.rmtree(proj, ignore_errors=True);
-    }
 }
