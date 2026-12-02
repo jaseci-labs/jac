@@ -301,6 +301,24 @@ const PROFILE_LOADS = [
   { name: "another profile resets", profile: "p2", app: "svc", sent: "tok-5", left: null, resets: 1 },
 ];
 
+// One tab: each row is a page load that makes the same call to the page's own
+// app. `signIn` stores a token and `checked` has jacIsLoggedIn() find a valid
+// one first; either is gone again by the time the call goes out.
+const SIGNED_OUT_LOADS = [
+  { name: "first load resets", sent: null, left: null, resets: 1 },
+  { name: "reloaded and still signed out is left alone", sent: null, left: null, resets: 0 },
+  { name: "every load after that too", sent: null, left: null, resets: 0 },
+  { name: "signing in clears that", signIn: true, sent: null, left: null, resets: 1 },
+  { name: "then left alone again", sent: null, left: null, resets: 0 },
+  { name: "a rejected token resets", sent: "tok-6", left: null, resets: 1 },
+  { name: "dropped, the reloaded signed-out page is left alone", sent: null, left: null, resets: 0 },
+  { name: "a token found valid clears that", checked: "tok-9", sent: null, left: null, resets: 1 },
+  { name: "then left alone", sent: null, left: null, resets: 0 },
+  { name: "a token put back and accepted", sent: "tok-8", status: 200, left: "tok-8", resets: 0 },
+  { name: "gone again, the next signed-out load resets once", sent: null, left: null, resets: 1 },
+  { name: "and is left alone after that", sent: null, left: null, resets: 0 },
+];
+
 for (const [fn, send, bridges] of senders) {
   for (const c of CASES) {
     if (bridges || (!c.app && c.sent !== null)) await load(`${target} ${fn}`, send, bridges, c);
@@ -312,6 +330,29 @@ for (const [fn, send, bridges] of senders) {
     if (bridges || c.sent !== null) await load(`web ${fn}: profile`, send, bridges, c);
   }
   delete globalThis.__JAC_PROFILES__;
+  sessionStorage.clear();
+  for (const c of SIGNED_OUT_LOADS) {
+    if (!bridges && c.sent === null) continue;
+    if (c.signIn) core.jacSetToken("tok-7");
+    if (c.checked) {
+      seed(c.checked);
+      core.jacIsLoggedIn();
+    }
+    await load(`web ${fn}: signed out`, send, bridges, c);
+  }
+}
+
+// The SSO sender only calls with a token: an accepted SSO call clears the mark a
+// signed-out walker call left.
+if (target === "web") {
+  sessionStorage.clear();
+  const [, walker] = senders[0];
+  const [, sso] = senders[2];
+  const tag = "web __jacAuthedJson: signed out";
+  await load(tag, walker, true, { name: "a walker call resets", sent: null, left: null, resets: 1 });
+  await load(tag, walker, true, { name: "and is then left alone", sent: null, left: null, resets: 0 });
+  await load(tag, sso, false, { name: "an accepted SSO call", sent: "tok-10", status: 200, left: "tok-10", resets: 0 });
+  await load(tag, walker, true, { name: "clears that", sent: null, left: null, resets: 1 });
 }
 
 console.log(failures.length ? `FAILED: ${failures.join(", ")}` : "OK");
@@ -323,7 +364,10 @@ process.exit(failures.length ? 1 : 0);
     the token changed while the call was out   nothing, the newer login stays
     another app, a token was sent              token dropped, page reset once
     another app, no token                      nothing, a visitor never reloads
-    the page's own app, token or not           token dropped, page reset once
+    the page's own app, a token was sent       token dropped, page reset once
+    the page's own app, no token               page reset once, and not again
+                                                 until a token is sent, stored or
+                                                 found valid
     desktop profile, token put back by the     one reset per profile, until that
       host and rejected again                    token expires or is gone
 
