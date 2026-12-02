@@ -45,3 +45,12 @@ def optional_arithmetic(value: int | None) -> int {
 def optional_values(seed: int) -> bool {
     return optional_arithmetic(None) == 0 and optional_arithmetic(seed) == seed + 1;
 }
+
+def nested_literals(seed: int) -> bool {
+    a: float = float("nan");
+    b: float = float("nan");
+    return ((seed, seed + 1), ) == ((seed, seed + 1), )
+        and ((seed, seed + 1), ) < ((seed, seed + 2), )
+        and ((seed, ), (seed + 1, )) >= ((seed, ), (seed, ))
+        and not (((a, ), ) == ((b, ), ));
+}
