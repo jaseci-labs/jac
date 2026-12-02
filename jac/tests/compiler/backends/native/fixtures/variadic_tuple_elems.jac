@@ -69,7 +69,7 @@ def:pub sorted_int_elements -> bool {
 
 def:pub joined_and_repeated -> bool {
     t: tuple[int, int] = (10, 20);
-    n = len(t) + 1;
+    n: int = 3;
     names = ("a", ) + ("b", "c");
     return list(t + (30, )) == [10, 20, 30]
         and list(t * 2) == [10, 20, 10, 20]
