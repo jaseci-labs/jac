@@ -3656,6 +3656,7 @@ walker NaIRGenPass(CompilerPass) {
         left_node: uni.UniNode, right_node: uni.UniNode
     ) -> (TypeBase | None);
 
+    def _tuple_cmp_shape(ty: ir.Type) -> str;
     def _restore_erased_cmp_operands(
         left: ir.Value, right: ir.Value, ty: (TypeBase | None)
     ) -> tuple[ir.Value, ir.Value];

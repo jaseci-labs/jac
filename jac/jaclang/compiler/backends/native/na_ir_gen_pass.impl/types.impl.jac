@@ -4988,7 +4988,8 @@ impl NaIRGenPass._emit_comparison(
         tcmp_right_val: (ir.Value | None) = None;
         if isinstance(left_layout, ir.LiteralStructType)
             and isinstance(right_layout, ir.LiteralStructType)
-            and str(left_layout) == str(right_layout) {
+            and self._tuple_cmp_shape(left_layout)
+                == self._tuple_cmp_shape(right_layout) {
             tcmp_struct = left_layout;
             tcmp_left_val = self.builder.load(left, name="tcmp.l.val")
                 if isinstance(left_type, ir.PointerType)
@@ -5733,6 +5734,17 @@ impl NaIRGenPass._cmp_static_type(
         return None;
     }
     return _lt;
+}
+
+impl NaIRGenPass._tuple_cmp_shape(ty: ir.Type) -> str {
+    _tuples = list(self.tuple_types.values());
+    if isinstance(ty, ir.PointerType) and ty.pointee in _tuples {
+        ty = ty.pointee;
+    }
+    if isinstance(ty, ir.LiteralStructType) and ty in _tuples {
+        return "{" + ", ".join([self._tuple_cmp_shape(e) for e in ty.members()]) + "}";
+    }
+    return str(ty);
 }
 
 impl NaIRGenPass._is_graph_type(ty: (TypeBase | None)) -> bool {
