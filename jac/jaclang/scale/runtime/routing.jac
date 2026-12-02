@@ -53,6 +53,3 @@ def is_gateway_owned_segment(segment: str) -> bool;
 
 
 def guard_route_prefix(name: str, prefix: str);
-
-
-def format_route_lines(routes: dict[str, str]) -> list[str];
