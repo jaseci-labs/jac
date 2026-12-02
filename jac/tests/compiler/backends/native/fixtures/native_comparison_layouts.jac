@@ -15,7 +15,9 @@ def uneven_tuple_edges -> bool {
         and not ((big, ) < (one, one))
         and not ((a, ) < (b, 0.0))
         and not ((a, ) >= (b, 0.0))
-        and not ((a, ) <= (b, ));
+        and not ((a, ) <= (b, ))
+        and not (((a, ), ) < ((b, ), 0))
+        and not (((a, ), ) <= ((b, ), ));
 }
 
 def comparison_layouts(seed: int) -> bool {
