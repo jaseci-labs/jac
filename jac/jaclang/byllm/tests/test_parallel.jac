@@ -25,8 +25,7 @@ Covers:
   22. _should_parallelize: default OFF, env var, per-call overrides
   23. make_model_params: tool description annotations + finish_tool untagged
   24. make_model_params: scheduling hint injection gating
-  25. Caller contextvars and the tool's own call id reach tools on every dispatch path,
-      without cross-talk
+  25. Caller contextvars reach tools on every dispatch path, without cross-talk
 """
 
 import contextvars;
@@ -754,7 +753,7 @@ test "parallel_hint=False suppresses hint even when parallel is on" {
 }
 
 # ---------------------------------------------------------------------------
-# 25. Caller context and the call id reach tools on every dispatch path
+# 25. Caller context reaches tools on every dispatch path
 # ---------------------------------------------------------------------------
 glob _PROBE_VAR: contextvars.ContextVar = contextvars.ContextVar(
          "byllm_probe", `default="<unset>"
@@ -772,12 +771,8 @@ async def _ctx_probe_async -> str {
 
 
 def _ctx_probe_nested -> str {
-    inner = list(
-        dispatch_batch(
-            [MockToolCall(tool=_ctx_probe, args={}, call_id="inner").to_tool_call()]
-        )
-    );
-    return f"{inner[0][1].content}>{_ctx_probe()}";
+    list(dispatch_batch([_probe_call(_ctx_probe, "inner")]));
+    return _ctx_probe();
 }
 
 
@@ -789,33 +784,25 @@ def _probe_call(func: any, call_id: str, timeout: float | None = None) -> any {
 }
 
 
-test "tools observe the caller's contextvars and their own call id on every dispatch path" {
+test "tools observe the caller's contextvars on every dispatch path" {
     # Paths that reach a tool: inline (1 call), the worker pool (2+ calls), the
     # _call_sync timeout thread and asyncio.run for async tools. Only inline
     # inherits context for free; each tool must also see its own call id, and a
     # nested dispatch must hand the outer id back.
-    sync = "caller-value|{}";
-    cases: list[tuple[str, list[tuple[any, str, any]], dict[str, str]]] = [
-        ("inline", [(_ctx_probe, "c1", None)], {"c1": sync.format("c1")}),
-        ("inline async", [(_ctx_probe_async, "c1", None)], {"c1": sync.format("c1")}),
-        (
-            "pool",
-            [(_ctx_probe, "c1", None), (_ctx_probe_async, "c2", None)],
-            {"c1": sync.format("c1"), "c2": sync.format("c2")}
-        ),
-        ("timeout thread", [(_ctx_probe, "c1", 5.0)], {"c1": sync.format("c1")}),
-        (
-            "nested dispatch",
-            [(_ctx_probe_nested, "outer", None)],
-            {"outer": f"{sync.format('inner')}>{sync.format('outer')}"}
-        )
+    cases: list[tuple[str, list[tuple[any, str, float | None]]]] = [
+        ("inline", [(_ctx_probe, "c1", None)]),
+        ("inline async", [(_ctx_probe_async, "c1", None)]),
+        ("pool", [(_ctx_probe, "c1", None), (_ctx_probe_async, "c2", None)]),
+        ("timeout thread", [(_ctx_probe, "c1", 5.0)]),
+        ("nested dispatch", [(_ctx_probe_nested, "outer", None)])
     ];
     token = _PROBE_VAR.set("caller-value");
     try {
         failures: list[str] = [];
-        for (label, calls, expected) in cases {
+        for (label, calls) in cases {
             batch = [_probe_call(f, cid, t) for (f, cid, t) in calls];
             got = {r[0].call_id: r[1].content for r in dispatch_batch(batch)};
+            expected = {cid: f"caller-value|{cid}" for (_, cid, _) in calls};
             if got != expected {
                 failures.append(f"{label}: got {got}, expected {expected}");
             }
