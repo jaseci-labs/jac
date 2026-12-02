@@ -2674,13 +2674,25 @@ test "forward headers append the peer to the forwarded chain" {
     h = Headers();
     h.append("x-forwarded-for", "203.0.113.7");
     h.append("X-Forwarded-For", "198.51.100.9");
-    h.append("Expect", "100-continue");
     h.append("X-Ordinary", "kept");
     h.append("accept-encoding", "gzip");
+    hop_by_hop = {
+        "Expect": "100-continue",
+        "Proxy-Authorization": "Basic cHJveHk6c2VjcmV0",
+        "Proxy-Connection": "keep-alive",
+        "TE": "trailers",
+        "Trailer": "X-Checksum",
+        "Upgrade": "h2c"
+    };
+    for (name, value) in hop_by_hop.items() {
+        h.append(name, value);
+    }
     req = Request(url=URL(path="/api/x"), headers=h, client_host="10.0.0.1");
     fwd = gw.build_forward_headers(req);
     assert fwd["X-Forwarded-For"] == "203.0.113.7, 198.51.100.9, 10.0.0.1";
-    assert all(k.lower() != "expect" for k in fwd.keys());
+    sent = {k.lower() for k in fwd.keys()};
+    leaked = sorted(sent & {n.lower() for n in hop_by_hop});
+    assert leaked == [] , f"hop-by-hop headers must not reach the service: {leaked}";
     assert fwd["X-Ordinary"] == "kept";
     assert fwd["accept-encoding"] == "gzip" , "the caller's encoding is forwarded as is";
     xff_keys = [
