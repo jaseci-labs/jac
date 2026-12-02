@@ -84,8 +84,27 @@ def _boot_schema(store: PgStore) {
 }
 
 
+def _schema_done(store: PgStore) -> bool {
+    return bool(store._schema_stamp());
+}
+
+
 def _boot_identity(store: PgStore) {
     PgIdentityStorage(store=store);
+}
+
+
+def _identity_done(store: PgStore) -> bool {
+    return bool(
+        store.rows(
+            "SELECT to_regclass('identity_users') IS NOT NULL"
+            " AND to_regclass('identity_lookups') IS NOT NULL"
+            " AND to_regclass('sso_lookups') IS NOT NULL"
+            " AND to_regclass('identity_oauth_grants') IS NOT NULL"
+            " AND to_regclass('idx_identity_lookups_user') IS NOT NULL",
+            {}
+        )[0][0]
+    );
 }
 
 
@@ -93,7 +112,8 @@ def _race_round(
     td: str,
     racers: int,
     setup: (Callable[[PgStore], None] | None),
-    boot: Callable[[PgStore], None]
+    boot: Callable[[PgStore], None],
+    done: Callable[[PgStore], bool]
 ) -> list[Exception] {
     (rt, info) = _fresh_db(td);
     stores = [PgStore(conninfo=info, ensure_cb=rt.ensure) for _ in range(racers)];
@@ -129,11 +149,11 @@ def _race_round(
     for t in threads {
         t.join(180);
     }
-    stamped = 0;
+    ready = 0;
     for s in stores {
         try {
-            if s._schema_stamp() {
-                stamped += 1;
+            if done(s) {
+                ready += 1;
             }
         } except Exception {}
         try {
@@ -141,9 +161,9 @@ def _race_round(
         } except Exception {}
     }
     if not failures {
-        assert stamped == racers , (
-            f"all {racers} racers returned without error but only {stamped}"
-            ' can see a schema stamp'
+        assert ready == racers , (
+            f"all {racers} racers returned without error but only {ready}"
+            ' can see what they booted'
         );
     }
     return failures;
@@ -151,24 +171,26 @@ def _race_round(
 
 
 test "replicas booting together against a fresh database all survive" {
-    for (what, why, setup, boot) in [
+    for (what, why, setup, boot, done) in [
         (
             'the store schema',
             'schema creation is not elected across processes',
             None,
-            _boot_schema
+            _boot_schema,
+            _schema_done
         ),
         (
             'the identity tables',
             'a peer winning the catalog race was raised, not re-run',
             _boot_schema,
-            _boot_identity
+            _boot_identity,
+            _identity_done
         )
     ] {
         losers: list[Exception] = [];
         for _ in range(_ROUNDS) {
             with TemporaryDirectory() as td {
-                losers += _race_round(td, _RACERS, setup, boot);
+                losers += _race_round(td, _RACERS, setup, boot, done);
             }
         }
         states = sorted(set(_sqlstate_of(e) for e in losers));
