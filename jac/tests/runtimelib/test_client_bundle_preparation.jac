@@ -151,10 +151,14 @@ test "an edit to a client module the entry imports re-prepares the application" 
         base = Path(tmp);
         path = base / 'main.jac';
         path.write_text(
+            'import "./styles/site.css";\n'
             'import from "@jac/runtime" { renderJsxTree, }\n\n'
             'def:pub app(children: any) -> JsxElement {\n    <div class="root">{children}</div>\n}\n'
         );
         (base / 'jac.toml').write_text('[project]\nname = "prepared-imports"\n');
+        css = base / 'styles' / 'site.css';
+        css.parent.mkdir();
+        css.write_text('b { color: red; }\n');
         page = base / 'pages' / 'index.jac';
         page.parent.mkdir();
         page.write_text(
@@ -182,6 +186,9 @@ test "an edit to a client module the entry imports re-prepares the application" 
             'def:pub Widget -> JsxElement {\n    <b>{label()}</b>\n}\n'
         );
         assert not _restored(path, tmp) , "an edit to an imported client module was restored from the old record";
+        assert _restored(path, tmp);
+        css.write_text('b { color: blue; }\n');
+        assert not _restored(path, tmp) , "an edit to an imported css file was restored from the old record";
         assert _restored(path, tmp);
         annex.write_text('impl label -> str {\n    return "two";\n}\n');
         assert not _restored(path, tmp) , "an edit to an imported module's impl annex was restored from the old record";
