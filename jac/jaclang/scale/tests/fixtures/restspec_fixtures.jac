@@ -43,6 +43,18 @@ def:protect custom_path_func -> dict[str, any] {
     return {"message": "custom_path_func executed", "path": "/custom/func"};
 }
 
+"""Function declaring its own default path."""
+@restspec(path="/function/named_path_func")
+def:pub named_path_func -> str {
+    return "named_path_func";
+}
+
+"""Function declaring the module path of `post_func`."""
+@restspec(path="/function/restspec_fixtures.post_func")
+def:pub z_module_path_func -> str {
+    return "z_module_path_func";
+}
+
 """Walker with POST method via restspec decorator."""
 @restspec(method=HTTPMethod.POST)
 walker:pub PostWalker {

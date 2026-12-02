@@ -1044,11 +1044,12 @@ impl endpoint_route_name(module: Module, name: str) -> str {
     import os;
     path = module.loc.mod_path;
     workspace = active_host().workspace(path);
+    if not workspace {
+        return name;
+    }
     source = os.path.relpath(
         os.path.realpath(path), os.path.realpath(workspace.project_root)
-    )
-        if workspace
-        else module.name;
+    );
     return qualified_name(source.replace(os.sep, "/"), name);
 }
 

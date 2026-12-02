@@ -214,7 +214,7 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         assert '"route": "/api/social"' in call , call;
         assert '"contract":' in call , call;
     }
-    assert '__jacCallFunction("hello"' not in js;
+    assert not re.search(r'__jacCallFunction\("[\w.]*\bhello"', js);
     spawns = re.findall(r'__jacSpawn\("Relay(?:Alias)?",[^\n]+', js);
     assert len(spawns) == 2 , js;
     for call in spawns {
