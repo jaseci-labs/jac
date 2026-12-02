@@ -5129,28 +5129,6 @@ impl NaIRGenPass._emit_comparison(
                         self.builder.cbranch(lt_i, tcmp_false_bb, next2_bb);
                         self.builder.position_at_start(next2_bb);
                     }
-                    _ord_eq: (ir.Value | None) = None;
-                    if isinstance(ea.type, (ir.DoubleType, ir.FloatType)) {
-                        _ord_eq = self.builder.fcmp_ordered(
-                            "==", ea, eb, name=f"tcmp.oeq.{i}"
-                        );
-                    } elif self._tuple_struct_of_value(ea) is not None {
-                        _ord_eq = self._emit_comparison(
-                            Tok.EE,
-                            ea,
-                            eb,
-                            False,
-                            key_ret=_tup_args[i] if i < len(_tup_args) else None
-                        );
-                        if _ord_eq is None {
-                            return None;
-                        }
-                    }
-                    if _ord_eq is not None {
-                        next3_bb = func.append_basic_block(name=f"tcmp.lex.same.{i}");
-                        self.builder.cbranch(_ord_eq, next3_bb, tcmp_false_bb);
-                        self.builder.position_at_start(next3_bb);
-                    }
                 }
                 tcmp_tail_true = (op == Tok.LTE or op == Tok.GTE)
                     if tcmp_len_cmp == 0
