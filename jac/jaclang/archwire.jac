@@ -15336,8 +15336,8 @@ graph import scale.tests.deploy {
 
 graph import scale.tests.server {
     oauth_fixtures ++> [
-        test_oauth_session { FakeTokens, fake_users, provider },
         test_oauth_providers | test_sso | test_sso_grants { FakeTokens, fake_users },
+        test_oauth_session { FakeTokens, fake_users, provider },
     ]
 }
 
