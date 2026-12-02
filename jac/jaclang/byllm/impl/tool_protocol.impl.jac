@@ -464,7 +464,7 @@ impl recover_tool_calls(
     if not isinstance(content, str) or not content {
         return msg;
     }
-    marked = re.search(_CALL_MARKER, content) is not None;
+    marked = re.search("<\\|?/?tool_call\\|?>", content) is not None;
 
     stripped = content.replace("<|\"|>", "\"").replace("<|'|>", "'");
     stripped = re.sub("<\\|[a-z_]+>[a-z]*", "", stripped);
@@ -481,7 +481,7 @@ impl recover_tool_calls(
         return msg;
     }
     rest = content.replace(str(call["raw"]), "");
-    for tag in _CALL_WRAPPERS {
+    for tag in ["<tool_call>", "</tool_call>", "<|tool_call|>", "```json", "```"] {
         rest = rest.replace(tag, "");
     }
     rest = rest.strip();

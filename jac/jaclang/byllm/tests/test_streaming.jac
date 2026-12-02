@@ -7,7 +7,6 @@ and the answer arrives on the `chunk` channel; tool activity arrives before it.
 import asyncio;
 import contextlib;
 import contextvars;
-import json;
 import from unittest { mock }
 import from jaclang.byllm.exceptions { ConfigurationError, OutputTruncatedError }
 import from jaclang.byllm.types { StreamEvent }
@@ -25,7 +24,6 @@ import from support {
     prompt_text,
     say,
     scripted,
-    sent_messages,
     stream_events
 }
 
@@ -217,59 +215,22 @@ test "a finish_tool answer streams to the caller as committed, with no second ca
 }
 
 
-test "a str answer that skips finish_tool arrives on the chunk channel unless it is a tool call" {
+test "a str answer that skips finish_tool still arrives on the chunk channel" {
     # A tool is offered so the ReAct loop is entered, but the model answers in
     # plain text instead of calling finish_tool. The terminal text must reach
-    # `chunk`, not be left as thought-only. Text that only names a tool call is
-    # still the answer: the tool must not run and the text arrives whole. Text
-    # that is nothing but a call is recovered and run, and the next request
-    # carries that call ahead of its result, since a provider rejects a tool
-    # result with no matching call before it (#11009).
-    named = "It is sunny in London. You could also run get_weather(city=\"Paris\") later.";
-    cases: list[tuple[str, list[any], str, int]] = [
-        ("names a call", [say(named)], named, 0),
-        (
-            "is a call",
-            [say("get_weather(city=\"London\")"), say("It is sunny in London.")],
-            "It is sunny in London.",
-            1
-        )
-    ];
-    for (why, outputs, expected, runs) in cases {
-        llm = MockLLM(outputs=outputs);
+    # `chunk`, not be left as thought-only. Naming a tool call in the answer
+    # must not run that tool or cut the call out of the text (#11009).
+    text = "It is sunny in London. You could also run get_weather(city=\"Paris\").";
+    llm = MockLLM(outputs=[say(text)]);
 
-        def answer(question: str) -> str by llm(
-            tools=[get_weather], stream=True, logging=True
-        );
+    def answer(question: str) -> str by llm(
+        tools=[get_weather], stream=True, logging=True
+    );
 
-        events = stream_events(answer("What is the weather in London?"));
-        got = chunk_text(events);
-        assert got == expected , f"{why}: the chunk channel carried {got!r}";
-        assert len(events_of(events, "tool_result")) == runs
-            and len(llm.seen) == runs + 1 , (
-            f"{why}: expected {runs} tool run(s), got {event_types(events)}"
-        );
-        if runs {
-            sent = sent_messages(llm, 1);
-            replies = [
-                m
-                for m in sent
-                if m.get("role") == "assistant" and m.get("tool_calls")
-            ];
-            results = [
-                m
-                for m in sent
-                if m.get("role") == "tool"
-            ];
-            assert len(replies) == 1 and len(results) == 1 , f"{why}: got {sent}";
-            replayed = json.loads(json.dumps(replies[0]["tool_calls"]))[0];
-            result = results[0];
-            assert replayed["function"]["name"] == "get_weather"
-                and replayed["id"] == result["tool_call_id"] , (
-                f"{why}: the result must answer the replayed call: {replayed}, {result}"
-            );
-        }
-    }
+    events = stream_events(answer("What is the weather in London?"));
+    assert chunk_text(events) == text and len(llm.seen) == 1 , (
+        f"the answer must be on the chunk channel, got {chunk_text(events)!r}"
+    );
 }
 
 

@@ -2,15 +2,7 @@ import json;
 import re;
 import uuid;
 
-glob _TOOL_PROTOCOL_HEADER = "# Calling tools",
-     _CALL_MARKER = "<\\|?/?tool_call\\|?>",
-     _CALL_WRAPPERS: list[str] = [
-         "<tool_call>",
-         "</tool_call>",
-         "<|tool_call|>",
-         "```json",
-         "```"
-     ];
+glob _TOOL_PROTOCOL_HEADER = "# Calling tools";
 
 def _render_tool(tool: object) -> str;
 
