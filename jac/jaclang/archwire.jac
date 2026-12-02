@@ -1341,7 +1341,7 @@ graph import {
             | server.server
             | server.session.Session._expired
             | studio.session { Serializer },
-        server.session { frozen_fields },
+        server.session { baseline_holds, field_baseline, frozen_fields, runs_getters },
         server.session.Session._load_edges { Serializer },
         server.session.Session._materialize { Serializer },
         server.session.Session._serialize { Serializer },
@@ -1963,7 +1963,6 @@ graph import {
             find_project_root
         },
         cli.commands.analysis._format_single_file_worker
-            | cli.commands.execution.run_jab_image
             | dist.precompile_bytecode.precompile_context
             | scale.tests.microservices.test_app_precompile { get_config_for_path },
         cli.commands.project._resolve_template
@@ -2518,8 +2517,12 @@ graph import {
     ]
     runtime.preparation_lock ++> [
         compiler.driver.application._check { BuildFailed },
+        compiler.driver.application._prepare { SourcesChanged },
         compiler.driver.application._prepare_revision { SourcesChanged },
-        server.hmr.HotReloader._reload_server_module { PREPARATION_LOCK },
+        server.hmr.HotReloader._reload_server_module {
+            PREPARATION_LOCK,
+            SourcesChanged
+        },
         server.server.JacAPIServer._refresh_dev_endpoints {
             BuildFailed,
             PREPARATION_LOCK,
@@ -3294,6 +3297,7 @@ graph import {
         scale.tests.server.test_admin_logs { HTTPMethod },
         scale.tests.support { JEndPoint },
     ]
+    server.serving.executor ++> scale.websocket.websocket { close_stream }
     server.serving.files ++> [
         scale.runtime.gateway.microservice_gateway.MicroserviceGateway.serve_spa_fallback {
             file_response
@@ -3435,6 +3439,7 @@ graph import {
         scale.tests.server.test_sso_grants { AuthSettings, PasswordSettings },
     ]
     server.settings --> [
+        cli.commands.execution.serve { requested_port },
         runtime.source_app.main
             | scale.tests.microservices.test_drain
             | scale.tests.server.test_serve { ServeSettings },
@@ -11989,6 +11994,7 @@ graph import data {
         },
         serializer.Serializer.register { collect_rules },
         serializer.Serializer.repair { apply_rules, merged_rules_for, repair_mode },
+        serializer._stored_field { ATTIC_KEY },
     ]
     schema_rules --> [
         serializer.Serializer._serialize_attrs { merged_rules_for, repair_mode },
@@ -14063,7 +14069,7 @@ graph import scale {
     runtime.cli.diagnostics ++> tests.deploy.test_pdb_budget { PlanValidator }
     runtime.cli.plan ++> tests.deploy.test_ops_rbac { Plan }
     runtime.context.auth_ctx ++> [
-        server.extensions.ObservabilityExtension.register {
+        server.extensions.ObservabilityExtension.register | server.websocket_ext {
             reset_current_auth,
             set_current_auth
         },
@@ -15571,6 +15577,7 @@ graph import server {
         server { JEndPoint, WSEndPoint },
         server.restspec_fields { HTTPMethod },
     ]
+    serving.executor ++> request_scope { close_stream, iterate_sync }
     serving.files ++> endpoints.pages | endpoints.walkers { file_response }
     serving.health ++> server.JacAPIServer.register_endpoints {
         register_health_endpoints
@@ -15781,8 +15788,9 @@ graph import server.serving {
         router { HTTPMethod, JEndPoint, WSEndPoint },
     ]
     executor ++> [
-        compression | sse { iterate_sync },
-        server { SyncExecutor, iterate_sync },
+        compression { iterate_sync },
+        server { SyncExecutor, close_stream, iterate_sync },
+        sse { close_stream, iterate_sync },
     ]
     multipart ++> app { parse_multipart, parse_urlencoded_form }
     openapi ++> app.ServingApp.openapi { build_openapi }

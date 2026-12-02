@@ -204,12 +204,21 @@ async def _pooled_pair(origin: tuple[str, str, int]) -> tuple[any, any] {
 async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     origin = ("http", "svc", 80);
     peers: list[any] = [];
+    stale: any = None;
     if scenario == "pool full" {
         for _ in range(MAX_IDLE_PER_ORIGIN) {
             (other, other_peer) = await _pooled_pair(origin);
             peers.append(other_peer);
             _release(other);
         }
+    }
+    if scenario == "expired elsewhere" {
+        (stale, stale_peer) = await _pooled_pair(("http", "gone", 80));
+        peers.append(stale_peer);
+        _release(stale);
+        stale.idle_since -= IDLE_TIMEOUT;
+        loop: any = asyncio.get_running_loop();
+        loop._jac_idle_swept = 0.0;
     }
     (conn, peer) = await _pooled_pair(origin);
     peers.append(peer);
@@ -227,6 +236,8 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     await asyncio.sleep(0.05);
     taken = _take_idle(("http", "other", 80) if scenario == "other origin" else origin);
     closed = conn.writer.is_closing();
+    gone = ("http", "gone", 80) not in _idle_pool();
+    swept = gone and (stale is None or stale.writer.is_closing());
     leftovers = [conn] + [c for bucket in _idle_pool().values() for c in bucket];
     if taken is not None {
         leftovers.append(taken);
@@ -237,7 +248,7 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     for p in peers {
         p.close();
     }
-    return (taken is conn, closed);
+    return (taken is conn and swept, closed);
 }
 
 
@@ -249,7 +260,8 @@ test "the idle pool hands back only clean, recent connections" {
         "unread bytes": (False, True),
         "peer closed": (False, True),
         "other origin": (False, False),
-        "pool full": (False, True)
+        "pool full": (False, True),
+        "expired elsewhere": (True, False)
     };
     outcomes = {scenario: asyncio.run(_pool_outcome(scenario)) for scenario in cases};
     assert outcomes == cases , outcomes;
