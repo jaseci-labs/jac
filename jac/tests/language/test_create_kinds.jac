@@ -18,13 +18,17 @@ import from jaclang.project.template_registry { initialize_template_registry }
 glob _orig_cwd: str = os.getcwd();
 
 """Create a project named `app` inside `folder` and return create's exit code.
-An empty `kind` leaves the choice to create's default."""
+An empty `kind` is left out, so create's own default applies."""
 def _create(folder: str, kind: str = "") -> int {
     initialize_template_registry();
     os.chdir(folder);
     try {
         # Scaffold only — create-time dep install needs network and is not under test.
-        return project.create(name="app", kind=kind, force=True, `skip=True);
+        args: dict[str, any] = {"name": "app", "force": True, "skip": True};
+        if kind {
+            args["kind"] = kind;
+        }
+        return project.create(**args);
     } finally {
         os.chdir(_orig_cwd);
     }
