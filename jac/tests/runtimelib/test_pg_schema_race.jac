@@ -21,6 +21,10 @@ This suite pins the two halves of the answer:
 Each racer is its own `PgStore` with its own connection, which is what a
 replica is from the server's point of view, and each calls `ensure_schema`
 directly so the process-local gate is out of the picture.
+
+Tables a module creates through the store after that election has been
+released race the same way (#10680): the identity row boots
+`PgIdentityStorage` on racers whose schema is already in place.
 """
 
 import threading;
@@ -30,6 +34,7 @@ import from jaclang.data.pgembed { PgRuntime }
 import from jaclang.server.session { shared_pg_data_dir, project_db_name }
 import from jaclang.data.store { PgStore }
 import from jaclang.data.pgwire { PgWireError }
+import from jaclang.server.identity.identity_storage { PgIdentityStorage }
 
 glob _RACERS = 8,
      _ROUNDS = 3,
@@ -74,22 +79,40 @@ def _advisory_locks(store: any, extra: str = '') -> int {
 }
 
 
-def _race_round(td: str, racers: int) -> list[Exception] {
+def _boot_schema(store: PgStore) {
+    store.ensure_schema({});
+}
+
+
+def _boot_identity(store: PgStore) {
+    PgIdentityStorage(store=store);
+}
+
+
+def _race_round(
+    td: str,
+    racers: int,
+    setup: (Callable[[PgStore], None] | None),
+    boot: Callable[[PgStore], None]
+) -> list[Exception] {
     (rt, info) = _fresh_db(td);
     stores = [PgStore(conninfo=info, ensure_cb=rt.ensure) for _ in range(racers)];
     # Connect and cache server_version before the barrier: otherwise the
     # SCRAM handshake staggers the racers and the DDL never overlaps.
     for s in stores {
         s.server_version();
+        if setup is not None {
+            setup(s);
+        }
     }
     failures: list[Exception] = [];
     sink = threading.Lock();
     gate = threading.Barrier(racers);
 
-    def boot(store: any) {
+    def race(store: any) {
         try {
             gate.`wait(60);
-            store.ensure_schema({});
+            boot(store);
         } except Exception as e {
             with sink {
                 failures.append(e);
@@ -97,7 +120,7 @@ def _race_round(td: str, racers: int) -> list[Exception] {
         }
     }
     threads = [
-        threading.Thread(target=boot, args=(s, ), name='jac-schema-racer')
+        threading.Thread(target=race, args=(s, ), name='jac-schema-racer')
         for s in stores
     ];
     for t in threads {
@@ -128,19 +151,34 @@ def _race_round(td: str, racers: int) -> list[Exception] {
 
 
 test "replicas booting together against a fresh database all survive" {
-    losers: list[Exception] = [];
-    for _ in range(_ROUNDS) {
-        with TemporaryDirectory() as td {
-            losers += _race_round(td, _RACERS);
+    for (what, why, setup, boot) in [
+        (
+            'the store schema',
+            'schema creation is not elected across processes',
+            None,
+            _boot_schema
+        ),
+        (
+            'the identity tables',
+            'a peer winning the catalog race was raised, not re-run',
+            _boot_schema,
+            _boot_identity
+        )
+    ] {
+        losers: list[Exception] = [];
+        for _ in range(_ROUNDS) {
+            with TemporaryDirectory() as td {
+                losers += _race_round(td, _RACERS, setup, boot);
+            }
         }
+        states = sorted(set(_sqlstate_of(e) for e in losers));
+        first = str(losers[0]) if losers else '';
+        assert losers == [] , (
+            f"{len(losers)} of {_RACERS * _ROUNDS} concurrent first boots died"
+            f" creating {what} against a fresh database (sqlstates {states}):"
+            f" {why}. First: {first}"
+        );
     }
-    states = sorted(set(_sqlstate_of(e) for e in losers));
-    first = str(losers[0]) if losers else '';
-    assert losers == [] , (
-        f"{len(losers)} of {_RACERS * _ROUNDS} concurrent first boots died"
-        f" against a fresh database (sqlstates {states}): schema creation is"
-        f" not elected across processes. First: {first}"
-    );
 }
 
 
