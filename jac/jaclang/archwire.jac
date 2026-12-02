@@ -3168,6 +3168,7 @@ graph import {
             | scale.admin.workloads
             | scale.server.jobs_ext
             | scale.server.webhook_ext
+            | scale.sso.provider
             | scale.tests.server.test_registration_limits
             | scale.tests.server.test_static_fallback { Request },
         scale.admin.console_build { HTMLResponse, Response },
@@ -3194,14 +3195,13 @@ graph import {
             Request,
             Response
         },
-        scale.server.sso_ext | scale.sso.provider | scale.sso.sso_auth {
+        scale.server.sso_ext | scale.sso.sso_auth {
             RedirectResponse,
             Request,
             Response
         },
         scale.server.websocket_ext | scale.websocket.websocket { WebSocketDisconnect },
-        scale.sso.firebase
-            | scale.tests.data.test_session_epoch
+        scale.tests.data.test_session_epoch
             | scale.tests.server.test_stream_ws._spawn_upstream { Request, Response },
         scale.tests.microservices.test_drain { JSONResponse, Request, URL },
         scale.tests.microservices.test_gateway

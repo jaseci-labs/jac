@@ -18,10 +18,7 @@ obj SSOUserInfo {
 
 obj GrantRefused(Exception) {}
 
-obj SSOProvider {
-    async def initiate_auth(state: str | None = None) -> Response abst;
-    async def handle_callback(request: Request) -> SSOUserInfo abst;
-}
+obj SSOProvider {}
 
 def decode_jwt_payload_unverified(token: str) -> dict[str, any];
 
@@ -42,11 +39,9 @@ obj OAuth2CodeProvider(SSOProvider) {
         access_token: str, token_payload: dict[str, any]
     ) -> SSOUserInfo;
 
-    async def initiate_auth(state: str | None = None) -> Response;
     async def _exchange_code(code: str, code_verifier: str = '') -> dict[str, any];
     async def _token_request(fields: dict[str, str]) -> dict[str, any];
     async def refresh_grant(refresh_token: str) -> dict[str, any];
     async def revoke_token(token: str) -> bool;
     static def _callback_param(request: Request, name: str) -> (str | None);
-    async def handle_callback(request: Request) -> SSOUserInfo;
 }
