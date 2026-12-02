@@ -460,9 +460,6 @@ impl __jacDropRejectedToken(sent: str) -> bool {
 
 impl __jacResetRejectedSession(sent: str) -> None {
     tab = __jacTabStore();
-    # A reset leaves the page signed out, so a call that then goes out with no
-    # token gets the same 401 and must not reload again: a no-token 401 resets
-    # at most once until a token is sent, stored or found valid again.
     if not sent and (not tab or tab.getItem("jac_signed_out_reset")) {
         return;
     }
@@ -476,14 +473,22 @@ impl __jacResetRejectedSession(sent: str) -> None {
         return;
     }
     if __jacDropRejectedToken(sent) {
-        if store {
-            store.setItem("jac_session_reset", profile);
+        kept = __jacSaveMark(store, "jac_session_reset", profile) if store else True;
+        marked = __jacSaveMark(tab, "jac_signed_out_reset", "1") if tab else False;
+        can_reload = kept if sent else marked;
+        if can_reload {
+            window.location.reload();
         }
-        if tab {
-            tab.setItem("jac_signed_out_reset", "1");
-        }
-        window.location.reload();
     }
+}
+
+impl __jacSaveMark(store: any, key: str, value: str) -> bool {
+    try {
+        store.setItem(key, value);
+    } except Exception {
+        return False;
+    }
+    return True;
 }
 
 impl __jacClearSignedOutReset -> None {

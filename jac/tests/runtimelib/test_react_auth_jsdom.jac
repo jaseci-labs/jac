@@ -319,6 +319,19 @@ const SIGNED_OUT_LOADS = [
   { name: "and is left alone after that", sent: null, left: null, resets: 0 },
 ];
 
+// A tab whose storage is full: a mark that cannot be saved can't stop the next
+// load, so the page reloads only when nothing can loop.
+const FULL_STORAGE_LOADS = [
+  { name: "a rejected token is dropped and the page reset", sent: "tok-11", left: null, resets: 1 },
+  { name: "a rejected profile token is dropped, the page left alone", profile: "p3", sent: "tok-12", left: null, resets: 0 },
+  { name: "no token, left alone", sent: null, left: null, resets: 0 },
+];
+const fullStorage = (tab) => ({
+  getItem: (key) => tab.getItem(key),
+  removeItem: (key) => tab.removeItem(key),
+  setItem: () => { throw new dom.window.DOMException("full", "QuotaExceededError"); },
+});
+
 for (const [fn, send, bridges] of senders) {
   for (const c of CASES) {
     if (bridges || (!c.app && c.sent !== null)) await load(`${target} ${fn}`, send, bridges, c);
@@ -340,6 +353,16 @@ for (const [fn, send, bridges] of senders) {
     }
     await load(`web ${fn}: signed out`, send, bridges, c);
   }
+  const tab = sessionStorage;
+  tab.clear();
+  globalThis.sessionStorage = fullStorage(tab);
+  for (const c of FULL_STORAGE_LOADS) {
+    if (c.profile) globalThis.__JAC_PROFILES__ = { active: c.profile, profiles: [] };
+    else delete globalThis.__JAC_PROFILES__;
+    if (bridges || c.sent !== null) await load(`web ${fn}: storage full`, send, bridges, c);
+  }
+  delete globalThis.__JAC_PROFILES__;
+  globalThis.sessionStorage = tab;
 }
 
 // The SSO sender only calls with a token: an accepted SSO call clears the mark a
@@ -370,6 +393,9 @@ process.exit(failures.length ? 1 : 0);
                                                  found valid
     desktop profile, token put back by the     one reset per profile, until that
       host and rejected again                    token expires or is gone
+    the tab's storage is full                  reset only when nothing can loop:
+                                                 a token was sent, and no profile
+                                                 will put it back
 
 The web core reloads the page; the native core runs the unauthorized handler."""
 test "a 401 drops only the token it was sent with and resets the page once" {
