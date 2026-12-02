@@ -218,8 +218,7 @@ test "a finish_tool answer streams to the caller as committed, with no second ca
 test "a str answer that skips finish_tool still arrives on the chunk channel" {
     # A tool is offered so the ReAct loop is entered, but the model answers in
     # plain text instead of calling finish_tool. The terminal text must reach
-    # `chunk`, not be left as thought-only. Naming a tool call in the answer
-    # must not run that tool or cut the call out of the text (#11009).
+    # `chunk`, not be left as thought-only, and naming a tool must not run it (#11009).
     text = "It is sunny in London. You could also run get_weather(city=\"Paris\").";
     llm = MockLLM(outputs=[say(text)]);
 

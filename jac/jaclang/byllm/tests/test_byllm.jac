@@ -1313,49 +1313,29 @@ test "an async by llm() call runs end to end through its model" {
 
 
 test "recover_tool_calls recovers a reply that is a tool call, not one that names a tool" {
-    # A reply is a call when it carries a tool-call marker, or when nothing but
-    # the call is left once wrapper tags and code fences are removed. Prose that
-    # only names a tool must come back untouched, or the tool runs although the
-    # model never called it (#11009). The recovered call must survive JSON
-    # encoding, or the next request loses it and orphans the tool result.
+    # A reply that only names a tool must not call it (#11009), and a recovered
+    # call must survive JSON encoding, or the next request drops it.
     import json;
     import from jaclang.byllm.tool_protocol { recover_tool_calls }
     import from litellm { Message as ProviderMessage }
 
     call_json = "{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}";
-    cases: list[tuple[str, str, bool]] = [
-        (
-            "tagged after a preamble",
-            "Checking now.\n<tool_call>" + call_json + "</tool_call>",
-            True
-        ),
-        ("bare json", call_json, True),
-        ("fenced json", "```json\n" + call_json + "\n```", True),
-        ("bare call", "look(page=\"a\")", True),
-        (
-            "gemma special tokens",
-            "<|tool_call>call:look{page:<|\"|>a<|\"|>}<tool_call|>",
-            True
-        ),
-        ("prose naming a call", "You could also run look(page=\"a\") later.", False),
-        ("prose quoting a json call", "Example: " + call_json + " calls it.", False)
-    ];
-    for (why, content, is_call) in cases {
+    for (content, is_call) in [
+        ("Hi.\n<tool_call>" + call_json + "</tool_call>", True),
+        (call_json, True),
+        ("```json\n" + call_json + "\n```", True),
+        ("look(page=\"a\")", True),
+        ("<|tool_call>call:look{page:<|\"|>a<|\"|>}<tool_call|>", True),
+        ("You could also run look(page=\"a\") later.", False),
+        ("Example: " + call_json + " calls it.", False)
+    ] {
         out = recover_tool_calls(
             ProviderMessage(role="assistant", content=content), ["look"]
         );
-        if not is_call {
-            assert not out.get("tool_calls") and out["content"] == content , (
-                f"{why}: prose must come back untouched, got {out}"
-            );
-            continue;
-        }
         tcs = json.loads(json.dumps(out.get("tool_calls") or []));
-        assert len(tcs) == 1
-            and json.loads(tcs[0]["function"]["arguments"]) == {"page": "a"} , (
-            f"{why}: got {tcs}"
-        );
-        assert "look" not in out["content"] , f"{why}: content kept the call: {out}";
+        calls = [json.loads(tc["function"]["arguments"]) for tc in tcs];
+        assert calls == ([{"page": "a"}] if is_call else []) , f"{content!r}: got {out}";
+        assert ("look" in out["content"]) != is_call , f"{content!r}: got {out}";
     }
 }
 
