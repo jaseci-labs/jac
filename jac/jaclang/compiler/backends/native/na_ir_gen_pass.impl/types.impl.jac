@@ -4911,7 +4911,8 @@ impl NaIRGenPass._emit_comparison(
     right: ir.Value,
     is_float: bool,
     unsigned: bool = False,
-    key_ret: (TypeBase | None) = None
+    key_ret: (TypeBase | None) = None,
+    tuple_elems: (list[TypeBase] | None) = None
 ) -> (ir.Value | None) {
     if self?.jacval_type
         and left.type == self.jacval_type
@@ -4986,10 +4987,25 @@ impl NaIRGenPass._emit_comparison(
         tcmp_struct: (ir.LiteralStructType | None) = None;
         tcmp_left_val: (ir.Value | None) = None;
         tcmp_right_val: (ir.Value | None) = None;
+        tcmp_len_cmp: int = 0;
+        if tuple_elems is not None
+            and isinstance(left_layout, ir.LiteralStructType)
+            and isinstance(right_layout, ir.LiteralStructType)
+            and left_layout in self.tuple_types.values()
+            and right_layout in self.tuple_types.values() {
+            _lm = [str(e) for e in left_layout.members()];
+            _rm = [str(e) for e in right_layout.members()];
+            n_shared = len(tuple_elems);
+            if len(_lm) != len(_rm)
+                and min(len(_lm), len(_rm)) == n_shared
+                and _lm[:n_shared] == _rm[:n_shared] {
+                tcmp_len_cmp = -1 if len(_lm) < len(_rm) else 1;
+            }
+        }
         if isinstance(left_layout, ir.LiteralStructType)
             and isinstance(right_layout, ir.LiteralStructType)
-            and str(left_layout) == str(right_layout) {
-            tcmp_struct = left_layout;
+            and (str(left_layout) == str(right_layout) or tcmp_len_cmp != 0) {
+            tcmp_struct = right_layout if tcmp_len_cmp > 0 else left_layout;
             tcmp_left_val = self.builder.load(left, name="tcmp.l.val")
                 if isinstance(left_type, ir.PointerType)
                 else left;
@@ -5003,6 +5019,9 @@ impl NaIRGenPass._emit_comparison(
             n = len(tcmp_struct.members());
             i1_t = ir.IntType(1);
             if op == Tok.EE or op == Tok.NE {
+                if tcmp_len_cmp != 0 {
+                    return ir.Constant(i1_t, 1 if op == Tok.NE else 0);
+                }
                 _tup_eq_args: list[TypeBase] = self._agg_key_args(key_ret, "tuple")
                     or [];
                 tuple_equal: ir.Value = ir.Constant(i1_t, 1);
@@ -5049,8 +5068,11 @@ impl NaIRGenPass._emit_comparison(
                 }
                 return tuple_equal;
             }
-            if op in (Tok.LT, Tok.GT, Tok.LTE, Tok.GTE) and n > 0 {
-                _tup_args: list[TypeBase] = self._agg_key_args(key_ret, "tuple") or [];
+            if op in (Tok.LT, Tok.GT, Tok.LTE, Tok.GTE)
+                and (n > 0 or tcmp_len_cmp != 0) {
+                _tup_args: list[TypeBase] = (tuple_elems or [])
+                    if tcmp_len_cmp != 0
+                    else (self._agg_key_args(key_ret, "tuple") or []);
                 func = self.builder.basic_block.function;
                 tcmp_true_bb = func.append_basic_block(name="tcmp.lex.true");
                 tcmp_false_bb = func.append_basic_block(name="tcmp.lex.false");
@@ -5107,12 +5129,19 @@ impl NaIRGenPass._emit_comparison(
                         self.builder.cbranch(lt_i, tcmp_false_bb, next2_bb);
                         self.builder.position_at_start(next2_bb);
                     }
+                    if isinstance(ea.type, (ir.DoubleType, ir.FloatType)) {
+                        uno_i = self.builder.fcmp_unordered(
+                            "uno", ea, eb, name=f"tcmp.uno.{i}"
+                        );
+                        next3_bb = func.append_basic_block(name=f"tcmp.lex.ord.{i}");
+                        self.builder.cbranch(uno_i, tcmp_false_bb, next3_bb);
+                        self.builder.position_at_start(next3_bb);
+                    }
                 }
-                if op == Tok.LTE or op == Tok.GTE {
-                    self.builder.branch(tcmp_true_bb);
-                } else {
-                    self.builder.branch(tcmp_false_bb);
-                }
+                tcmp_tail_true = (op == Tok.LTE or op == Tok.GTE)
+                    if tcmp_len_cmp == 0
+                    else ((tcmp_len_cmp < 0) == (op == Tok.LT or op == Tok.LTE));
+                self.builder.branch(tcmp_true_bb if tcmp_tail_true else tcmp_false_bb);
                 self.builder.position_at_start(tcmp_true_bb);
                 self.builder.branch(tcmp_done_bb);
                 self.builder.position_at_start(tcmp_false_bb);
@@ -5733,6 +5762,32 @@ impl NaIRGenPass._cmp_static_type(
         return None;
     }
     return _lt;
+}
+
+impl NaIRGenPass._tuple_shared_elem_types(
+    left_node: uni.UniNode, right_node: uni.UniNode
+) -> (list[TypeBase] | None) {
+    _l = left_node.expr if isinstance(left_node, uni.CfgExpr) else left_node;
+    _r = right_node.expr if isinstance(right_node, uni.CfgExpr) else right_node;
+    if not isinstance(_l, uni.Expr)
+        or not isinstance(_r, uni.Expr)
+        or _l.type is None
+        or _r.type is None {
+        return None;
+    }
+    _la = self._agg_key_args(self._opt_sole_member(_l.type) or _l.type, "tuple");
+    _ra = self._agg_key_args(self._opt_sole_member(_r.type) or _r.type, "tuple");
+    if _la is None or _ra is None or len(_la) == len(_ra) {
+        return None;
+    }
+    _shared = _la[:min(len(_la), len(_ra))];
+    for (i, et) in enumerate(_shared) {
+        _mk = self._mangled_of(et);
+        if _mk is None or _mk != self._mangled_of(_ra[i]) {
+            return None;
+        }
+    }
+    return _shared;
 }
 
 impl NaIRGenPass._is_graph_type(ty: (TypeBase | None)) -> bool {

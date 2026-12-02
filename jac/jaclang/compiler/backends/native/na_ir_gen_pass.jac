@@ -3582,7 +3582,8 @@ walker NaIRGenPass(CompilerPass) {
         right: ir.Value,
         is_float: bool,
         unsigned: bool = False,
-        key_ret: (TypeBase | None) = None
+        key_ret: (TypeBase | None) = None,
+        tuple_elems: (list[TypeBase] | None) = None
     ) -> (ir.Value | None);
 
     def _int_lt_gt_pair(
@@ -3655,6 +3656,10 @@ walker NaIRGenPass(CompilerPass) {
     def _cmp_static_type(
         left_node: uni.UniNode, right_node: uni.UniNode
     ) -> (TypeBase | None);
+
+    def _tuple_shared_elem_types(
+        left_node: uni.UniNode, right_node: uni.UniNode
+    ) -> (list[TypeBase] | None);
 
     def _restore_erased_cmp_operands(
         left: ir.Value, right: ir.Value, ty: (TypeBase | None)

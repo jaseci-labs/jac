@@ -1787,7 +1787,8 @@ impl NaIRGenPass._codegen_compare_link(
         right,
         is_float,
         unsigned=_cmp_unsigned,
-        key_ret=self._cmp_static_type(left_node, right_node)
+        key_ret=self._cmp_static_type(left_node, right_node),
+        tuple_elems=self._tuple_shared_elem_types(left_node, right_node)
     );
     if release_operands {
         self._release_owned_operands(_cmp_left_orig, _cmp_right_orig, op="cmp_op");
