@@ -5004,7 +5004,11 @@ impl NaIRGenPass._emit_comparison(
         }
         if isinstance(left_layout, ir.LiteralStructType)
             and isinstance(right_layout, ir.LiteralStructType)
-            and (str(left_layout) == str(right_layout) or tcmp_len_cmp != 0) {
+            and (
+                self._tuple_cmp_shape(left_layout)
+                    == self._tuple_cmp_shape(right_layout)
+                or tcmp_len_cmp != 0
+            ) {
             tcmp_struct = right_layout if tcmp_len_cmp > 0 else left_layout;
             tcmp_left_val = self.builder.load(left, name="tcmp.l.val")
                 if isinstance(left_type, ir.PointerType)
@@ -5128,6 +5132,28 @@ impl NaIRGenPass._emit_comparison(
                         next2_bb = func.append_basic_block(name=f"tcmp.lex.eq.{i}");
                         self.builder.cbranch(lt_i, tcmp_false_bb, next2_bb);
                         self.builder.position_at_start(next2_bb);
+                    }
+                    _ord_eq: (ir.Value | None) = None;
+                    if isinstance(ea.type, (ir.DoubleType, ir.FloatType)) {
+                        _ord_eq = self.builder.fcmp_ordered(
+                            "==", ea, eb, name=f"tcmp.oeq.{i}"
+                        );
+                    } elif self._tuple_struct_of_value(ea) is not None {
+                        _ord_eq = self._emit_comparison(
+                            Tok.EE,
+                            ea,
+                            eb,
+                            False,
+                            key_ret=_tup_args[i] if i < len(_tup_args) else None
+                        );
+                        if _ord_eq is None {
+                            return None;
+                        }
+                    }
+                    if _ord_eq is not None {
+                        next3_bb = func.append_basic_block(name=f"tcmp.lex.same.{i}");
+                        self.builder.cbranch(_ord_eq, next3_bb, tcmp_false_bb);
+                        self.builder.position_at_start(next3_bb);
                     }
                 }
                 tcmp_tail_true = (op == Tok.LTE or op == Tok.GTE)
@@ -5780,6 +5806,17 @@ impl NaIRGenPass._tuple_shared_elem_types(
         }
     }
     return _shared;
+}
+
+impl NaIRGenPass._tuple_cmp_shape(ty: ir.Type) -> str {
+    _tuples = list(self.tuple_types.values());
+    if isinstance(ty, ir.PointerType) and ty.pointee in _tuples {
+        ty = ty.pointee;
+    }
+    if isinstance(ty, ir.LiteralStructType) and ty in _tuples {
+        return "{" + ", ".join([self._tuple_cmp_shape(e) for e in ty.members()]) + "}";
+    }
+    return str(ty);
 }
 
 impl NaIRGenPass._is_graph_type(ty: (TypeBase | None)) -> bool {

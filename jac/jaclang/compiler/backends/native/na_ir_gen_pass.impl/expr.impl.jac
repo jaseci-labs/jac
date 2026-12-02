@@ -797,6 +797,18 @@ impl NaIRGenPass._codegen_binary(nd: uni.BinaryExpr) -> (ir.Value | None) {
     if left is None or right is None {
         return None;
     }
+    if op in (Tok.PLUS, Tok.STAR_MUL)
+        and nd.type is not None
+        and (
+            self._tuple_struct_of_value(left) is not None
+            or self._tuple_struct_of_value(right) is not None
+        ) {
+        _tseq_ty = self._lower_type(nd.type);
+        if _tseq_ty is not None {
+            left = self._tuple_seq_coerce(left, _tseq_ty) or left;
+            right = self._tuple_seq_coerce(right, _tseq_ty) or right;
+        }
+    }
     result: (ir.Value | None);
     _unsigned = self._is_unsigned_node(nd) or self._is_unsigned_node(nd.left);
     if op == Tok.STAR_POW {

@@ -2123,7 +2123,15 @@ impl NaIRGenPass._codegen_call(nd: uni.FuncCall) -> (ir.Value | None) {
                 if arg_val is not None {
                     _len_result: (ir.Value | None) = None;
 
-                    if self._str_desc_ty is not None
+                    _len_tup = self._tuple_struct_of_value(arg_val);
+                    if _len_tup is not None and _len_tup in self.tuple_types.values() {
+                        _len_result = ir.Constant(
+                            ir.IntType(64), len(_len_tup.members())
+                        );
+                    }
+
+                    if _len_result is None
+                        and self._str_desc_ty is not None
                         and arg_val.type == self._str_desc_ty {
                         _dlen = self.builder.extract_value(
                             arg_val,

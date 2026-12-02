@@ -6592,14 +6592,13 @@ graph import compiler {
             | driver.compilation_context.compilation_scope
             | driver.ifacecache.IfaceRegistry.analysis_profile
             | driver.program.JacProgram.jac_file_formatter
-            | driver.progstate.ModuleHub.is_fresh
+            | driver.progstate.ModuleHub.signature
             | passes.placement_pass.PlacementPass._run_undecided
             | placement.placement_solver._keep_native_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass.__post_init__
             | types.type_evaluator.TypeEvaluator._client_npm_base { active_host },
         driver.compilation_context.context_app
             | driver.program.JacProgram.jac_file_linter
-            | driver.progstate.ModuleHub.stamp
             | passes.placement_pass.settle_native_module
             | placement.placement_solver._native_dep_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass._base_decl_archetypes
@@ -13537,8 +13536,9 @@ graph import scale {
     deploy.target.kubernetes.database_provisioner ++> tests.deploy.test_pod_env {
         DatabaseProvisioner
     }
-    deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer { IngressDeployer }
+    deploy.target.kubernetes.ingress ++> tests.deploy.test_ingress_deployer {
+        IngressDeployer
+    }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -14816,7 +14816,7 @@ graph import scale.deploy.target.kubernetes {
     ]
     utils.kubernetes_utils ++> [
         database_provisioner { ensure_namespace_exists },
-        ingress { KubectlCluster, delete_if_exists },
+        ingress { KubectlCluster },
         kubernetes_target {
             COMPANION_DEFS,
             KubectlCluster,
