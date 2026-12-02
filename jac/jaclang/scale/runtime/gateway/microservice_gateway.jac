@@ -6,13 +6,7 @@ import re;
 import from pathlib { Path }
 
 glob logger = logging.getLogger(__name__),
-     HOP_BY_HOP_HEADERS: set[str] = {
-         "host",
-         "transfer-encoding",
-         "connection",
-         "keep-alive",
-         "expect"
-     },
+     HOP_BY_HOP_HEADERS: set[str] = HOP_BY_HOP | {"host", "expect"},
      IMMUTABLE_CACHE: str = "public, max-age=31536000, immutable",
      _HASHED_ASSET = re.compile(
          r"[.-](?=[\w-]{0,7}[0-9])(?=[\w-]{0,7}[A-Z])[\w-]{8}\.\w+$"

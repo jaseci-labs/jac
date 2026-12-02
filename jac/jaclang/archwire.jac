@@ -13256,6 +13256,7 @@ graph import scale {
     admin.logs --> tests.server.test_admin_logs {
         _build_logql,
         _flatten_loki_response,
+        _pod_log_lines,
         _service_to_pod_regex_for_mode,
         _services_for_mode
     }
@@ -15093,6 +15094,7 @@ graph import scale.runtime {
         transport.transport.HttpTransport.call_walker { walker_call },
     ]
     transport.http_forward ++> [
+        gateway.microservice_gateway { HOP_BY_HOP },
         gateway.microservice_gateway.MicroserviceGateway.ask_services
             | gateway.openapi_agg.fetch_service_spec { raw_forward },
         gateway.microservice_gateway.MicroserviceGateway.forward_to { stream_forward },
