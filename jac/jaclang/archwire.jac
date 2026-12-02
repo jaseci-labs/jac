@@ -3521,7 +3521,6 @@ graph import {
             | scale.server.jobs_ext
             | scale.server.sso_ext
             | scale.server.webhook_ext
-            | scale.shared.utils
             | scale.sso.sso_auth
             | scale.webhook.webhook { Meta, TransportResponse },
         scale.tests.server.test_firebase_auth_sso { TransportResponse },
