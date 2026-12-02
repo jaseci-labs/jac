@@ -4,6 +4,7 @@ import os;
 import struct;
 import sys;
 import zlib;
+import from collections.abc { Callable }
 import from contextvars { ContextVar }
 import from pathlib { Path }
 
@@ -388,7 +389,8 @@ def write_module_cache(
     source_path: str,
     bytecode: (bytes | None),
     extra_sections: (dict[int, bytes] | None) = None,
-    flags: int = 0
+    flags: int = 0,
+    unchanged: (Callable[[], bool] | None) = None
 ) -> bool;
 
 def drop_python_lane_products(source_path: str) -> None;

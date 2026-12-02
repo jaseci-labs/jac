@@ -233,10 +233,6 @@ impl takeover_project(base_path: str, target_path: (str | None) = None) -> int {
 def _ancestry_of(arch: (object | None)) -> list[str];
 
 
-glob _GETTER_CLASSES: dict[type, bool] = {};
-
-def _runs_getters(arch: object) -> bool;
-
 def _settle_written(anchor: Anchor, seen: int);
 
 
@@ -730,7 +726,7 @@ impl Session._expired(anchor: Anchor) -> bool {
         return False;
     }
     known = self._rows.current(id);
-    if known is None or frozen_fields(anchor) {
+    if known is None or frozen_fields(anchor) or baseline_holds(anchor) {
         return True;
     }
     try {
@@ -999,7 +995,7 @@ impl Session._flush_locked(full: bool) -> None {
     }
     if full and self._scan_sealed {
         full = any(
-            anchor is not None and _runs_getters(anchor.archetype)
+            anchor is not None and runs_getters(anchor.archetype)
             for anchor in (self.__mem__.get(id) for id in self._dirty)
         );
         if full {
@@ -1052,6 +1048,7 @@ impl Session._flush_locked(full: bool) -> None {
             );
             u.anchor.hash = u.hash;
             _settle_written(u.anchor, u.written);
+            u.anchor.__dict__['_field_baseline'] = u.baseline;
         }
     }
     if self._deleted {
@@ -1095,11 +1092,12 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
             and id not in self._dirty
             and known is not None
             and known.hash != 0
-            and frozen_fields(anchor) {
+            and (frozen_fields(anchor) or baseline_holds(anchor)) {
             continue;
         }
         written = anchor.__dict__.get('_field_written', 0);
-        if safe and _runs_getters(anchor.archetype) {
+        getters = runs_getters(anchor.archetype);
+        if getters {
             safe = False;
         }
         stored: (dict[str, object] | None) = None;
@@ -1116,7 +1114,14 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
         }
         out.append(
             UnflushedAnchor(
-                anchor=anchor, stored=stored, hash=h, known=known, written=written
+                anchor=anchor,
+                stored=stored,
+                hash=h,
+                known=known,
+                written=written,
+                baseline=None
+                    if stored is None
+                    else field_baseline(anchor, stored, getters)
             )
         );
     }
@@ -1381,27 +1386,26 @@ def _session_pool -> any;
 
 async def _off_loop(work: Callable) -> any;
 
+async def _settled_off_loop(work: Callable) -> any;
+
 
 impl Session.acommit(anchor: (Anchor | None) = None) -> None {
     def settle {
         self.commit(anchor);
     }
-    await _off_loop(settle);
+    await _settled_off_loop(settle);
+}
+
+impl Session.aabort -> None {
+    await _settled_off_loop(self.abort);
+}
+
+impl Session.aunit_exit -> None {
+    await _settled_off_loop(self.unit_exit);
 }
 
 impl Session.aclose -> None {
-    import asyncio;
-    job = asyncio.ensure_future(_off_loop(self.close));
-    try {
-        await asyncio.shield(job);
-    } except asyncio.CancelledError {
-        while not job.done() {
-            try {
-                await asyncio.shield(job);
-            } except asyncio.CancelledError {}
-        }
-        raise;
-    }
+    await _settled_off_loop(self.close);
 }
 
 
@@ -1484,6 +1488,20 @@ impl Session.run_request(body: Callable) -> any {
         raise;
     } finally {
         self._rerun_threads.discard(thread);
+    }
+}
+
+
+impl Session.apark_idle -> None {
+    await _settled_off_loop(self.park_idle);
+}
+
+
+impl Session.park_idle -> None {
+    with self._lock {
+        if self._store is not None {
+            self._store.park_idle();
+        }
     }
 }
 
@@ -1625,21 +1643,6 @@ impl _ancestry_of(arch: (object | None)) -> list[str] {
 }
 
 
-impl _runs_getters(arch: object) -> bool {
-    cls = type(arch);
-    found = _GETTER_CLASSES.get(cls);
-    if found is None {
-        found = any(
-            isinstance(member, property)
-            for klass in cls.__mro__
-            if klass is not object and not klass.__module__.startswith('jaclang.')
-            for member in vars(klass).values()
-        );
-        _GETTER_CLASSES[cls] = found;
-    }
-    return found;
-}
-
 impl _settle_written(anchor: Anchor, seen: int) {
     if seen and anchor.__dict__.get('_field_written', 0) == seen {
         anchor.__dict__.pop('_field_written', None);
@@ -1708,6 +1711,21 @@ impl _off_loop(work: Callable) -> any {
     return await asyncio.get_running_loop().run_in_executor(
         _session_pool(), in_context
     );
+}
+
+impl _settled_off_loop(work: Callable) -> any {
+    import asyncio;
+    job = asyncio.ensure_future(_off_loop(work));
+    try {
+        return await asyncio.shield(job);
+    } except asyncio.CancelledError {
+        while not job.done() {
+            try {
+                await asyncio.shield(job);
+            } except asyncio.CancelledError {}
+        }
+        raise;
+    }
 }
 
 impl ro_units_enabled -> bool {

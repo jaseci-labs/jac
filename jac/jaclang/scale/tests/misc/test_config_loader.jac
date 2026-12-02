@@ -339,6 +339,12 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
         "loki_storage",
         "tempo_storage",
         "loki_retention",
+        "monitoring_object_store",
+        "monitoring_object_store_bucket",
+        "monitoring_object_store_region",
+        "monitoring_object_store_endpoint_url",
+        "monitoring_object_store_prefix",
+        "monitoring_object_store_secret",
         "service_dependencies"
     };
     written: dict[str, any] = {};
@@ -390,8 +396,8 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
 
 
 test "a value from another section reaches the kubernetes config" {
-    # admin_username, metrics_endpoint and the monitoring storage and request
-    # settings are emitted by the loader from [scale.admin] and
+    # admin_username, metrics_endpoint and the monitoring storage, request and
+    # bucket settings are emitted by the loader from [scale.admin] and
     # [scale.monitoring], so they exercise the hand-off the sweep skips.
     handed: dict[str, any] = {
         "monitoring_storage_enabled": True,
@@ -405,7 +411,13 @@ test "a value from another section reaches the kubernetes config" {
         "loki_cpu_request": "50m",
         "loki_memory_request": "1Gi",
         "tempo_cpu_request": 0.5,
-        "tempo_memory_request": "256Mi"
+        "tempo_memory_request": "256Mi",
+        "monitoring_object_store": "s3",
+        "monitoring_object_store_bucket": "acme-observability",
+        "monitoring_object_store_region": "us-east-2",
+        "monitoring_object_store_endpoint_url": "http://store.svc:8333",
+        "monitoring_object_store_prefix": "team/dev",
+        "monitoring_object_store_secret": "observability-s3"
     };
     with tempfile.TemporaryDirectory() as project {
         (Path(project) / "jac.toml").write_text(
@@ -418,6 +430,11 @@ test "a value from another section reaches the kubernetes config" {
             'prometheus_cpu_request = "100m"\nprometheus_memory_request = "768Mi"\n'
             'loki_cpu_request = "50m"\nloki_memory_request = "1Gi"\n'
             'tempo_cpu_request = 0.5\ntempo_memory_request = "256Mi"\n'
+            'object_store = "s3"\nobject_store_bucket = "acme-observability"\n'
+            'object_store_region = "us-east-2"\n'
+            'object_store_endpoint_url = "http://store.svc:8333"\n'
+            'object_store_prefix = "team/dev"\n'
+            'object_store_secret = "observability-s3"\n'
         );
         resolved = JacScaleConfig(project_dir=Path(project)).get_kubernetes_config();
         assert resolved["admin_username"] == "metrics-admin";

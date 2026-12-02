@@ -136,6 +136,12 @@ glob _LOADER_DERIVED: set[str] = {
          "loki_memory_request",
          "tempo_cpu_request",
          "tempo_memory_request",
+         "monitoring_object_store",
+         "monitoring_object_store_bucket",
+         "monitoring_object_store_region",
+         "monitoring_object_store_endpoint_url",
+         "monitoring_object_store_prefix",
+         "monitoring_object_store_secret",
          "service_dependencies"
      },
      _DERIVED_DEFAULT: set[str] = {"app_name"};
