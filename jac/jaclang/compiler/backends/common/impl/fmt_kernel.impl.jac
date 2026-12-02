@@ -751,6 +751,29 @@ impl jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes
     return bytes(out);
 }
 
+impl jac_bytes_splitlines(data: bytes, keepends: bool) -> list[bytes] {
+    parts: list[bytes] = [];
+    start = 0;
+    i = 0;
+    while i < len(data) {
+        if data[i] != 10 and data[i] != 13 {
+            i += 1;
+            continue;
+        }
+        eol = i + 1;
+        if data[i] == 13 and eol < len(data) and data[eol] == 10 {
+            eol += 1;
+        }
+        parts.append(data[start:(eol if keepends else i)]);
+        start = eol;
+        i = eol;
+    }
+    if start < len(data) {
+        parts.append(data[start:]);
+    }
+    return parts;
+}
+
 impl jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes {
     out = bytearray();
     first = True;
