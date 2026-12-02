@@ -17,7 +17,17 @@ def comparison_layouts(seed: int) -> bool {
         and small < large
         and large > small
         and small != large
-        and small == {seed};
+        and small == {seed}
+        and nan_tuple_order();
+}
+
+def nan_tuple_order -> bool {
+    a: float = float("nan");
+    b: float = float("nan");
+    return not ((a, ) <= (b, ))
+        and not ((a, 1.0) < (b, 2.0))
+        and not (((a, ), ) <= ((b, ), ))
+        and (1.0, ) < (2.0, );
 }
 
 def optional_arithmetic(value: int | None) -> int {
