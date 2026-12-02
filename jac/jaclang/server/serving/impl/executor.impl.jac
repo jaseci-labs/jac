@@ -31,9 +31,7 @@ impl iterate_sync(source: any) -> AsyncIterator[any] {
     }
 }
 
-impl close_stream(
-    source: any, context: (contextvars.Context | None) = None
-) -> bool {
+impl close_stream(source: any, context: (contextvars.Context | None) = None) -> bool {
     try {
         if hasattr(source, 'aclose') {
             await source.aclose();
