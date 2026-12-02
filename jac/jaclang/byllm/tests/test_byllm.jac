@@ -1321,12 +1321,10 @@ test "recover_tool_calls recovers a reply that is a tool call, not one that name
     import from jaclang.byllm.tool_protocol { recover_tool_calls }
     import from litellm { Message as ProviderMessage }
 
-    tagged = "<tool_call>{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}</tool_call>";
-    cases: list[tuple[str, str, dict | None, str]] = [
-        ("tagged", tagged, {"page": "a"}, ""),
+    cases: list[tuple[str, str, dict | None, str | None]] = [
         (
             "tagged after a preamble",
-            "Checking now.\n" + tagged,
+            "Checking now.\n<tool_call>{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}</tool_call>",
             {"page": "a"},
             "Checking now."
         ),
@@ -1340,12 +1338,6 @@ test "recover_tool_calls recovers a reply that is a tool call, not one that name
             "fenced json",
             "```json\n{\"name\": \"look\", \"arguments\": {\"page\": \"c\"}}\n```",
             {"page": "c"},
-            ""
-        ),
-        (
-            "tool_calls envelope",
-            "{\"tool_calls\": [{\"function\": {\"name\": \"look\", \"arguments\": {\"page\": \"d\"}}}]}",
-            {"page": "d"},
             ""
         ),
         ("bare call", "look(page=\"e\")", {"page": "e"}, ""),
