@@ -16,7 +16,7 @@ import from jaclang.runtime.prepared {
 }
 
 glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
-         3: {
+         4: {
              'manifest': {
                  'ambiguous_functions',
                  'app',
@@ -87,6 +87,9 @@ test "sealing retains each colocated service's access metadata" {
         for module in ('books', 'users') {
             (base / f'{module}.jac').write_text(
                 f'def:pub get -> str {{ return "{module}"; }}\n'
+                    + 'walker:pub ping { can run with Root entry { report 1; } }\n'
+                    + '@schedule(trigger=ScheduleTrigger.STATIC, interval=60)\n'
+                    + 'def:pub tick -> None { return; }\n'
             );
         }
         (base / 'scoring.jac').write_text(
@@ -114,7 +117,15 @@ test "sealing retains each colocated service's access metadata" {
             );
             assert modules['scoring.jac']['surface']['top_score']['exposure']
                 == 'public';
-            assert manifest['surface']['ping']['qualified'] == 'main.ping';
+            assert manifest['surface']['ping']['qualified'] == 'main.ping' , (
+                "a walker of the same name does not move a function off its plain path"
+            );
+            ticks = [
+                name
+                for name in manifest['surface']
+                if name.endswith('tick')
+            ];
+            assert ticks == ['tick'] , f"a scheduled function keeps its one entry: {ticks}";
             assert manifest['ambiguous_functions'] == ['get'] , (
                 f"{manifest['ambiguous_functions']} {sorted(manifest['surface'])}"
             );

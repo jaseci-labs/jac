@@ -234,30 +234,28 @@ impl build_manifest(
             if not rec.is_served() {
                 continue;
             }
-            if rec.kind == 'function' {
-                functions.setdefault(name, []).append(
-                    {
-                        ** rec.to_dict(),
-                        'src': rel,
-                        'qualified': qualified_name(rel, name)
-                    }
-                );
-                continue;
+            record = {** rec.to_dict(), 'src': rel};
+            if rec.kind == 'function' and not rec.scheduled {
+                record['qualified'] = qualified_name(rel, name);
+                functions.setdefault(name, []).append(record);
             }
-            if name not in surface {
-                surface[name] = {** rec.to_dict(), 'src': rel};
-            }
+            surface.setdefault(name, record);
         }
     }
     ambiguous: list[str] = [];
     for (name, entries) in functions.items() {
-        if len(entries) == 1 and name not in surface {
-            surface[name] = entries[0];
+        if len(entries) == 1 and surface[name] is entries[0] {
             continue;
         }
-        ambiguous.append(name);
+        if any(e is surface[name] for e in entries) {
+            del surface[name];
+        }
         for served in entries {
             surface[served['qualified']] = served;
+        }
+        if len(entries) > 1
+            and any(not (e['route'] or {}).get('path') for e in entries) {
+            ambiguous.append(name);
         }
     }
     client = main.client;
