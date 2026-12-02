@@ -79,6 +79,15 @@ test "the checker makes a name a Jac module does not define E1145 and keeps W110
             {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ImportError")}
         ),
         (
+            "try/except aliased ImportError",
+            "W1101",
+            {
+                "lib.jac": lib,
+                "main.jac": "import from builtins { ImportError as Missing }\n"
+                    + guarded.replace("EXC", "Missing")
+            }
+        ),
+        (
             "try/except ModuleNotFoundError",
             "E1145",
             {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ModuleNotFoundError")}

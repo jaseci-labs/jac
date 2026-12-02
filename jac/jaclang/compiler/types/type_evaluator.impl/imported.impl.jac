@@ -782,20 +782,21 @@ impl TypeEvaluator._declared_missing_dependency(node_: ModulePath) -> (str | Non
 impl TypeEvaluator._import_error_is_handled(
     imp: Import, name_missing: bool = False
 ) -> bool {
-    caught = {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'}
-        - ({'ModuleNotFoundError'} if name_missing else set());
+    caught = {'ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'};
     prev: UniNode = imp;
     cur: (UniNode | None) = imp.parent;
     while cur is not None {
         if isinstance(cur, TryStmt) and (prev in cur.body) {
             for handler in cur.excepts {
-                for nm in handler.ex_type.get_all_sub_nodes(typ=Name) {
-                    if nm.value in caught {
-                        return True;
-                    }
-                }
-                if isinstance(handler.ex_type, Name)
-                    and handler.ex_type.value in caught {
+                names = {nm.value for nm in handler.ex_type.get_all_sub_nodes(typ=Name)}
+                    | (
+                        {handler.ex_type.value}
+                            if isinstance(handler.ex_type, Name)
+                            else set()
+                    );
+                if (names - {'ModuleNotFoundError'})
+                    if name_missing
+                    else (names & caught) {
                     return True;
                 }
             }
