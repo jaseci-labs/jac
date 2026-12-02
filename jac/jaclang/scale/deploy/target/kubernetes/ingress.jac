@@ -25,13 +25,4 @@ obj IngressDeployer {
         core_v1: any,
         apps_v1: any
     ) -> None;
-
-    def destroy(
-        app_name: str,
-        namespace: str,
-        apps_v1: any,
-        core_v1: any,
-        rbac_v1: any,
-        networking_v1: any
-    );
 }

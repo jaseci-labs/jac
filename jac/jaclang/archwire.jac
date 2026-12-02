@@ -13536,8 +13536,9 @@ graph import scale {
     deploy.target.kubernetes.database_provisioner ++> tests.deploy.test_pod_env {
         DatabaseProvisioner
     }
-    deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer { IngressDeployer }
+    deploy.target.kubernetes.ingress ++> tests.deploy.test_ingress_deployer {
+        IngressDeployer
+    }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -14815,7 +14816,7 @@ graph import scale.deploy.target.kubernetes {
     ]
     utils.kubernetes_utils ++> [
         database_provisioner { ensure_namespace_exists },
-        ingress { KubectlCluster, delete_if_exists },
+        ingress { KubectlCluster },
         kubernetes_target {
             COMPANION_DEFS,
             KubectlCluster,
