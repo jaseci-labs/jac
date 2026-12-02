@@ -207,10 +207,18 @@ impl JacClientCompiler.emit_dependencies(
     self.emit_prelude();
     previous_root = self.jac_compiler.source_root;
     self.jac_compiler.source_root = source_root;
+    read_digests: dict[str, str] = {};
+    def compile_read(path: Path) -> ClientArtifact {
+        key = str(path.resolve());
+        if key not in read_digests and path.suffix == '.jac' and path.is_file() {
+            read_digests[key] = ct_dep_digest(str(path), with_annexes=True);
+        }
+        return self.jac_compiler.compile_module(path);
+    }
     try {
         closure = collect_client_graph(
             [module_path],
-            self.jac_compiler.compile_module,
+            compile_read,
             variant,
             self.SELF_COMPILED_VIRTUAL_MODULES,
             visited,
@@ -223,9 +231,9 @@ impl JacClientCompiler.emit_dependencies(
         module_path = unit.path;
         artifact = unit.artifact;
         if module_path.suffix == '.jac' and module_path.is_file() {
-            self.client_modules[str(module_path.resolve())] = ct_dep_digest(
-                str(module_path), with_annexes=True
-            );
+            key = str(module_path.resolve());
+            self.client_modules[key] = read_digests.get(key)
+                or ct_dep_digest(str(module_path), with_annexes=True);
         }
         self._collect_na_modules(artifact);
         manifest = artifact.manifest;

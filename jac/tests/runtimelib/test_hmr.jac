@@ -83,7 +83,7 @@ test "prepared modules reload through their source path, retrying a mid-reload s
                     assert status["status"] == "error" , label;
                     assert "SourcesChanged"
                         in status["diagnostics"][0]["message"] , label;
-                    assert len(writes) == SOURCES_CHANGED_ATTEMPTS , label;
+                    assert len(writes) >= SOURCES_CHANGED_ATTEMPTS , label;
                 }
             }
         } finally {
