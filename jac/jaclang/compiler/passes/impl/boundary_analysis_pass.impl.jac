@@ -567,7 +567,7 @@ impl BoundaryAnalysisPass._register_client_bridged_import(nd: Import) -> None {
         if prior is not None
             and prior.ast_node is not ability
             and prior.provider_app != provider_app {
-            key = f"{local_name}@{provider_app or module_name}";
+            key = f"{local_name}@{provider_app}";
             prior = manifest.bindings.get(key);
         }
         if prior is not None and prior.ast_node is not ability {
