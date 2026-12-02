@@ -48,6 +48,7 @@ with entry {
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
+    print(split_by(b"aaa", b"aa", -1), split_by(b"aaaaa", b"aa", 1));
     print(
         b"hello".removeprefix(b"he").hex(),
         b"hello".removeprefix(b"lo").hex(),

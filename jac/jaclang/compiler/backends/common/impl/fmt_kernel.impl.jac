@@ -724,9 +724,6 @@ impl jac_bytes_split(
 impl jac_bytes_rsplit(
     data: bytes, sep: bytes, has_sep: bool, maxsplit: int
 ) -> list[bytes] {
-    if maxsplit < 0 {
-        return jac_bytes_split(data, sep, has_sep, maxsplit);
-    }
     if has_sep and len(sep) == 0 {
         raise ValueError("empty separator");
     }
@@ -734,7 +731,7 @@ impl jac_bytes_rsplit(
     end = len(data);
     if has_sep {
         at = data.rfind(sep, 0, end);
-        while at >= 0 and len(parts) < maxsplit {
+        while at >= 0 and (maxsplit < 0 or len(parts) < maxsplit) {
             parts.append(data[at + len(sep):end]);
             end = at;
             at = data.rfind(sep, 0, end);
