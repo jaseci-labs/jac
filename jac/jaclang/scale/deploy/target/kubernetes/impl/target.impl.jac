@@ -609,7 +609,6 @@ impl KubernetesTarget._try_self_heal(
 impl KubernetesTarget._wait_for_fleet_rollout(
     bundle: dict[str, any], timeout: int = 1200, require_full: bool = False
 ) -> None {
-    import time;
     import sys;
     import from kubernetes { client }
 

@@ -292,8 +292,6 @@ impl MicroserviceGateway.ask_services(
 }
 
 impl MicroserviceGateway.merge_graph_pages(request: Request) -> Response {
-    import json;
-
     fwd_headers = await _forwarded_headers(self, request, identity=True);
     query: str = str(request.url.query);
     try {
@@ -421,8 +419,6 @@ impl MicroserviceGateway.merge_graph_pages(request: Request) -> Response {
 }
 
 impl MicroserviceGateway.aggregate_schedules(request: Request) -> Response {
-    import json;
-
     fwd_headers = await _forwarded_headers(self, request, identity=True);
     service_auth = auth_headers();
     if service_auth {
@@ -774,9 +770,6 @@ impl MicroserviceGateway.handle_proxy(request: Request, path: str) -> Response |
 }
 
 impl MicroserviceGateway.refresh_app_routes -> bool {
-    import asyncio;
-    import time;
-
     crawl = self._spec_crawl;
     if crawl is None or crawl.done() {
         crawl = asyncio.ensure_future(
@@ -904,7 +897,6 @@ impl MicroserviceGateway.handle_spa_fallback(
 }
 
 impl MicroserviceGateway.setup -> ServingApp {
-    import time;
     self.app = ServingApp(title="Jac Gateway");
     gw = self;
 
