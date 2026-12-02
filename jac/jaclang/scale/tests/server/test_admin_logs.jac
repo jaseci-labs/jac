@@ -1,8 +1,4 @@
-"""Tests for A-05a's JacAPIServerLogs mixin. Verifies the 3 endpoint
-paths get registered correctly on the endpoint host; the actual
-handler bodies are integration-tested via the real-cluster e2e
-(scripts/k8s_microservice_real_e2e.sh) since they require a live
-Loki backend."""
+"""Tests for the admin logs endpoints and their Loki and pod-log line readers."""
 
 obj LogsHost(JacAPIServerLogs) {
     has server: any = None;
@@ -83,6 +79,26 @@ test "flatten newest-first vs oldest-first via ascending flag" {
     # ts_ns must survive flattening so the listing endpoint can use
     # it as a `before` cursor for older-page pagination.
     assert desc[0].get("ts_ns") == "1716412355000000000" , f"ts_ns missing: {desc[0]}";
+
+    import from jaclang.scale.admin.logs { _pod_log_lines }
+
+    kubelet = (
+        "2024-05-22T21:12:25Z older\n"
+        + "not-a-stamp junk\n"
+        + "2024-05-22T21:12:35.000000001Z newer\n"
+    );
+    older = ("older", "1716412345000000000");
+    newer = ("newer", "1716412355000000001");
+    far = 2_000_000_000_000_000_000;
+    for (start_ns, end_ns, expected) in (
+        (0, far, [older, newer]),
+        (1716412350000000000, far, [newer]),
+        (0, 1716412355000000000, [older])
+    ) {
+        pod = _pod_log_lines(kubelet, {"pod": "p1"}, start_ns, end_ns, "", "", "");
+        got = [(line["msg"], line["ts_ns"]) for line in pod];
+        assert got == expected , f"window [{start_ns}, {end_ns}] kept {got}";
+    }
 }
 
 
@@ -118,6 +134,47 @@ test "trace filter renders bracket escapes Loki's parser accepts" {
         matched = bool(re.search(json.loads('"' + pattern + '"'), body));
         assert matched == expected , f"LogQL for {trace_id!r} on {body!r}: {matched}";
     }
+
+    import from jaclang.scale.admin.logs { _pod_log_lines }
+
+    json_line = json.dumps({"level": "ERROR", "trace_id": tid, "msg": "json"});
+    text = (
+        "2024-05-22T21:12:25Z [trace=abc12345] plain\n"
+        + f"2024-05-22T21:12:26Z {json_line}\n"
+        + f"2024-05-22T21:12:27Z [trace={hex_tid}] undashed\n"
+        + "2024-05-22T21:12:28Z [trace=ffffffff] other\n"
+        + '2024-05-22T21:12:29Z {"trace_id": 123, "msg": "numeric"}\n'
+        + "2024-05-22T21:12:30Z INFO - [trace=abc12345] prefixed\n"
+    );
+    for (level, trace_id, expected) in (
+        (
+            "",
+            tid,
+            ["[trace=abc12345] plain", "json", "INFO - [trace=abc12345] prefixed"]
+        ),
+        ("error", tid, ["json"]),
+        ("", hex_tid, [f"[trace={hex_tid}] undashed"]),
+        (
+            "",
+            "",
+            [
+                "[trace=abc12345] plain",
+                "json",
+                f"[trace={hex_tid}] undashed",
+                "[trace=ffffffff] other",
+                "numeric",
+                "INFO - [trace=abc12345] prefixed"
+            ]
+        )
+    ) {
+        msgs = [
+            line["msg"]
+            for line in _pod_log_lines(
+                text, {"pod": "p1"}, 0, 2_000_000_000_000_000_000, level, "", trace_id
+            )
+        ];
+        assert msgs == expected , f"level={level!r} trace={trace_id!r} kept {msgs}";
+    }
 }
 
 
@@ -132,6 +189,28 @@ test "search filter doubles backslashes before escaping quotes" {
     q = _build_logql("ns", "", "", 'say "hi"', "");
     # The final LogQL fragment must read: |= "say \"hi\""
     assert '|= "say \\"hi\\""' in q , f"unexpected escape shape: {q}";
+
+    import json;
+    import from jaclang.scale.admin.logs { _pod_log_lines }
+
+    sep = chr(0x2028);
+    json_line = json.dumps({"msg": f"first{sep}second"}, ensure_ascii=False);
+    for (text, search, expected) in (
+        (
+            '2024-05-22T21:12:25Z they say "hi"\n2024-05-22T21:12:26Z they say hi\n',
+            'say "hi"',
+            ['they say "hi"']
+        ),
+        (f"2024-05-22T21:12:27Z {json_line}\n", "second", [f"first{sep}second"])
+    ) {
+        msgs = [
+            line["msg"]
+            for line in _pod_log_lines(
+                text, {"pod": "p1"}, 0, 2_000_000_000_000_000_000, "", search, ""
+            )
+        ];
+        assert msgs == expected , f"search {search!r} kept {msgs}";
+    }
 }
 
 
