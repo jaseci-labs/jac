@@ -64,6 +64,11 @@ def branchy(i: int) -> int {
     return 0;
 }
 
+def sized(i: int) -> int {
+    t = (i, "two", (3, 4));
+    return len(t) + len((1, str(i) + "x")) + len(t[2]);
+}
+
 def run -> int {
     total = loop_rebind(4) + copied(2);
     for i in range(4) {
@@ -77,6 +82,7 @@ def run -> int {
         total += unpacked(i);
         total += early(i);
         total += branchy(i);
+        total += sized(i);
     }
     return total;
 }
