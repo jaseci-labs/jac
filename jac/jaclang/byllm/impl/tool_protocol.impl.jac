@@ -455,6 +455,11 @@ impl coerce_message_dict(message: object) -> dict[str, any] {
     return out;
 }
 
+impl _strip_special_tokens(text: str) -> str {
+    text = text.replace("<|\"|>", "\"").replace("<|'|>", "'");
+    return re.sub("<[a-z_]+\\|>", "", re.sub("<\\|[a-z_]+>[a-z]*", "", text));
+}
+
 impl recover_tool_calls(
     message: object, tool_names: list[str] | None = None
 ) -> dict[str, any] {
@@ -464,11 +469,9 @@ impl recover_tool_calls(
     if not isinstance(content, str) or not content {
         return msg;
     }
-    marked = re.search("<\\|?/?tool_call\\|?>", content) is not None;
-
-    stripped = content.replace("<|\"|>", "\"").replace("<|'|>", "'");
-    stripped = re.sub("<\\|[a-z_]+>[a-z]*", "", stripped);
-    stripped = re.sub("<[a-z_]+\\|>", "", stripped);
+    marker = re.search("<\\|?/?tool_call\\|?>", content);
+    start = len(_strip_special_tokens(content[:marker.start()])) if marker else 0;
+    stripped = _strip_special_tokens(content);
     if stripped != content {
         content = stripped;
         msg["content"] = content;
@@ -476,7 +479,7 @@ impl recover_tool_calls(
     if msg.get("tool_calls") {
         return msg;
     }
-    call = _extract_first_tool_call(content, names);
+    call = _extract_first_tool_call(content[start:], names);
     if call is None {
         return msg;
     }
@@ -485,7 +488,7 @@ impl recover_tool_calls(
         rest = rest.replace(tag, "");
     }
     rest = rest.strip();
-    if rest and not marked {
+    if rest and not marker {
         return msg;
     }
     args_raw = call.get("arguments");

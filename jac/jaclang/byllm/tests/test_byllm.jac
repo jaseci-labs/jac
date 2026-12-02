@@ -1313,15 +1313,16 @@ test "an async by llm() call runs end to end through its model" {
 
 
 test "recover_tool_calls recovers a reply that is a tool call, not one that names a tool" {
-    # A reply that only names a tool must not call it (#11009), and a recovered
-    # call must survive JSON encoding, or the next request drops it.
+    # A reply that only names a tool must not call it, a tagged call wins over a
+    # tool named before it (#11009), and a recovered call must survive JSON
+    # encoding, or the next request drops it.
     import json;
     import from jaclang.byllm.tool_protocol { recover_tool_calls }
     import from litellm { Message as ProviderMessage }
 
     call_json = "{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}";
     for (content, is_call) in [
-        ("Hi.\n<tool_call>" + call_json + "</tool_call>", True),
+        ("Not look(page=\"b\").\n<tool_call>" + call_json + "</tool_call>", True),
         (call_json, True),
         ("```json\n" + call_json + "\n```", True),
         ("look(page=\"a\")", True),
@@ -1335,7 +1336,7 @@ test "recover_tool_calls recovers a reply that is a tool call, not one that name
         tcs = json.loads(json.dumps(out.get("tool_calls") or []));
         calls = [json.loads(tc["function"]["arguments"]) for tc in tcs];
         assert calls == ([{"page": "a"}] if is_call else []) , f"{content!r}: got {out}";
-        assert ("look" in out["content"]) != is_call , f"{content!r}: got {out}";
+        assert (out["content"] == content) != is_call , f"{content!r}: got {out}";
     }
 }
 

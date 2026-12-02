@@ -55,6 +55,9 @@ def _extract_first_tool_call(
 ) -> dict[str, any] | None;
 
 
+def _strip_special_tokens(text: str) -> str;
+
+
 def coerce_message_dict(message: object) -> dict[str, any];
 
 
