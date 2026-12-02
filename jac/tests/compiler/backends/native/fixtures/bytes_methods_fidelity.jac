@@ -34,7 +34,7 @@ def stripped(data: bytes, chars: (bytes | None)) -> str {
 }
 
 def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
-    return shown(data.split(sep, maxsplit));
+    return shown(data.split(sep, maxsplit)) + " " + shown(data.rsplit(sep, maxsplit));
 }
 
 with entry {
@@ -48,10 +48,13 @@ with entry {
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
+    print(split_by(b"aaa", b"aa", -1), split_by(b"aaaaa", b"aa", 1));
+    print(shown(b" a b ".rsplit()), split_by(b"  a  b c  ", None, 0));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

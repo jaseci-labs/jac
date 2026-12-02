@@ -2453,6 +2453,16 @@ impl NativeBytesEmitter.emit_removesuffix(
 impl NativeBytesEmitter.emit_split(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
+    return self._emit_split(ctx, target, args, "jac_bytes_split");
+}
+
+impl NativeBytesEmitter._emit_split(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    helper: str
+) -> (ir.Value | None) {
     if len(args) > 2 {
         return None;
     }
@@ -2473,13 +2483,13 @@ impl NativeBytesEmitter.emit_split(
         }
         maxsplit = args[1];
     }
-    return self._kernel_call(ctx, "jac_bytes_split", [target, sep, has_sep, maxsplit]);
+    return self._kernel_call(ctx, helper, [target, sep, has_sep, maxsplit]);
 }
 
 impl NativeBytesEmitter.emit_rsplit(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_split(ctx, target, args, "jac_bytes_rsplit");
 }
 
 impl NativeBytesEmitter.emit_splitlines(

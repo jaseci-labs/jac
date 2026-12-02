@@ -721,6 +721,46 @@ impl jac_bytes_split(
     return parts;
 }
 
+impl jac_bytes_rsplit(
+    data: bytes, sep: bytes, has_sep: bool, maxsplit: int
+) -> list[bytes] {
+    if has_sep and len(sep) == 0 {
+        raise ValueError("empty separator");
+    }
+    parts: list[bytes] = [];
+    end = len(data);
+    if has_sep {
+        at = data.rfind(sep, 0, end);
+        while at >= 0 and (maxsplit < 0 or len(parts) < maxsplit) {
+            parts.append(data[at + len(sep):end]);
+            end = at;
+            at = data.rfind(sep, 0, end);
+        }
+        parts.append(data[:end]);
+    } else {
+        while end > 0 {
+            while end > 0 and _jac_bytes_is_space(data[end - 1]) {
+                end -= 1;
+            }
+            if end == 0 {
+                break;
+            }
+            if len(parts) == maxsplit {
+                parts.append(data[:end]);
+                break;
+            }
+            start = end;
+            while start > 0 and not _jac_bytes_is_space(data[start - 1]) {
+                start -= 1;
+            }
+            parts.append(data[start:end]);
+            end = start;
+        }
+    }
+    parts.reverse();
+    return parts;
+}
+
 impl jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes {
     out = bytearray();
     done = 0;
