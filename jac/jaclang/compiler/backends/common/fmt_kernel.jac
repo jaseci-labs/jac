@@ -69,6 +69,14 @@ def jac_bytes_split(
     data: bytes, sep: bytes, has_sep: bool, maxsplit: int
 ) -> list[bytes];
 
+def jac_bytes_rsplit(
+    data: bytes, sep: bytes, has_sep: bool, maxsplit: int
+) -> list[bytes];
+
+def jac_bytes_splitlines(data: bytes, keepends: bool) -> list[bytes];
+
+def jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes;
+
 def jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes;
 
 def jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes;

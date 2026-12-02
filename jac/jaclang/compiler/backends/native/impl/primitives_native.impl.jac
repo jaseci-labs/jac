@@ -2441,17 +2441,37 @@ impl NativeBytesEmitter.emit_rstrip(
 impl NativeBytesEmitter.emit_removeprefix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 0)]
+    );
 }
 
 impl NativeBytesEmitter.emit_removesuffix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 1)]
+    );
 }
 
 impl NativeBytesEmitter.emit_split(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
+) -> (ir.Value | None) {
+    return self._emit_split(ctx, target, args, "jac_bytes_split");
+}
+
+impl NativeBytesEmitter._emit_split(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    helper: str
 ) -> (ir.Value | None) {
     if len(args) > 2 {
         return None;
@@ -2473,19 +2493,29 @@ impl NativeBytesEmitter.emit_split(
         }
         maxsplit = args[1];
     }
-    return self._kernel_call(ctx, "jac_bytes_split", [target, sep, has_sep, maxsplit]);
+    return self._kernel_call(ctx, helper, [target, sep, has_sep, maxsplit]);
 }
 
 impl NativeBytesEmitter.emit_rsplit(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_split(ctx, target, args, "jac_bytes_rsplit");
 }
 
 impl NativeBytesEmitter.emit_splitlines(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "keepends" for k in kwargs)
+        or (args and "keepends" in kwargs) {
+        return None;
+    }
+    keepends: ir.Value = args[0] if args else ir.Constant(ir.IntType(1), 0);
+    if "keepends" in kwargs {
+        keepends = ctx.pass_ref._codegen_expr(kwargs["keepends"]);
+    }
+    return self._kernel_call(ctx, "jac_bytes_splitlines", [target, keepends]);
 }
 
 impl NativeBytesEmitter.emit_join(

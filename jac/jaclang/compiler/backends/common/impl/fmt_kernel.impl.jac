@@ -721,6 +721,83 @@ impl jac_bytes_split(
     return parts;
 }
 
+impl jac_bytes_rsplit(
+    data: bytes, sep: bytes, has_sep: bool, maxsplit: int
+) -> list[bytes] {
+    if maxsplit < 0 {
+        return jac_bytes_split(data, sep, has_sep, maxsplit);
+    }
+    if has_sep and len(sep) == 0 {
+        raise ValueError("empty separator");
+    }
+    parts: list[bytes] = [];
+    end = len(data);
+    if has_sep {
+        at = data.rfind(sep, 0, end);
+        while at >= 0 and len(parts) < maxsplit {
+            parts.append(data[at + len(sep):end]);
+            end = at;
+            at = data.rfind(sep, 0, end);
+        }
+        parts.append(data[:end]);
+    } else {
+        while end > 0 {
+            while end > 0 and _jac_bytes_is_space(data[end - 1]) {
+                end -= 1;
+            }
+            if end == 0 {
+                break;
+            }
+            if len(parts) == maxsplit {
+                parts.append(data[:end]);
+                break;
+            }
+            start = end;
+            while start > 0 and not _jac_bytes_is_space(data[start - 1]) {
+                start -= 1;
+            }
+            parts.append(data[start:end]);
+            end = start;
+        }
+    }
+    parts.reverse();
+    return parts;
+}
+
+impl jac_bytes_splitlines(data: bytes, keepends: bool) -> list[bytes] {
+    parts: list[bytes] = [];
+    start = 0;
+    i = 0;
+    while i < len(data) {
+        if data[i] != 10 and data[i] != 13 {
+            i += 1;
+            continue;
+        }
+        eol = i + 1;
+        if data[i] == 13 and eol < len(data) and data[eol] == 10 {
+            eol += 1;
+        }
+        parts.append(data[start:(eol if keepends else i)]);
+        start = eol;
+        i = eol;
+    }
+    if start < len(data) {
+        parts.append(data[start:]);
+    }
+    return parts;
+}
+
+impl jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes {
+    if suffix {
+        if data.endswith(affix) {
+            return data[:len(data) - len(affix)];
+        }
+    } elif data.startswith(affix) {
+        return data[len(affix):];
+    }
+    return data;
+}
+
 impl jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes {
     out = bytearray();
     done = 0;
