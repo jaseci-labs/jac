@@ -1580,7 +1580,8 @@ impl write_module_cache(
     source_path: str,
     bytecode: (bytes | None),
     extra_sections: (dict[int, bytes] | None) = None,
-    flags: int = 0
+    flags: int = 0,
+    unchanged: (Callable[[], bool] | None) = None
 ) -> bool {
     resolved_path = str(Path(source_path).resolve());
     if not jir_cacheable_source_path(resolved_path) {
@@ -1589,6 +1590,9 @@ impl write_module_cache(
     try {
         cache_path = get_module_cache_path(resolved_path);
         key_sections = module_jir_key_sections(resolved_path);
+        if unchanged is not None and not unchanged() {
+            return False;
+        }
         _sweep_once(_module_cache_root(resolved_path));
         native_write = extra_sections is not None
             and any(tag in extra_sections for tag in NATIVE_SECTIONS);

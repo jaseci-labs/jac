@@ -762,7 +762,7 @@ test "unrelated source changes do not invalidate a prepared dependency closure" 
 }
 
 
-test "changes to consumed sources still reject a torn prepared revision" {
+test "a torn prepared revision is rejected only for sources that changed" {
     import jaclang.compiler.driver.application as preparation;
     with tempfile.TemporaryDirectory() as tmp {
         path = Path(tmp) / 'main.jac';
@@ -785,6 +785,36 @@ test "changes to consumed sources still reject a torn prepared revision" {
             forget(str(path));
         }
         assert failed;
+    }
+    # A client file the last build read and this one does not (a removed CSS
+    # import) is not a change while its content is the same.
+    import from jaclang.client.compiler { ViteCompiler }
+    import from jaclang.compiler.driver.jir { compute_content_sha256 }
+    with tempfile.TemporaryDirectory() as tmp {
+        path = Path(tmp) / 'main.jac';
+        css = Path(tmp) / 'styles' / 'x.css';
+        css.parent.mkdir();
+        css.write_text('body { color: red; }\n');
+        reads = [{str(css): compute_content_sha256(str(css))}, {}];
+        def build(
+            self: any, module: any, module_path: any
+        ) -> tuple[list[str], list[str]] {
+            self.jac_client_compiler.input_files = reads.pop(0);
+            self.jac_client_compiler.client_modules = {};
+            return ([], []);
+        }
+        try {
+            with patch.object(ViteCompiler, 'compile', build) {
+                for body in ['return <div/>;', 'return <p/>;'] {
+                    path.write_text('def:pub app -> JsxElement { ' + body + ' }\n');
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                }
+            }
+        } finally {
+            forget(str(path));
+        }
     }
 }
 

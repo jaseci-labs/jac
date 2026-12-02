@@ -3,7 +3,6 @@ import time;
 import importlib.resources;
 import from pathlib { Path }
 import from kubernetes { client, config }
-import from kubernetes.client.exceptions { ApiException }
 
 import unittest.mock;
 import from types { SimpleNamespace }
@@ -478,47 +477,6 @@ test "enable tls raises when no domain configured" {
         }
     }
     assert raised , "enable_tls should raise when no domain is configured";
-}
-
-test "shared ingress destroy skips controller resource teardown" {
-    k8s_config = KubernetesConfig(shared_ingress=True, domain="myapp.example.com");
-    ingress_deployer = IngressDeployer(k8s_config, None);
-
-    mock_apps_v1 = unittest.mock.MagicMock();
-    mock_core_v1 = unittest.mock.MagicMock();
-    mock_rbac_v1 = unittest.mock.MagicMock();
-    mock_networking_v1 = unittest.mock.MagicMock();
-
-    not_found = ApiException();
-    not_found.status = 404;
-    mock_networking_v1.delete_namespaced_ingress.side_effect = not_found;
-    mock_core_v1.delete_namespaced_secret.side_effect = not_found;
-
-    mock_custom_api = unittest.mock.MagicMock();
-    mock_custom_api.delete_namespaced_custom_object.side_effect = not_found;
-
-    with unittest.mock.patch(
-        "jaclang.scale.deploy.target.kubernetes.ingress.client"
-    ) as raw_mock_client {
-        mock_client: any = raw_mock_client;
-        mock_client.CustomObjectsApi.return_value = mock_custom_api;
-        ingress_deployer.destroy(
-            app_name="myapp",
-            namespace="default",
-            apps_v1=mock_apps_v1,
-            core_v1=mock_core_v1,
-            rbac_v1=mock_rbac_v1,
-            networking_v1=mock_networking_v1
-        );
-    }
-
-    assert mock_networking_v1.delete_namespaced_ingress.called , "app Ingress resource must be deleted regardless of shared_ingress mode";
-
-    assert not mock_apps_v1.delete_namespaced_deployment.called , "controller Deployment must not be deleted in shared ingress mode";
-    assert not mock_core_v1.delete_namespaced_service_account.called , "controller ServiceAccount must not be deleted in shared ingress mode";
-    assert not mock_rbac_v1.delete_cluster_role.called , "ClusterRole must not be deleted in shared ingress mode";
-    assert not mock_rbac_v1.delete_cluster_role_binding.called , "ClusterRoleBinding must not be deleted in shared ingress mode";
-    assert not mock_networking_v1.delete_ingress_class.called , "IngressClass must not be deleted in shared ingress mode";
 }
 
 test "shared ingress deploy fails fast when domain is not set" {

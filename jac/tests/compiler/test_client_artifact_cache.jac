@@ -15,6 +15,8 @@ import time;
 import from jaclang.compiler.driver.jir { SEC_CLIENT, read_section_bytes }
 import from jaclang.compiler.driver.pass_driver { compile_progress }
 import from jaclang.compiler.driver.program { JacProgram }
+import from jaclang.compiler.driver.progstate { ModuleHub }
+import from unittest.mock { patch }
 
 
 glob _HELPER_SRC: str = (
@@ -118,12 +120,43 @@ test "the cache hit that serves bytecode also serves the client artifact" {
 
 
 test "editing the module invalidates its cached artifact" {
+    edited = _WIDGET_SRC.replace("<div>{out}</div>", "<section>{out}</section>");
     (_, widget) = _project();
-    assert _client_artifact(JacProgram(), widget) is not None;
-    _edit(widget, _WIDGET_SRC.replace("<div>{out}</div>", "<section>{out}</section>"));
+    builder = JacProgram();
+    assert _client_artifact(builder, widget) is not None;
+    _edit(widget, edited);
     (artifact, compiled) = _compiled_for(JacProgram(), widget);
     assert "widget.jac" in compiled , f"an edited module must recompile, saw {compiled}";
     assert artifact is not None;
+    again = _client_artifact(builder, widget);
+    assert again is not None and "section" in again.js , (
+        "the program that built the module served its pre-edit JS"
+    );
+    warm = JacProgram();
+    (_, compiled) = _compiled_for(warm, widget);
+    assert compiled == [] , f"expected a warm cache hit, compiled {compiled}";
+    _edit(widget, _WIDGET_SRC);
+    reverted = _client_artifact(warm, widget);
+    assert reverted is not None and "section" not in reverted.js , (
+        "a program that loaded the JS from the cache served it after an edit"
+    );
+    (_, widget) = _project();
+    edits: list[str] = [];
+    install = ModuleHub.install;
+    def edit_during_compile(hub: any, path: str, mod: any) -> any {
+        if path == widget and not edits {
+            edits.append(path);
+            _edit(widget, edited);
+        }
+        return install(hub, path, mod);
+    }
+    with patch.object(ModuleHub, "install", edit_during_compile) {
+        _client_artifact(JacProgram(), widget);
+    }
+    fresh = _client_artifact(JacProgram(), widget);
+    assert edits and fresh is not None and "section" in fresh.js , (
+        "JS built from the text read before an edit was cached as the edited file"
+    );
 }
 
 
@@ -151,7 +184,7 @@ test "an artifact built for another framework is not served" {
     held.framework = "solid";
     import from jaclang.compiler.driver.compilation_context { cache_scope }
     with cache_scope(other.options) {
-        other._get_compiler()._persist_client_artifact(widget, held);
+        other._get_compiler()._persist_client_artifact(widget, held, other);
     }
     (again, compiled) = _compiled_for(JacProgram(), widget);
     assert "widget.jac" in compiled , (

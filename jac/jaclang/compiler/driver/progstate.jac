@@ -2,11 +2,16 @@ import os;
 
 obj ModuleHub {
     has mod: uni.ProgramModule,
-        stamps: dict[str, float] = {},
+        stamps: dict[str, tuple[tuple[str, int, int, int], ...]] = {},
         artifacts: dict[str, CodeGenTarget] = {},
         client_artifacts: dict[str, ClientArtifact] = {};
 
-    def stamp(resolved_path: str);
+    def signature(resolved_path: str) -> tuple[tuple[str, int, int, int], ...];
+    def stamp(
+        resolved_path: str,
+        observed: (tuple[tuple[str, int, int, int], ...] | None) = None
+    );
+
     def is_fresh(resolved_path: str) -> bool;
     def install(resolved_path: str, mod: uni.Module) -> (uni.Module | None);
     def evict(resolved_path: str);

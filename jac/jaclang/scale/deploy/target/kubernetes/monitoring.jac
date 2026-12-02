@@ -42,7 +42,11 @@ obj MonitoringDeployer {
     );
 
     def _deploy_grafana(app_name: str, namespace: str, apps_v1: any, core_v1: any);
-    def _tempo_deployment(app_name: str, namespace: str) -> dict[str, any];
+    def _tempo_config -> str;
+    def _tempo_deployment(
+        app_name: str, namespace: str, secret_version: str = ''
+    ) -> dict[str, any];
+
     def _deploy_tempo(app_name: str, namespace: str, apps_v1: any, core_v1: any);
     def _loki_config -> str;
     def _loki_deployment(app_name: str, namespace: str) -> dict[str, any];
@@ -69,6 +73,13 @@ obj MonitoringDeployer {
         capacity: (str | None), requested: (str | None), asked: str
     ) -> str;
 
+    def _object_store_written -> dict[str, str];
+    def _object_store -> dict[str, str];
+    def _warn_object_store_unused -> None;
+    def _object_store_problems -> list[str];
+    def _object_store_secret_problem(namespace: str, core_v1: any) -> str;
+    def _object_store_secret_version(namespace: str, core_v1: any) -> str;
+    def _object_store_secret_unread(name: str, reason: any, what: str) -> None;
     def _requests(part: str) -> dict[str, str];
     def _request_problems -> list[str];
     def _apply_requests(deployment: dict[str, any], part: str) -> dict[str, any];

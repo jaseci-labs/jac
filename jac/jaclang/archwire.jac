@@ -1341,7 +1341,7 @@ graph import {
             | server.server
             | server.session.Session._expired
             | studio.session { Serializer },
-        server.session { frozen_fields },
+        server.session { baseline_holds, field_baseline, frozen_fields, runs_getters },
         server.session.Session._load_edges { Serializer },
         server.session.Session._materialize { Serializer },
         server.session.Session._serialize { Serializer },
@@ -2991,8 +2991,7 @@ graph import {
             | scale.server.extensions
             | scale.server.inprocess
             | scale.server.jobs_ext
-            | scale.server.sso_ext
-            | scale.server.websocket_ext { JacAPIServer, ServerExtension },
+            | scale.server.sso_ext { JacAPIServer, ServerExtension },
         runtime.builtin.restspec { restspec_fields },
         runtime.runtime.JacServe.get_api_server_class
             | scale.tests.data.test_eager_spawn
@@ -3013,7 +3012,17 @@ graph import {
             | scale.runtime.gateway.microservice_gateway
             | scale.tests.server.test_sso { EndpointHost },
         scale.admin.llm_telemetry { EndpointHost, JsonValue },
-        scale.server.webhook_ext { JacAPIServer, JsonValue, ServerExtension },
+        scale.server.webhook_ext {
+            JacAPIServer,
+            JsonValue,
+            ServerExtension,
+            fields_from_request_keys
+        },
+        scale.server.websocket_ext {
+            JacAPIServer,
+            ServerExtension,
+            fields_from_request_keys
+        },
         scale.tests.server.test_auth_policy_startup { EndpointHost, ServerExtension },
     ]
     server.server --> [
@@ -3297,6 +3306,7 @@ graph import {
         scale.tests.server.test_admin_logs { HTTPMethod },
         scale.tests.support { JEndPoint },
     ]
+    server.serving.executor ++> scale.websocket.websocket { close_stream }
     server.serving.files ++> [
         scale.runtime.gateway.microservice_gateway.MicroserviceGateway.serve_spa_fallback {
             file_response
@@ -6591,14 +6601,13 @@ graph import compiler {
             | driver.compilation_context.compilation_scope
             | driver.ifacecache.IfaceRegistry.analysis_profile
             | driver.program.JacProgram.jac_file_formatter
-            | driver.progstate.ModuleHub.is_fresh
+            | driver.progstate.ModuleHub.signature
             | passes.placement_pass.PlacementPass._run_undecided
             | placement.placement_solver._keep_native_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass.__post_init__
             | types.type_evaluator.TypeEvaluator._client_npm_base { active_host },
         driver.compilation_context.context_app
             | driver.program.JacProgram.jac_file_linter
-            | driver.progstate.ModuleHub.stamp
             | passes.placement_pass.settle_native_module
             | placement.placement_solver._native_dep_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass._base_decl_archetypes
@@ -11993,6 +12002,7 @@ graph import data {
         },
         serializer.Serializer.register { collect_rules },
         serializer.Serializer.repair { apply_rules, merged_rules_for, repair_mode },
+        serializer._stored_field { ATTIC_KEY },
     ]
     schema_rules --> [
         serializer.Serializer._serialize_attrs { merged_rules_for, repair_mode },
@@ -13535,8 +13545,9 @@ graph import scale {
     deploy.target.kubernetes.database_provisioner ++> tests.deploy.test_pod_env {
         DatabaseProvisioner
     }
-    deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer { IngressDeployer }
+    deploy.target.kubernetes.ingress ++> tests.deploy.test_ingress_deployer {
+        IngressDeployer
+    }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -14814,7 +14825,7 @@ graph import scale.deploy.target.kubernetes {
     ]
     utils.kubernetes_utils ++> [
         database_provisioner { ensure_namespace_exists },
-        ingress { KubectlCluster, delete_if_exists },
+        ingress { KubectlCluster },
         kubernetes_target {
             COMPANION_DEFS,
             KubectlCluster,
@@ -15575,6 +15586,7 @@ graph import server {
         server { JEndPoint, WSEndPoint },
         server.restspec_fields { HTTPMethod },
     ]
+    serving.executor ++> request_scope { close_stream, iterate_sync }
     serving.files ++> endpoints.pages | endpoints.walkers { file_response }
     serving.health ++> server.JacAPIServer.register_endpoints {
         register_health_endpoints
@@ -15785,8 +15797,9 @@ graph import server.serving {
         router { HTTPMethod, JEndPoint, WSEndPoint },
     ]
     executor ++> [
-        compression | sse { iterate_sync },
-        server { SyncExecutor, iterate_sync },
+        compression { iterate_sync },
+        server { SyncExecutor, close_stream, iterate_sync },
+        sse { close_stream, iterate_sync },
     ]
     multipart ++> app { parse_multipart, parse_urlencoded_form }
     openapi ++> app.ServingApp.openapi { build_openapi }
