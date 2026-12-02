@@ -880,6 +880,43 @@ test "prepare warns about unmarked endpoints on cold and cached applications" {
             forget(str(path));
         }
     }
+    # A name two modules share loses its plain path, so every server start says so.
+    for (toml, dev, warns) in [
+        (
+            '[project]\nname="clash"\n[apps.api]\nkind="service"\nentry-point="main"\n',
+            None,
+            True
+        ),
+        ('', True, True),
+        ('', None, False)
+    ] {
+        with tempfile.TemporaryDirectory() as tmp {
+            base = Path(tmp);
+            if toml {
+                (base / 'jac.toml').write_text(toml);
+            }
+            path = base / 'main.jac';
+            path.write_text('import books;\nimport users;\n');
+            for module in ('books', 'users') {
+                (base / f'{module}.jac').write_text(
+                    'def:pub get -> int { return 1; }\n'
+                );
+            }
+            try {
+                with patch.object(console, 'warning') as warning {
+                    prepare_application(str(path), JacProgram(), tmp, dev=dev);
+                    messages = '\n'.join(
+                        str(call.args[0]) for call in warning.call_args_list
+                    );
+                    assert ('/function/get is not served' in messages) == warns , (
+                        f"toml={bool(toml)} dev={dev}: {messages}"
+                    );
+                }
+            } finally {
+                forget(str(path));
+            }
+        }
+    }
 }
 
 test "preparation does not load native libraries used only by the client" {

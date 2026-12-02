@@ -281,14 +281,16 @@ impl build_manifest(
     );
 }
 
-impl _warn_private_declarations(application: PreparedApplication, console: any) {
+impl _warn_private_declarations(
+    application: PreparedApplication, console: any, serving: bool
+) {
     app = app_for_path(application.entry);
-    if app is None or not app.has_server {
+    if not (app.has_server if app is not None else serving) {
         return;
     }
     metadata = application.manifests.get(application.entry, {});
     declarations = metadata.get('private_declarations', []);
-    if declarations {
+    if app is not None and declarations {
         console.warning(
             f"App '{app.name}' has unmarked declarations that are now private "
                 + "and are not served: "
@@ -298,9 +300,10 @@ impl _warn_private_declarations(application: PreparedApplication, console: any) 
                 + "use :protect or :pub for endpoints, or :priv to keep them private."
         );
     }
+    label = f"App '{app.name}'" if app is not None else 'This app';
     for name in metadata.get('ambiguous_functions', []) {
         console.warning(
-            f"App '{app.name}' has more than one function named '{name}', so "
+            f"{label} has more than one function named '{name}', so "
                 + f"/function/{name} is not served. Call each one by its module, "
                 + f"e.g. /function/<module>.{name}."
         );
@@ -570,7 +573,9 @@ impl prepare_application(
                     }
                     revision = applications[0];
                     for application in applications {
-                        _warn_private_declarations(application, console);
+                        _warn_private_declarations(
+                            application, console, dev is not None
+                        );
                     }
                     _name_applications(applications);
                     revision.services = tuple(entries[1:]);
