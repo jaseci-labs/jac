@@ -169,7 +169,11 @@ impl HotReloader.on_file_change(event: any) -> None {
         return;
     }
     if Path(event.path).name == "jac.toml" {
-        console.warning("jac.toml changed; restart the dev server to apply it");
+        if self.on_config_change is None {
+            console.warning("jac.toml changed; restart the dev server to apply it");
+        } else {
+            self.on_config_change(event.path);
+        }
         return;
     }
 

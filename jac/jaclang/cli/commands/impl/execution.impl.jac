@@ -543,6 +543,21 @@ impl serve(
         hot_reloader = None;
         watch_paths: list[str] = [base];
         vite_holder: list[any] = [];
+        restart_requested: list[bool] = [];
+        def _restart_on_config_change(path: str) {
+            import tomllib;
+            try {
+                tomllib.loads(Path(path).read_text(encoding="utf-8"));
+            } except (OSError, tomllib.TOMLDecodeError) as e {
+                console.warning(
+                    f"jac.toml changed but cannot be read, not restarting: {e}"
+                );
+                return;
+            }
+            console.print("jac.toml changed, restarting the dev server");
+            restart_requested.append(True);
+            server.request_stop();
+        }
         if dev {
             if not _ensure_watchdog_installed() {
                 mach.close();
@@ -579,7 +594,8 @@ impl serve(
                     module_name=mod,
                     entry_path=os.path.realpath(filename),
                     watcher=watcher,
-                    client_compiler=client_compiler
+                    client_compiler=client_compiler,
+                    on_config_change=_restart_on_config_change
                 );
                 hot_reloader.start();
 
@@ -673,6 +689,10 @@ impl serve(
                     }
                 }
                 mach.close();
+                if restart_requested {
+                    os.environ.pop("JAC_HANDOFF", None);
+                    os.execv(sys.executable, sys.orig_argv);
+                }
             }
         }
     }

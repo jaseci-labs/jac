@@ -740,8 +740,12 @@ test "start and stop reloader" {
     with tempfile.TemporaryDirectory() as tmp {
         temp_dir = Path(tmp);
         watcher = JacFileWatcher(watch_paths=[str(temp_dir)]);
+        configs: list[str] = [];
         reloader = HotReloader(
-            base_path=str(temp_dir), module_name="test", watcher=watcher
+            base_path=str(temp_dir),
+            module_name="test",
+            watcher=watcher,
+            on_config_change=lambda (p: str) { configs.append(p); }
         );
         assert reloader._running is False;
         reloader.start();
@@ -758,6 +762,7 @@ test "start and stop reloader" {
             );
         }
         assert changed == [str(temp_dir / "main.jac")] , "a jac.toml change started a rebuild";
+        assert configs == [str(temp_dir / "jac.toml")] , "a jac.toml change did not ask for a restart";
         reloader.stop();
         assert reloader._running is False;
     }
