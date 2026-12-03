@@ -6,14 +6,10 @@ and native lowering bound every use of the missing global to nothing: the
 `TypeDefinition("select.poll", "", poll_methods, ...)` glob initializer got a
 literal NULL, and the interpreter crashed at load.
 
-Native lowering refuses the binding itself: a name the bound Jac module's
-symbol table does not hold is `E1145`, naming the module and the name, and the
-build stops. The checker reports the same `E1145` once the source is a parsed
-`.jac` module whose names are closed (no module `__getattr__`, no `include` or
-`*` import, no `globals()`/`vars()`/`exec()` call, no platform variant, not part
-of the toolchain) and the import has to bind (not typed, comptime, or caught as
-`ImportError`), since the Python runtime then fails the import at load. A
-Python source, an open namespace, or a guarded import keeps `W1101` (#10740).
+Native lowering now refuses the binding itself: a name the bound Jac
+module's symbol table does not hold is `E1145`, naming the module and the
+name, and the build stops. The checker reports the same `E1145` when it can
+rule the name out, and keeps `W1101` where it cannot (#10740).
 """
 
 import subprocess;

@@ -212,7 +212,6 @@ walker TypeEvaluator {
     def _resolve_from_path(from_mod: ModulePath) -> Path;
     def _resolve_client_npm_module(node_: ModulePath) -> (str | None);
     def _relative_import_must_resolve(node_: ModulePath) -> bool;
-    def _import_must_bind(imp: Import, name_missing: bool = False) -> bool;
     def _report_missing_import_name(
         item: ModuleItem, source: (UniScopeNode | None)
     ) -> None;

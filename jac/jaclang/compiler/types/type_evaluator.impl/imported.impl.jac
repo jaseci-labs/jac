@@ -664,15 +664,10 @@ impl TypeEvaluator._relative_import_must_resolve(node_: ModulePath) -> bool {
         return False;
     }
     imp = node_.find_parent_of_type(Import);
-    return imp is not None and self._import_must_bind(imp);
-}
-
-impl TypeEvaluator._import_must_bind(imp: Import, name_missing: bool = False) -> bool {
-    return not (
-        imp.is_typed
-        or imp.is_comptime
-        or self._import_error_is_handled(imp, name_missing)
-    );
+    if imp is None or imp.is_typed or imp.is_comptime {
+        return False;
+    }
+    return not self._import_error_is_handled(imp);
 }
 
 impl TypeEvaluator._report_missing_import_name(
@@ -699,7 +694,11 @@ impl TypeEvaluator._report_missing_import_name(
                 and call.target.value in ("globals", "vars", "exec")
             for call in source.get_all_sub_nodes(FuncCall)
         )
-        and self._import_must_bind(imp, name_missing=True);
+        and not (
+            imp.is_typed
+            or imp.is_comptime
+            or self._import_error_is_handled(imp, name_missing=True)
+        );
     self.emit_diag(
         E1145 if certain else W1101,
         binding,
