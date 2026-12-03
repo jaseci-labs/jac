@@ -216,7 +216,7 @@ test "run_pm kills a stalled install's process group and runs it once more" {
     if platform.system() != "Windows" {
         with TemporaryDirectory() as td {
             pids = os.path.join(td, "pids");
-            script = f"sleep 300 & echo $$ $! > {pids}; wait";
+            script = "sleep 300 & echo $$ $! > pids; wait";
             stalled = js_runtime._run_bun(["sh", "-c", script], td, True, 1.0);
             assert stalled == (None, "") , stalled;
             alive = [int(pid) for pid in open(pids).read().split()];
