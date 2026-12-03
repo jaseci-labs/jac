@@ -36,7 +36,6 @@ impl k8s_service_dns_url(safe_name: str, namespace: str, port: int) -> str {
 }
 
 impl in_cluster_namespace -> str {
-    import os;
     ns: str = os.environ.get("POD_NAMESPACE", "");
     if ns {
         return ns;

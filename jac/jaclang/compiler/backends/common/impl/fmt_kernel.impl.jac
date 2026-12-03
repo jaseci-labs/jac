@@ -593,6 +593,36 @@ impl jac_int_parse(text: str, base: int) -> int {
     return -value if neg else value;
 }
 
+impl jac_bytes_maketrans(src: bytes, dst: bytes) -> bytes {
+    if len(src) != len(dst) {
+        raise ValueError("maketrans arguments must have same length");
+    }
+    table = bytearray(256);
+    for i in range(256) {
+        table[i] = i;
+    }
+    for i in range(len(src)) {
+        table[src[i]] = dst[i];
+    }
+    return bytes(table);
+}
+
+impl jac_bytes_translate(
+    data: bytes, table: bytes, has_table: bool, delete: bytes, has_delete: bool
+) -> bytes {
+    if has_table and len(table) != 256 {
+        raise ValueError("translation table must be 256 characters long");
+    }
+    out = bytearray();
+    for v in data {
+        if has_delete and v in delete {
+            continue;
+        }
+        out.append(table[v] if has_table else v);
+    }
+    return bytes(out);
+}
+
 impl jac_bytes_hex(data: bytes) -> str {
     digits = "0123456789abcdef";
     out = "";
@@ -601,6 +631,27 @@ impl jac_bytes_hex(data: bytes) -> str {
         out += digits[v % 16];
     }
     return out;
+}
+
+impl jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes {
+    if tabsize < -2147483648 or tabsize > 2147483647 {
+        raise OverflowError("Python int too large to convert to C int");
+    }
+    out = bytearray();
+    col = 0;
+    for v in data {
+        if v == 9 {
+            if tabsize > 0 {
+                spaces = tabsize - col % tabsize;
+                out.extend(b" " * spaces);
+                col += spaces;
+            }
+        } else {
+            out.append(v);
+            col = 0 if v == 10 or v == 13 else col + 1;
+        }
+    }
+    return bytes(out);
 }
 
 impl jac_bytes_fromhex(text: str) -> bytes {

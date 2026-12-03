@@ -579,6 +579,25 @@ impl PgStore._apply_schema_ddl_resilient -> None {
 }
 
 
+impl PgStore.apply_ddl(statements: list[str]) -> None {
+    for stmt in statements {
+        try {
+            self._run(stmt, {});
+        } except PgWireError as e {
+            state = _sqlstate(e);
+            if state not in _CONCURRENT_CREATE_STATES {
+                raise;
+            }
+            logger.info(
+                f"DDL lost a catalog race ({state}); a concurrent creator won,"
+                ' re-running the statement'
+            );
+            self._run(stmt, {});
+        }
+    }
+}
+
+
 impl PgStore._apply_schema_ddl -> None {
     self._run("SET lock_timeout = '5s'", {});
     try {

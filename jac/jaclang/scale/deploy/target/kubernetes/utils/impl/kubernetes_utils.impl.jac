@@ -1,5 +1,4 @@
 import os;
-import pathlib;
 
 impl KubectlCluster.command(args: list[str]) -> list[str] {
     return ['kubectl', *self.args, *args];

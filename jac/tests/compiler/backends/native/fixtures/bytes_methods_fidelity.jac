@@ -34,12 +34,49 @@ def unhex_error(text: str) -> str {
     return "no error";
 }
 
+def expanded(data: bytes) -> str {
+    return data.expandtabs(4).hex()
+        + " "
+        + data.expandtabs().hex()
+        + " "
+        + data.expandtabs(0).hex();
+}
+
+def big_tabs(data: bytes, size: int) -> str {
+    try {
+        return data.expandtabs(size).hex();
+    } except OverflowError as err {
+        return str(err);
+    }
+}
+
 def shown(parts: list[bytes]) -> str {
     out = "";
     for part in parts {
         out += "[" + part.hex() + "]";
     }
     return out;
+}
+
+def translated(data: bytes, table: (bytes | None), delete: bytes) -> str {
+    try {
+        return data.translate(table).hex()
+            + " "
+            + data.translate(table, delete).hex()
+            + " "
+            + data.translate(table, delete=delete).hex();
+    } except ValueError as err {
+        return str(err);
+    }
+}
+
+def made(src: bytes, dst: bytes) -> str {
+    try {
+        table = bytes.maketrans(src, dst);
+        return str(len(table)) + " " + table[96:100].hex();
+    } except ValueError as err {
+        return str(err);
+    }
 }
 
 def stripped(data: bytes, chars: (bytes | None)) -> str {
@@ -105,12 +142,27 @@ def parted(data: bytes, sep: bytes) -> str {
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
+    print(expanded(b"a\tbc\td\n\tx\r\ty"), b"a\tb".expandtabs(tabsize=3).hex());
+    print(b"a\tb".expandtabs(-1).hex());
+    print(big_tabs(b"", 2147483648), big_tabs(b"a\tb", -2147483649));
+    print(big_tabs(b"a\tb", -2147483648), big_tabs(b"", 2147483647));
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
     print(checks(b""), checks(b"a1"), checks(b"abc"), checks(b"ABC"), checks(b"123"));
     print(checks(b" \t\x0b"), checks(b"Hi Yo"), checks(b"HEllo"), checks(b"A1B"));
     print(checks(b"They'Re"), checks(b"a\x80"), checks(b"abc1"), checks(b"a b"));
     print(unhex_error("0g"));
+    print(made(b"ab", b"xy"), made(b"", b""), made(b"a", b"xy"));
+    print(
+        translated(b"aabbc", bytes.maketrans(b"ab", b"xy"), b"b"),
+        translated(b"abc", None, b"b")
+    );
+    print(translated(b"abc", b"x", b""), translated(b"\x00a\xff", None, b"\xff"));
+    print(
+        b"xaxbx".translate(None, b"x").hex(),
+        b"a\x00".translate(None, delete=bytes(1)).hex()
+    );
+    print(b" a ".strip(None).hex(), shown(b" a b ".split(None)));
     print(unhex_error("abc"));
     print(
         b"hELLO wORLD\xe9".capitalize().hex(),

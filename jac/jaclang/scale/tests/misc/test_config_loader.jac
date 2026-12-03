@@ -333,6 +333,7 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
         "k8s_metrics_enabled",
         "prometheus_admin_password",
         "metrics_endpoint",
+        "metrics_namespace",
         "monitoring_storage_enabled",
         "monitoring_storage_class",
         "prometheus_storage",
@@ -396,10 +397,11 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
 
 
 test "a value from another section reaches the kubernetes config" {
-    # admin_username, metrics_endpoint and the monitoring storage, request and
-    # bucket settings are emitted by the loader from [scale.admin] and
+    # admin_username, metrics_endpoint and the monitoring namespace, storage,
+    # request and bucket settings are emitted by the loader from [scale.admin] and
     # [scale.monitoring], so they exercise the hand-off the sweep skips.
     handed: dict[str, any] = {
+        "metrics_namespace": "jac_shop",
         "monitoring_storage_enabled": True,
         "monitoring_storage_class": "gp3",
         "prometheus_storage": "30Gi",
@@ -423,7 +425,7 @@ test "a value from another section reaches the kubernetes config" {
         (Path(project) / "jac.toml").write_text(
             '[project]\nname = "admin-app"\nversion = "0.0.1"\n\n'
             '[scale.admin]\nusername = "metrics-admin"\n\n'
-            '[scale.monitoring]\nendpoint = "/app-metrics"\n'
+            '[scale.monitoring]\nendpoint = "/app-metrics"\nnamespace = "jac-shop"\n'
             'storage_enabled = true\nstorage_class = "gp3"\n'
             'prometheus_storage = "30Gi"\nloki_storage = "20Gi"\n'
             'tempo_storage = "2Gi"\nloki_retention = "72h"\n'

@@ -1,13 +1,6 @@
 import asyncio;
 import json as json_lib;
 import unittest.mock;
-def _callback_request(code: str = "auth-code-123") -> Request {
-    return Request(
-        method="GET",
-        url=URL(path="/sso/callback", query=f"code={code}"),
-        query_params=QueryParams(raw={"code": [code]})
-    );
-}
 
 """Stand in for a JSON response from a provider's token or userinfo endpoint."""
 obj _OAuthResp {
@@ -39,23 +32,64 @@ def _oauth_responder(payloads: list[any]) -> any {
     return _fake_arequest;
 }
 
-
-test "google sso provider initiate auth" {
-    provider = GoogleSSOProvider(
-        client_id="id", client_secret="secret", redirect_uri="https://app/cb"
-    );
-    coro: any = provider.initiate_auth(state="st-1");
-    response: any = asyncio.run(coro);
-    assert response.status_code == 303;
-    location = response.headers.get("Location");
-    assert location.startswith("https://accounts.google.com/o/oauth2/v2/auth");
-    assert "client_id=id" in location;
-    assert "response_type=code" in location;
-    assert "state=st-1" in location;
-    assert "scope=openid" in location;
+"""Exchange a code and fetch its user, as OAuthSession.exchange does."""
+async def _exchange_and_fetch(provider: any, code: str = "auth-code-123") -> any {
+    payload = await provider._exchange_code(code);
+    return await provider.fetch_user(str(payload.get("access_token") or ""), payload);
 }
 
-test "google sso provider handle callback" {
+
+test "each provider's sign-in URL names its authorize endpoint and parameters" {
+    for (label, provider, endpoint, present, absent) in [
+        (
+            "google",
+            GoogleSSOProvider(
+                client_id="id", client_secret="secret", redirect_uri="https://app/cb"
+            ),
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            ["scope=openid"],
+            []
+        ),
+        (
+            "apple",
+            AppleSSOProvider(
+                client_id="id", client_secret="secret", redirect_uri="https://app/cb"
+            ),
+            "https://appleid.apple.com/auth/authorize",
+            ["response_mode=form_post"],
+            []
+        ),
+        (
+            "github",
+            GithubSSOProvider(
+                client_id="id", client_secret="secret", redirect_uri="https://app/cb"
+            ),
+            "https://github.com/login/oauth/authorize",
+            [],
+            ["scope="]
+        )
+    ] {
+        with unittest.mock.patch.object(
+            AuthTokenStore, "instance", return_value=FakeTokens()
+        ) {
+            session = OAuthSession(
+                users=fake_users(), provider=provider, platform=label
+            );
+            start = session.begin(challenge_of("a" * 64));
+        }
+        assert start.ok , label;
+        assert start.url.startswith(endpoint + "?") , label;
+        always = ["client_id=id", "response_type=code", f"state={start.state}"];
+        for expected in always + present {
+            assert expected in start.url , f"{label}: {expected}";
+        }
+        for unexpected in absent {
+            assert unexpected not in start.url , f"{label}: {unexpected}";
+        }
+    }
+}
+
+test "google sso provider exchanges a code and fetches the user" {
     provider = GoogleSSOProvider(
         client_id="id", client_secret="secret", redirect_uri="https://app/cb"
     );
@@ -74,28 +108,14 @@ test "google sso provider handle callback" {
     with unittest.mock.patch("jaclang.scale.sso.provider.arequest", responder), unittest.mock.patch(
         "jaclang.scale.sso.google.arequest", responder
     ) {
-        coro: any = provider.handle_callback(_callback_request());
-        result: any = asyncio.run(coro);
+        result: any = asyncio.run(_exchange_and_fetch(provider));
     }
     assert result.email == "test@example.com";
     assert result.external_id == "12345";
     assert result.display_name == "Test User";
 }
 
-test "apple sso provider initiate auth" {
-    provider = AppleSSOProvider(
-        client_id="id", client_secret="secret", redirect_uri="https://app/cb"
-    );
-    coro: any = provider.initiate_auth();
-    response: any = asyncio.run(coro);
-    assert response.status_code == 303;
-    location = response.headers.get("Location");
-    assert location.startswith("https://appleid.apple.com/auth/authorize");
-    # Apple posts the callback as a form, so the mode is requested up front.
-    assert "response_mode=form_post" in location;
-}
-
-test "apple sso provider handle callback" {
+test "apple sso provider exchanges a code and reads the user from its id_token" {
     import from jaclang.server.serving.authcrypt { jwt_encode }
     provider = AppleSSOProvider(
         client_id="id", client_secret="secret", redirect_uri="https://app/cb"
@@ -106,21 +126,8 @@ test "apple sso provider handle callback" {
     );
     responder = _oauth_responder([{"access_token": "tok", "id_token": id_token}]);
     with unittest.mock.patch("jaclang.scale.sso.provider.arequest", responder) {
-        coro: any = provider.handle_callback(_callback_request());
-        result: any = asyncio.run(coro);
+        result: any = asyncio.run(_exchange_and_fetch(provider));
     }
     assert result.email == "test@privaterelay.appleid.com";
     assert result.external_id == "apple_12345";
-}
-
-test "github sso provider initiate auth" {
-    provider = GithubSSOProvider(
-        client_id="id", client_secret="secret", redirect_uri="https://app/cb"
-    );
-    coro: any = provider.initiate_auth();
-    response: any = asyncio.run(coro);
-    assert response.status_code == 303;
-    location = response.headers.get("Location");
-    assert location.startswith("https://github.com/login/oauth/authorize");
-    assert "scope=" not in location;
 }

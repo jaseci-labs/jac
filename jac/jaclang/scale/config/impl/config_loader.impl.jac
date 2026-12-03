@@ -195,6 +195,7 @@ impl JacScaleConfig.get_kubernetes_config(self: JacScaleConfig) -> dict[str, any
     k8s_config['k8s_metrics_enabled'] = monitoring['k8s_metrics_enabled'];
     k8s_config['prometheus_admin_password'] = monitoring['prometheus_admin_password'];
     k8s_config['metrics_endpoint'] = monitoring['endpoint'];
+    k8s_config['metrics_namespace'] = monitoring['namespace'];
     k8s_config['monitoring_storage_enabled'] = monitoring['storage_enabled'];
     k8s_config['monitoring_storage_class'] = monitoring['storage_class'];
     for key in [

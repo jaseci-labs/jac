@@ -2264,6 +2264,11 @@ impl NativeBytesEmitter._optional_bytes(
     if arg.type == target.type {
         return (arg, b.icmp_unsigned("!=", arg, null, name="bytes.arg.given"));
     }
+    if isinstance(arg, ir.Constant)
+        and arg.constant is None
+        and isinstance(arg.type, ir.PointerType) {
+        return (null, ir.Constant(ir.IntType(1), 0));
+    }
     if ctx.pass_ref._opt_payload_of(arg.type) != target.type {
         return None;
     }
@@ -2742,19 +2747,69 @@ impl NativeBytesEmitter.emit_zfill(
 impl NativeBytesEmitter.emit_expandtabs(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "tabsize" for k in kwargs)
+        or (args and "tabsize" in kwargs) {
+        return None;
+    }
+    tabsize: ir.Value = args[0] if args else ir.Constant(ir.IntType(64), 8);
+    if "tabsize" in kwargs {
+        given = ctx.pass_ref._codegen_expr(kwargs["tabsize"]);
+        if given is None {
+            return None;
+        }
+        tabsize = given;
+    }
+    if not isinstance(tabsize.type, ir.IntType) {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_expandtabs", [target, tabsize]);
 }
 
 impl NativeBytesEmitter.emit_translate(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if not args
+        or len(args) > 2
+        or any(k != "delete" for k in kwargs)
+        or (len(args) == 2 and "delete" in kwargs) {
+        return None;
+    }
+    given = self._optional_bytes(ctx, args[0], target);
+    if given is None {
+        return None;
+    }
+    (table, has_table) = given;
+    delete: ir.Value = target;
+    has_delete: ir.Value = ir.Constant(ir.IntType(1), 0);
+    if len(args) == 2 or "delete" in kwargs {
+        chosen = args[1]
+            if len(args) == 2
+            else ctx.pass_ref._codegen_expr(kwargs["delete"]);
+        if chosen is None or chosen.type != target.type {
+            return None;
+        }
+        delete = chosen;
+        has_delete = ir.Constant(ir.IntType(1), 1);
+    }
+    result = self._kernel_call(
+        ctx, "jac_bytes_translate", [target, table, has_table, delete, has_delete]
+    );
+    if "delete" in kwargs {
+        ctx.pass_ref._release_owned_args([delete], op="bytes_translate_delete");
+    }
+    return result;
 }
 
 impl NativeBytesEmitter.emit_maketrans(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 2 {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_maketrans", [args[0], args[1]]);
 }
 
 impl NativeListEmitter.emit_append(
