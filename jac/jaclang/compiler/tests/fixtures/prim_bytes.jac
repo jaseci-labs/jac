@@ -453,8 +453,8 @@ def bytes_modify_na -> dict[str, any] {
     joined: list[any] = list(sep.join([bytes([97]), bytes([98]), bytes([99])]));
 
     # partition / rpartition
-    p: list[any] = [list(x) for x in data.partition(sep)];
-    rp2: list[any] = [list(x) for x in data.rpartition(sep)];
+    p: list[any] = [list(x) for x in list(data.partition(sep))];
+    rp2: list[any] = [list(x) for x in list(data.rpartition(sep))];
 
     return {
         "replaced": replaced,
