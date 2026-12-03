@@ -1,5 +1,5 @@
-"""bytes methods natively and in Python: hex, fromhex, case, strip, split,
-replace and join, including the optional-argument shapes."""
+"""bytes methods natively and in Python: hex, fromhex, case, strip, affix removal,
+split, rsplit, splitlines, replace and join, including the optional-argument shapes."""
 def hexed(data: bytes) -> str {
     return data.hex();
 }
@@ -55,6 +55,11 @@ with entry {
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
+    print(
+        shown(b"a\nb\r\nc\rd\n\n".splitlines()),
+        shown(b"a\r\nb".splitlines(True)),
+        shown(b"x\ny".splitlines(keepends=True))
+    );
 }
 
 glob empty: list[bytes] = [];

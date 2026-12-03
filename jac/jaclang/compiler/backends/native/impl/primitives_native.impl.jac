@@ -2495,7 +2495,21 @@ impl NativeBytesEmitter.emit_rsplit(
 impl NativeBytesEmitter.emit_splitlines(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "keepends" for k in kwargs)
+        or (args and "keepends" in kwargs) {
+        return None;
+    }
+    keepends: ir.Value = args[0] if args else ir.Constant(ir.IntType(1), 0);
+    if "keepends" in kwargs {
+        given = ctx.pass_ref._codegen_expr(kwargs["keepends"]);
+        if given is None {
+            return None;
+        }
+        keepends = given;
+    }
+    return self._kernel_call(ctx, "jac_bytes_splitlines", [target, keepends]);
 }
 
 impl NativeBytesEmitter.emit_join(
