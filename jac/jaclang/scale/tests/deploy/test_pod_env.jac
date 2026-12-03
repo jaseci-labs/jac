@@ -386,7 +386,6 @@ def _changed_paths(before: any, after: any, path: str) -> list[str] {
 
 
 def _gateway_deployment(bundle_key: str, env: dict[str, str]) -> dict[str, any] {
-    import from jaclang.scale.models.deploy_context { DeployContext }
     env_list = [{"name": k, "value": v} for (k, v) in env.items()];
     fleet = fleet_of(
         {"orders_app": "/orders", "cart_app": "/cart"},
@@ -396,9 +395,10 @@ def _gateway_deployment(bundle_key: str, env: dict[str, str]) -> dict[str, any] 
     builder = ManifestBuilder(
         k8s_config=KubernetesConfig(app_name="jac-shop", namespace="ns"),
         project_dir=str(_K8S_E2E_FIXTURE),
-        fleet=fleet,
-        deploy_context=DeployContext(env_list=env_list)
+        fleet=fleet
     );
+    ctx_type = type(builder.deploy_context);
+    builder.deploy_context = ctx_type(env_list=env_list);
     builder._bundle_object_key = bundle_key;
     builder._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
     app_cfg = AppConfig(code_folder=str(_K8S_E2E_FIXTURE), app_name="jac-shop");
@@ -431,11 +431,11 @@ test "probe 9649: an app-only redeploy leaves the gateway pod template unchanged
             changed[name] = paths;
         }
     }
-    report = {
+    summary = {
         "changed": changed,
         "gateway names the new bundle": key_b in json.dumps(new_bundle)
     };
-    assert not changed , json.dumps(report, indent=2);
+    assert not changed , json.dumps(summary, indent=2);
 }
 
 
