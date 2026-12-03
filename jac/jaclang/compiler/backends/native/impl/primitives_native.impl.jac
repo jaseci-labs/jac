@@ -2481,20 +2481,18 @@ impl NativeBytesEmitter._emit_split(
         return None;
     }
     p = ctx.pass_ref;
-    sep_arg: (ir.Value | None) = args[0] if args else None;
-    if "sep" in kwargs {
-        sep_arg = p._codegen_expr(kwargs["sep"]);
-        if sep_arg is None {
+    named: dict[str, ir.Value] = {};
+    for (key, expr) in kwargs.items() {
+        value = p._codegen_expr(expr);
+        if value is None {
             return None;
         }
+        named[key] = value;
     }
-    max_arg: (ir.Value | None) = args[1] if len(args) == 2 else None;
-    if "maxsplit" in kwargs {
-        max_arg = p._codegen_expr(kwargs["maxsplit"]);
-        if max_arg is None {
-            return None;
-        }
-    }
+    sep_arg: (ir.Value | None) = named.get("sep", args[0] if args else None);
+    max_arg: (ir.Value | None) = named.get(
+        "maxsplit", args[1] if len(args) == 2 else None
+    );
     i64 = ir.IntType(64);
     sep = target;
     has_sep: ir.Value = ir.Constant(ir.IntType(1), 0);

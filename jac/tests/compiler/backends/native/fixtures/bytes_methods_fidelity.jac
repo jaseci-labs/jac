@@ -66,6 +66,22 @@ def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
     return shown(data.split(sep, maxsplit)) + " " + shown(data.rsplit(sep, maxsplit));
 }
 
+def pick_limit(log: list[str]) -> int {
+    log.append("maxsplit");
+    return 1;
+}
+
+def pick_sep(log: list[str]) -> bytes {
+    log.append("sep");
+    return b",";
+}
+
+def split_order(data: bytes) -> str {
+    log: list[str] = [];
+    parts = data.rsplit(maxsplit=pick_limit(log), sep=pick_sep(log));
+    return shown(parts) + " " + ",".join(log);
+}
+
 def split_named(data: bytes) -> str {
     return shown(data.split(maxsplit=1))
         + " "
@@ -117,6 +133,7 @@ with entry {
     print(split_by(b"aaa", b"aa", -1), split_by(b"aaaaa", b"aa", 1));
     print(shown(b" a b ".rsplit()), split_by(b"  a  b c  ", None, 0));
     print(split_named(b"a b,c d"), split_named(b"x,y,z"));
+    print(split_order(b"x,y,z"));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
     print(
         shown(b"a\nb\r\nc\rd\n\n".splitlines()),
