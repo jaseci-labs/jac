@@ -46,3 +46,9 @@ def run_pm(
     capture: bool = False,
     release_age: (tuple[float, list[str]] | None) = None
 ) -> tuple[int, str];
+
+def _run_bun(
+    cmd: list[str], cwd: str, capture: bool, timeout: (float | None)
+) -> tuple[(int | None), str];
+
+def _kill_group(pid: int);

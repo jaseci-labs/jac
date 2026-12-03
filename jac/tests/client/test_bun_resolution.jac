@@ -110,9 +110,12 @@ test "run_pm gives install and add the project's minimum release age and nothing
         bunfig = os.path.join(kwargs["cwd"], "bunfig.toml");
         ran.append((argv, open(bunfig).read() if os.path.exists(bunfig) else None));
         class _Done {
-            has returncode: int = 0,
-                stdout: str = "out",
-                stderr: str = "";
+            has returncode: int = 0;
+            def communicate(
+                self: _Done, timeout: (float | None) = None
+            ) -> tuple[str, str] {
+                return ("out", "");
+            }
         }
         return _Done();
     }
@@ -124,7 +127,7 @@ test "run_pm gives install and add the project's minimum release age and nothing
             );
         }
         with patch.object(js_runtime, "js_runtime_path", return_value="/opt/bun"), patch(
-            "subprocess.run", side_effect=child
+            "subprocess.Popen", side_effect=child
         ) {
             js_runtime.run_pm(["x", "vite"], td);
             assert js_runtime.run_pm(["add", "vite"], td, capture=True) == (0, "out");
@@ -150,42 +153,60 @@ test "run_pm gives install and add the project's minimum release age and nothing
 }
 
 
-test "run_pm stops a stalled install after its timeout and runs it once more" {
+test "run_pm kills a stalled install's process group and runs it once more" {
     import subprocess;
     import from unittest.mock { patch }
     import from jaclang.client { js_runtime }
     limit = js_runtime.INSTALL_TIMEOUT_SECONDS;
-    for (args, stalls, expected, limits) in [
-        (["install"], 0, (0, "out"), [limit]),
-        (["install"], 1, (0, "out"), [limit, limit]),
-        (
-            ["add", "vite"],
-            2,
-            (1, f"bun add timed out twice after {limit}s"),
-            [limit, limit]
-        ),
-        (["x", "vite"], 0, (0, "out"), [None])
-    ] {
-        timeouts: list[(float | None)] = [];
-        def child(argv: list[str], **kwargs: any) -> any {
-            timeouts.append(kwargs["timeout"]);
-            if len(timeouts) <= stalls {
-                raise subprocess.TimeoutExpired(argv, kwargs["timeout"]);
+    timeouts: list[(float | None)] = [];
+    killed: list[int] = [];
+    stalls: list[int] = [0];
+    def child(argv: list[str], **kwargs: any) -> any {
+        assert kwargs["start_new_session"] , kwargs;
+        class _Bun {
+            has pid: int = 4242,
+                returncode: int = 0;
+            def communicate(
+                self: _Bun, timeout: (float | None) = None
+            ) -> tuple[str, str] {
+                if killed and len(killed) == len(timeouts) and timeout is None {
+                    return ("", "");
+                }
+                timeouts.append(timeout);
+                if len(timeouts) <= stalls[0] {
+                    raise subprocess.TimeoutExpired(argv, timeout);
+                }
+                return ("out", "");
             }
-            class _Done {
-                has returncode: int = 0,
-                    stdout: str = "out",
-                    stderr: str = "";
-            }
-            return _Done();
         }
-        with TemporaryDirectory() as td {
-            with patch.object(js_runtime, "js_runtime_path", return_value="/opt/bun"), patch(
-                "subprocess.run", side_effect=child
-            ) {
+        return _Bun();
+    }
+    with TemporaryDirectory() as td {
+        with patch.object(js_runtime, "js_runtime_path", return_value="/opt/bun"), patch(
+            "subprocess.Popen", side_effect=child
+        ), patch.object(js_runtime, "_kill_group", side_effect=killed.append) {
+            for (args, count, expected, limits) in [
+                (["install"], 0, (0, "out"), [limit]),
+                (["install"], 1, (0, "out"), [limit, limit]),
+                (
+                    ["add", "vite"],
+                    2,
+                    (1, f"bun add timed out twice after {limit}s"),
+                    [limit, limit]
+                ),
+                (["x", "vite"], 0, (0, "out"), [None])
+            ] {
+                timeouts.clear();
+                killed.clear();
+                stalls[0] = count;
                 got = js_runtime.run_pm(args, td, capture=True, release_age=(0.0, []));
+                assert (got, timeouts, len(killed)) == (expected, limits, count) , (
+                    args,
+                    got,
+                    timeouts,
+                    killed
+                );
             }
         }
-        assert (got, timeouts) == (expected, limits) , (args, stalls, got, timeouts);
     }
 }
