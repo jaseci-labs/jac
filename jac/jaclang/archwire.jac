@@ -13563,7 +13563,6 @@ graph import scale {
             | tests.deploy.test_client_build_stage
             | tests.deploy.test_crash_scan_fleet_guard
             | tests.deploy.test_database_intent
-            | tests.deploy.test_deploy_k8s
             | tests.deploy.test_deployment_overlay
             | tests.deploy.test_destroy_reclaim
             | tests.deploy.test_dry_run_purity
