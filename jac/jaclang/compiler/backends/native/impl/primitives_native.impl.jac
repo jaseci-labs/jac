@@ -7636,6 +7636,17 @@ impl NativeBuiltinEmitter.emit_ord(
     }
     p = ctx.pass_ref;
     b = get_builder(p);
+    if p._is_bytes_value(args[0]) {
+        byte_fn = p._get_fmt_kernel_fn("jac_bytes_ord");
+        if byte_fn is None {
+            return None;
+        }
+        byte = b.call(
+            byte_fn, [p._coerce_type(args[0], byte_fn.args[0].type)], name="ord.byte"
+        );
+        p._emit_pending_error_check();
+        return byte;
+    }
     text = b.bitcast(args[0], ir.IntType(8).as_pointer(), name="ord.text");
     return b.call(self.code_point_fn(p), [text], name="ord.val");
 }
