@@ -1099,6 +1099,9 @@ impl JacAPIServer._configure_openapi_security -> None {
 impl JacAPIServer.enable_hmr(hot_reloader: any) -> None {
     self._hot_reloader = hot_reloader;
     def on_change(event: any) {
+        if Path(event.path).name == "jac.toml" {
+            return;
+        }
         self._hmr_pending = True;
         logger.debug(f"Change detected: {event.path}");
     }

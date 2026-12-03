@@ -390,6 +390,17 @@ impl serve(
 
     _discover_config_from_file(filename);
     cfg = get_config();
+    def _read_config(path: str) -> bytes {
+        try {
+            return Path(path).read_bytes();
+        } except OSError {
+            return b"";
+        }
+    }
+    config_snapshot = {
+        os.path.realpath(str(p)): _read_config(str(p))
+        for p in ((cfg.config_files or []) if dev and cfg else [])
+    };
     served = _serve_app(cfg, app, filename);
     if tunnel and not _serves_mobile_device(cfg, served, platform) {
         console.error(
@@ -546,6 +557,9 @@ impl serve(
         restart_requested: list[bool] = [];
         def _restart_on_config_change(path: str) {
             import tomllib;
+            if os.path.realpath(path) not in config_snapshot {
+                return;
+            }
             try {
                 tomllib.loads(Path(path).read_text(encoding="utf-8"));
             } except (OSError, tomllib.TOMLDecodeError) as e {
@@ -573,6 +587,14 @@ impl serve(
                 watch_paths = application_watch_roots(
                     base, prepared, Jac.get_program()
                 );
+                for config_path in sorted(config_snapshot) {
+                    if not any(
+                        config_path.startswith(os.path.realpath(w) + os.sep)
+                        for w in watch_paths
+                    ) {
+                        watch_paths.append(config_path);
+                    }
+                }
                 compiler_source_roots = [
                     str(part.`root) for part in [prepared, *prepared.applications]
                 ];
@@ -614,6 +636,16 @@ impl serve(
             }
         }
         def _announce_ready(actual_port: int) {
+            for (path, content) in config_snapshot.items() {
+                if _read_config(path) != content {
+                    _restart_on_config_change(path);
+                    break;
+                }
+            }
+            if restart_requested {
+                server.request_stop();
+                return;
+            }
             primary_port = actual_port;
             client_error = '';
             if dev and not no_client {
