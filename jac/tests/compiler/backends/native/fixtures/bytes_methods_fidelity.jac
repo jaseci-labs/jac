@@ -37,6 +37,16 @@ def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
     return shown(data.split(sep, maxsplit));
 }
 
+def parted(data: bytes, sep: bytes) -> str {
+    try {
+        (head, found, tail) = data.partition(sep);
+        last = data.rpartition(sep);
+        return shown([head, found, tail]) + " " + shown([last[0], last[1], last[2]]);
+    } except ValueError as err {
+        return str(err);
+    }
+}
+
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
@@ -49,9 +59,12 @@ with entry {
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
+    print(parted(b"a,b,c", b","), parted(b"abc", b","), parted(b",ab,", b","));
+    print(parted(b"a::b::c", b"::"), parted(b"ab", b""));
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }
