@@ -208,6 +208,14 @@ test "a channel read retries a network failure, then gives up with the last erro
         assert urlopen.call_count == 5;
         assert [c.args for c in sleep.call_args_list] == [(2, ), (4, ), (8, ), (16, )];
     }
+    import from jaclang.data.pg_dist { _published }
+    with patch(
+        "jaclang.data.pg_dist._read_url",
+        side_effect=OSError("HTTP Error 429: Too Many Requests")
+    ), patch("jaclang.data.pg_dist.logger.warning") as warning {
+        assert _published("linux-amd64") == [];
+        assert "HTTP Error 429" in warning.call_args.args[0] , str(warning.call_args);
+    }
 }
 
 
