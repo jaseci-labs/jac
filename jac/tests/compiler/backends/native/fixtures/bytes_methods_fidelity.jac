@@ -25,6 +25,27 @@ def shown(parts: list[bytes]) -> str {
     return out;
 }
 
+def translated(data: bytes, table: (bytes | None), delete: bytes) -> str {
+    try {
+        return data.translate(table).hex()
+            + " "
+            + data.translate(table, delete).hex()
+            + " "
+            + data.translate(table, delete=delete).hex();
+    } except ValueError as err {
+        return str(err);
+    }
+}
+
+def made(src: bytes, dst: bytes) -> str {
+    try {
+        table = bytes.maketrans(src, dst);
+        return str(len(table)) + " " + table[96:100].hex();
+    } except ValueError as err {
+        return str(err);
+    }
+}
+
 def stripped(data: bytes, chars: (bytes | None)) -> str {
     return data.strip(chars).hex()
         + " "
@@ -43,6 +64,12 @@ with entry {
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
     print(unhex_error("0g"));
+    print(made(b"ab", b"xy"), made(b"", b""), made(b"a", b"xy"));
+    print(
+        translated(b"aabbc", bytes.maketrans(b"ab", b"xy"), b"b"),
+        translated(b"abc", None, b"b")
+    );
+    print(translated(b"abc", b"x", b""), translated(b"\x00a\xff", None, b"\xff"));
     print(unhex_error("abc"));
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
@@ -52,6 +79,7 @@ with entry {
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }
