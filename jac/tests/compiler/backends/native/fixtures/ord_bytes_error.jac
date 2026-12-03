@@ -1,5 +1,5 @@
 """ord of a bytes value gives the byte, or a TypeError the caller can catch."""
-def ord_of(data: bytes) -> str {
+def ord_of(data: &bytes) -> str {
     try {
         return str(ord(data));
     } except TypeError as err {
