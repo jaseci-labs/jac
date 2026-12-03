@@ -11,8 +11,10 @@ import from pathlib { Path }
 glob logger = logging.getLogger(__name__),
      PG_MAJOR: int = 19,
      MIN_SYSTEM_MAJOR: int = 14,
-     ZONKY_BASE: str = (
+     ZONKY_BASES: tuple[str, ...] = (
          'https://repo1.maven.org/maven2/io/zonky/test/postgres/'
+         'embedded-postgres-binaries-',
+         'https://maven-central.storage-download.googleapis.com/maven2/io/zonky/test/postgres/'
          'embedded-postgres-binaries-'
      ),
      SYSTEM_ROOTS: tuple[str, ...] = (
