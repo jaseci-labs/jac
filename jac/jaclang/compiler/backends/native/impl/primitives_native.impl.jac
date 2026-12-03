@@ -2441,13 +2441,23 @@ impl NativeBytesEmitter.emit_rstrip(
 impl NativeBytesEmitter.emit_removeprefix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 0)]
+    );
 }
 
 impl NativeBytesEmitter.emit_removesuffix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 1)]
+    );
 }
 
 impl NativeBytesEmitter.emit_split(

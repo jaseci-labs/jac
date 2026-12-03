@@ -675,6 +675,17 @@ impl jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> 
     return data[start:end];
 }
 
+impl jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes {
+    if suffix {
+        if data.endswith(affix) {
+            return data[:len(data) - len(affix)];
+        }
+    } elif data.startswith(affix) {
+        return data[len(affix):];
+    }
+    return data;
+}
+
 impl _jac_bytes_split_ws(data: bytes, maxsplit: int) -> list[bytes] {
     parts: list[bytes] = [];
     n = len(data);

@@ -45,6 +45,12 @@ with entry {
     print(unhex_error("0g"));
     print(unhex_error("abc"));
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
+    print(
+        b"hello".removeprefix(b"he").hex(),
+        b"hello".removeprefix(b"lo").hex(),
+        b"hello".removesuffix(b"lo").hex(),
+        b"hello".removesuffix(b"").hex()
+    );
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
@@ -52,6 +58,7 @@ with entry {
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

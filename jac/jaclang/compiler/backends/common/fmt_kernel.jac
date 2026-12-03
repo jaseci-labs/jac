@@ -63,6 +63,8 @@ def jac_bytes_lower(data: bytes) -> bytes;
 
 def jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> bytes;
 
+def jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes;
+
 def _jac_bytes_split_ws(data: bytes, maxsplit: int) -> list[bytes];
 
 def jac_bytes_split(
