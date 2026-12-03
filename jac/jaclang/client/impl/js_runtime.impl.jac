@@ -119,9 +119,11 @@ impl run_pm(
     runtime = js_runtime_path();
     bunfig = os.path.join(cwd, "bunfig.toml");
     excludes: list[str] = [];
+    timeout: (float | None) = None;
     if args and args[0] in ("install", "add") {
         (days, excludes) = release_age or release_age_settings(_project_npm(cwd));
         args = [args[0], f"--minimum-release-age={int(days * 86400)}"] + list(args[1:]);
+        timeout = INSTALL_TIMEOUT_SECONDS;
     }
     owns_bunfig = False;
     if excludes {
@@ -137,9 +139,22 @@ impl run_pm(
         }
     }
     try {
-        result = subprocess.run(
-            [runtime] + list(args), cwd=cwd, text=True, capture_output=capture
-        );
+        for attempt in range(2) {
+            try {
+                result = subprocess.run(
+                    [runtime] + list(args),
+                    cwd=cwd,
+                    text=True,
+                    capture_output=capture,
+                    timeout=timeout
+                );
+                break;
+            } except subprocess.TimeoutExpired {
+                if attempt == 1 {
+                    return (1, f"bun {args[0]} timed out twice after {timeout}s");
+                }
+            }
+        }
     } finally {
         if owns_bunfig {
             os.remove(bunfig);

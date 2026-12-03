@@ -4,7 +4,8 @@ import platform;
 
 glob BUN_VERSION: str = "1.3.11",
      RECORD_SUFFIX: str = ".artifact.json",
-     MIN_RELEASE_AGE_DAYS: float = 1;
+     MIN_RELEASE_AGE_DAYS: float = 1,
+     INSTALL_TIMEOUT_SECONDS: float = 240;
 
 def bun_name -> str;
 

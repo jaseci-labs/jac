@@ -877,6 +877,49 @@ jobs:
     if: contains(github.event.pull_request.labels.*.name, 'ci:sealed')
     uses: ./.github/workflows/ci-sealed.yml
 
+  probe-11078:
+    name: probe-11078 (${{ matrix.variant }}, ${{ matrix.scenario }})
+    needs: [changes, dev-kit, dev-precompile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, head, bun1314]
+        scenario: [direct, pass, stall_once, stall_always, truncate_once]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/jac-kit
+        with:
+          dev: "true"
+      - name: Install through a stalling registry
+        run: bash scripts/debug_11078.sh "${{ matrix.variant }}" "${{ matrix.scenario }}"
+
+  repeat-11078:
+    name: repeat-11078 (${{ matrix.run }})
+    needs: [changes, dev-kit, dev-precompile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: true
+      - uses: ./.github/actions/jac-kit
+        with:
+          dev: "true"
+      - uses: oven-sh/setup-bun@v2
+      - name: Install the lane's packages
+        run: jac install scale --global
+      - name: Run the seal-with-client test file
+        working-directory: jac
+        env:
+          JAC_TEST_STRICT: "1"
+        run: jac test jaclang/scale/tests/microservices/test_app_precompile.jac
+
   everything-passed:
     name: Everything Passed
     if: always()

@@ -148,3 +148,44 @@ test "run_pm gives install and add the project's minimum release age and nothing
             (["/opt/bun", "install", "--minimum-release-age=86400"], "mine")
         ] , ran;
 }
+
+
+test "run_pm stops a stalled install after its timeout and runs it once more" {
+    import subprocess;
+    import from unittest.mock { patch }
+    import from jaclang.client { js_runtime }
+    limit = js_runtime.INSTALL_TIMEOUT_SECONDS;
+    for (args, stalls, expected, limits) in [
+        (["install"], 0, (0, "out"), [limit]),
+        (["install"], 1, (0, "out"), [limit, limit]),
+        (
+            ["add", "vite"],
+            2,
+            (1, f"bun add timed out twice after {limit}s"),
+            [limit, limit]
+        ),
+        (["x", "vite"], 0, (0, "out"), [None])
+    ] {
+        timeouts: list[(float | None)] = [];
+        def child(argv: list[str], **kwargs: any) -> any {
+            timeouts.append(kwargs["timeout"]);
+            if len(timeouts) <= stalls {
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"]);
+            }
+            class _Done {
+                has returncode: int = 0,
+                    stdout: str = "out",
+                    stderr: str = "";
+            }
+            return _Done();
+        }
+        with TemporaryDirectory() as td {
+            with patch.object(js_runtime, "js_runtime_path", return_value="/opt/bun"), patch(
+                "subprocess.run", side_effect=child
+            ) {
+                got = js_runtime.run_pm(args, td, capture=True, release_age=(0.0, []));
+            }
+        }
+        assert (got, timeouts) == (expected, limits) , (args, stalls, got, timeouts);
+    }
+}
