@@ -2473,27 +2473,50 @@ impl NativeBytesEmitter._emit_split(
     args: list[ir.Value],
     helper: str
 ) -> (ir.Value | None) {
-    if len(args) > 2 {
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 2
+        or any(k not in ("sep", "maxsplit") for k in kwargs)
+        or (args and "sep" in kwargs)
+        or (len(args) == 2 and "maxsplit" in kwargs) {
         return None;
+    }
+    p = ctx.pass_ref;
+    sep_arg: (ir.Value | None) = args[0] if args else None;
+    if "sep" in kwargs {
+        sep_arg = p._codegen_expr(kwargs["sep"]);
+        if sep_arg is None {
+            return None;
+        }
+    }
+    max_arg: (ir.Value | None) = args[1] if len(args) == 2 else None;
+    if "maxsplit" in kwargs {
+        max_arg = p._codegen_expr(kwargs["maxsplit"]);
+        if max_arg is None {
+            return None;
+        }
     }
     i64 = ir.IntType(64);
     sep = target;
     has_sep: ir.Value = ir.Constant(ir.IntType(1), 0);
-    if args {
-        given = self._optional_bytes(ctx, args[0], target);
+    if sep_arg is not None {
+        given = self._optional_bytes(ctx, sep_arg, target);
         if given is None {
             return None;
         }
         (sep, has_sep) = given;
     }
     maxsplit: ir.Value = ir.Constant(i64, -1);
-    if len(args) == 2 {
-        if not isinstance(args[1].type, ir.IntType) {
+    if max_arg is not None {
+        if not isinstance(max_arg.type, ir.IntType) {
             return None;
         }
-        maxsplit = args[1];
+        maxsplit = max_arg;
     }
-    return self._kernel_call(ctx, helper, [target, sep, has_sep, maxsplit]);
+    result = self._kernel_call(ctx, helper, [target, sep, has_sep, maxsplit]);
+    if "sep" in kwargs and sep_arg is not None {
+        p._release_owned_args([sep_arg], op="bytes_split_sep");
+    }
+    return result;
 }
 
 impl NativeBytesEmitter.emit_rsplit(

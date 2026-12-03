@@ -66,6 +66,16 @@ def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
     return shown(data.split(sep, maxsplit)) + " " + shown(data.rsplit(sep, maxsplit));
 }
 
+def split_named(data: bytes) -> str {
+    return shown(data.split(maxsplit=1))
+        + " "
+        + shown(data.rsplit(maxsplit=1))
+        + " "
+        + shown(data.rsplit(sep=b",", maxsplit=1))
+        + " "
+        + shown(data.split(b",", maxsplit=1));
+}
+
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
@@ -106,6 +116,7 @@ with entry {
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
     print(split_by(b"aaa", b"aa", -1), split_by(b"aaaaa", b"aa", 1));
     print(shown(b" a b ".rsplit()), split_by(b"  a  b c  ", None, 0));
+    print(split_named(b"a b,c d"), split_named(b"x,y,z"));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
     print(
         shown(b"a\nb\r\nc\rd\n\n".splitlines()),
