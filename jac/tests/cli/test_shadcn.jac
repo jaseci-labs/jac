@@ -37,257 +37,168 @@ obj MockConfigBare {
 
 
 # ── Config Reader Tests ──
-test "read shadcn config returns none when no project root" {
-    result = _read_shadcn_config(MockConfigBare());
-    assert result is None;
-}
-
-test "read shadcn config returns none when no raw data" {
-    result = _read_shadcn_config(MockConfigBare(project_root="/tmp"));
-    assert result is None;
-}
-
-test "read shadcn config returns section when present" {
-    config = MockConfig(
-        project_root="/tmp",
-        _raw_data={"jac-shadcn": {"style": "nova", "registry": "http://localhost:8004"}}
-    );
-    result = _read_shadcn_config(config);
-    assert result is not None;
-    assert result["style"] == "nova";
-    assert result["registry"] == "http://localhost:8004";
-}
-
-test "read shadcn config returns none when section missing" {
-    config = MockConfig(project_root="/tmp", _raw_data={"dependencies": {"npm": {}}});
-    result = _read_shadcn_config(config);
-    assert result is None;
+test "the config reader returns the [jac-shadcn] section, or None without one" {
+    section = {"style": "nova", "registry": "http://localhost:8004"};
+    rows = {
+        "no project root": (MockConfigBare(), None),
+        "no raw data": (MockConfigBare(project_root="/tmp"), None),
+        "section present": (
+            MockConfig(project_root="/tmp", _raw_data={"jac-shadcn": section}),
+            section
+        ),
+        "section missing": (
+            MockConfig(project_root="/tmp", _raw_data={"dependencies": {"npm": {}}}),
+            None
+        )
+    };
+    wrong: dict[str, any] = {};
+    for (label, row) in rows.items() {
+        (config, want) = row;
+        got = _read_shadcn_config(config);
+        if got != want {
+            wrong[label] = got;
+        }
+    }
+    assert not wrong , wrong;
 }
 
 
 # ── Peer Dependency Resolution Tests ──
-test "resolve peer deps with no dependencies" {
-    registry_data = {
-        "components": {"button": {"file": "button.jac", "peerComponents": []}}
-    };
-    result = _resolve_peer_deps(["button"], registry_data, set());
-    assert result == ["button"];
-}
-
-test "resolve peer deps adds missing peers" {
-    registry_data = {
+"""A registry whose components each name their peer components."""
+def peer_registry(peers: dict[str, list[str]]) -> dict[str, any] {
+    return {
         "components": {
-            "dialog": {"file": "dialog.jac", "peerComponents": ["button"]},
-            "button": {"file": "button.jac", "peerComponents": []}
+            name: {"file": f"{name}.jac", "peerComponents": deps}
+            for (name, deps) in peers.items()
         }
     };
-    result = _resolve_peer_deps(["dialog"], registry_data, set());
-    assert "dialog" in result;
-    assert "button" in result;
-    assert len(result) == 2;
 }
 
-test "resolve peer deps skips existing components" {
-    registry_data = {
-        "components": {
-            "dialog": {"file": "dialog.jac", "peerComponents": ["button"]},
-            "button": {"file": "button.jac", "peerComponents": []}
-        }
+test "peer resolution adds missing peers once, transitively, and skips installed ones" {
+    dialog = peer_registry({"dialog": ["button"], "button": []});
+    chain = peer_registry({"a": ["b"], "b": ["c"], "c": []});
+    shared = peer_registry({"a": ["c"], "b": ["c"], "c": []});
+    # (requested, registry, already installed) -> the components to install
+    rows = {
+        "no peers": (["button"], peer_registry({"button": []}), set(), ["button"]),
+        "adds a missing peer": (["dialog"], dialog, set(), ["button", "dialog"]),
+        "skips an installed peer": (["dialog"], dialog, {"button"}, ["dialog"]),
+        "unknown component": (["nonexistent"], peer_registry({}), set(), []),
+        "transitive peers": (["a"], chain, set(), ["a", "b", "c"]),
+        "a shared peer once": (["a", "b"], shared, set(), ["a", "b", "c"])
     };
-    result = _resolve_peer_deps(["dialog"], registry_data, {"button"});
-    assert result == ["dialog"];
-}
-
-test "resolve peer deps handles unknown component" {
-    registry_data = {"components": {}};
-    result = _resolve_peer_deps(["nonexistent"], registry_data, set());
-    assert result == [];
-}
-
-test "resolve peer deps handles transitive deps" {
-    registry_data = {
-        "components": {
-            "a": {"file": "a.jac", "peerComponents": ["b"]},
-            "b": {"file": "b.jac", "peerComponents": ["c"]},
-            "c": {"file": "c.jac", "peerComponents": []}
+    wrong: dict[str, any] = {};
+    for (label, row) in rows.items() {
+        (requested, registry, installed, want) = row;
+        got = _resolve_peer_deps(requested, registry, installed);
+        if sorted(got) != want {
+            wrong[label] = got;
         }
-    };
-    result = _resolve_peer_deps(["a"], registry_data, set());
-    assert len(result) == 3;
-    assert "a" in result;
-    assert "b" in result;
-    assert "c" in result;
-}
-
-test "resolve peer deps no duplicates" {
-    registry_data = {
-        "components": {
-            "a": {"file": "a.jac", "peerComponents": ["c"]},
-            "b": {"file": "b.jac", "peerComponents": ["c"]},
-            "c": {"file": "c.jac", "peerComponents": []}
-        }
-    };
-    result = _resolve_peer_deps(["a", "b"], registry_data, set());
-    assert result.count("c") == 1;
+    }
+    assert not wrong , wrong;
 }
 
 
 # ── Update NPM Deps Tests ──
-test "update npm deps adds new dependency" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text('[dependencies.npm]\nclsx = "^2.1.1"\n');
-        _update_npm_deps(MockConfig(project_root=tmpdir), {"tailwind-merge": "^3.5.0"});
-        content = toml_path.read_text();
-        assert "tailwind-merge" in content;
-        assert "clsx" in content;
+test "npm deps are added to jac.toml, leaving existing and empty updates untouched" {
+    # (jac.toml before, deps to add) -> what jac.toml must contain, or None if unchanged
+    rows = {
+        "a new dependency": (
+            '[dependencies.npm]\nclsx = "^2.1.1"\n',
+            {"tailwind-merge": "^3.5.0"},
+            ["tailwind-merge", "clsx"]
+        ),
+        "an existing dependency": (
+            '[dependencies.npm]\nclsx = "^2.1.1"\n',
+            {"clsx": "^2.1.1"},
+            None
+        ),
+        "no dependencies": ('[dependencies.npm]\n', {}, None)
+    };
+    wrong: dict[str, str] = {};
+    for (label, row) in rows.items() {
+        (before, deps, want) = row;
+        with tempfile.TemporaryDirectory() as tmpdir {
+            toml_path = Path(tmpdir) / "jac.toml";
+            toml_path.write_text(before);
+            _update_npm_deps(MockConfig(project_root=tmpdir), deps);
+            after = toml_path.read_text();
+        }
+        off = (after != before) if want is None else any(t not in after for t in want);
+        if off {
+            wrong[label] = after;
+        }
     }
-}
-
-test "update npm deps skips existing dependency" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        original = '[dependencies.npm]\nclsx = "^2.1.1"\n';
-        toml_path.write_text(original);
-        _update_npm_deps(MockConfig(project_root=tmpdir), {"clsx": "^2.1.1"});
-        content = toml_path.read_text();
-        assert content == original;
-    }
-}
-
-test "update npm deps does nothing for empty deps" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        original = '[dependencies.npm]\n';
-        toml_path.write_text(original);
-        _update_npm_deps(MockConfig(project_root=tmpdir), {});
-        content = toml_path.read_text();
-        assert content == original;
-    }
+    assert not wrong , wrong;
 }
 
 
 # ── Remove Components Tests ──
-test "remove existing component" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        ui_dir.mkdir(parents=True);
-        (ui_dir / "button.jac").write_text("// button component");
-        result = remove_shadcn_components(MockConfig(project_root=tmpdir), ["button"]);
-        assert result == True;
-        assert not (ui_dir / "button.jac").exists();
+test "remove deletes installed components by registry name and reports whether it did" {
+    # (files in components/ui, or None for no ui dir; names to remove)
+    #     -> (removed?, files left)
+    rows = {
+        "an installed component": (["button.jac"], ["button"], (True, [])),
+        "several components": (
+            ["button.jac", "card.jac"],
+            ["button", "card"],
+            (True, [])
+        ),
+        # `input-otp` installs as otp_input.jac (registry file otp-input.jac)
+        "a registry/file name mismatch": (["otp_input.jac"], ["input-otp"], (True, [])),
+        "a component that is not installed": ([], ["nonexistent"], (False, [])),
+        "no ui dir": (None, ["button"], (False, None))
+    };
+    wrong: dict[str, any] = {};
+    for (label, row) in rows.items() {
+        (files, names, want) = row;
+        with tempfile.TemporaryDirectory() as tmpdir {
+            ui_dir = Path(tmpdir) / "components" / "ui";
+            if files is not None {
+                ui_dir.mkdir(parents=True);
+                for name in files {
+                    (ui_dir / name).write_text(f"// {name}");
+                }
+            }
+            removed = remove_shadcn_components(MockConfig(project_root=tmpdir), names);
+            left = sorted([f.name for f in ui_dir.iterdir()])
+                if ui_dir.exists()
+                else None;
+        }
+        if (removed, left) != want {
+            wrong[label] = (removed, left);
+        }
     }
-}
-
-test "remove nonexistent component returns false" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        ui_dir.mkdir(parents=True);
-        result = remove_shadcn_components(
-            MockConfig(project_root=tmpdir), ["nonexistent"]
-        );
-        assert result == False;
-    }
-}
-
-test "remove from missing ui dir returns false" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        result = remove_shadcn_components(MockConfig(project_root=tmpdir), ["button"]);
-        assert result == False;
-    }
-}
-
-test "remove multiple components" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        ui_dir.mkdir(parents=True);
-        (ui_dir / "button.jac").write_text("// button");
-        (ui_dir / "card.jac").write_text("// card");
-        result = remove_shadcn_components(
-            MockConfig(project_root=tmpdir), ["button", "card"]
-        );
-        assert result == True;
-        assert not (ui_dir / "button.jac").exists();
-        assert not (ui_dir / "card.jac").exists();
-    }
-}
-
-test "remove resolves registry filename mismatch" {
-    # `jac install --shadcn input-otp` installs as otp_input.jac (registry file
-    # `otp-input.jac`, dashes → underscores); remove by the registry name
-    # must resolve to that file, not input_otp.jac.
-    with tempfile.TemporaryDirectory() as tmpdir {
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        ui_dir.mkdir(parents=True);
-        (ui_dir / "otp_input.jac").write_text("// otp input");
-        result = remove_shadcn_components(
-            MockConfig(project_root=tmpdir), ["input-otp"]
-        );
-        assert result == True;
-        assert not (ui_dir / "otp_input.jac").exists();
-    }
-}
-
-test "remove finds legacy .jac component" {
-    # GUARD: pre-markerless projects hold `button.jac`. The registry now
-    # resolves to `button.jac`, so remove must fall back to the legacy `.jac`
-    # name or it silently leaves the old file installed.
-    with tempfile.TemporaryDirectory() as tmpdir {
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        ui_dir.mkdir(parents=True);
-        (ui_dir / "button.jac").write_text("// legacy button component");
-        result = remove_shadcn_components(MockConfig(project_root=tmpdir), ["button"]);
-        assert result == True;
-        assert not (ui_dir / "button.jac").exists();
-    }
+    assert not wrong , wrong;
 }
 
 
 # ── Jacpack Template Tests ──
-test "jacpack template directory exists and loads" {
+test "the jac-shadcn template loads with its shadcn config, npm deps and files" {
     import from jaclang.project.template_loader { load_template_from_directory }
-    assert _TEMPLATE_DIR.exists();
     assert _TEMPLATE_DIR.is_dir();
     template = load_template_from_directory(_TEMPLATE_DIR);
     assert template is not None;
-}
-
-test "jacpack template has required fields" {
-    import from jaclang.project.template_loader { load_template_from_directory }
-    template = load_template_from_directory(_TEMPLATE_DIR);
     assert template.name == "jac-shadcn";
     assert template.description != "";
     assert template.config is not None;
-    assert len(template.files) > 0;
-    assert len(template.directories) > 0;
-}
-
-test "jacpack template config has shadcn section" {
-    import from jaclang.project.template_loader { load_template_from_directory }
-    template = load_template_from_directory(_TEMPLATE_DIR);
-    config = template.config;
-    assert "jac-shadcn" in config;
-    shadcn = config["jac-shadcn"];
-    assert "style" in shadcn;
-    assert "registry" in shadcn;
-    assert "baseColor" in shadcn;
-    assert "theme" in shadcn;
-}
-
-test "jacpack template has npm dependencies" {
-    import from jaclang.project.template_loader { load_template_from_directory }
-    template = load_template_from_directory(_TEMPLATE_DIR);
-    npm = template.config["dependencies"]["npm"];
-    assert "clsx" in npm;
-    assert "tailwind-merge" in npm;
-    assert "tw-animate-css" in npm;
-}
-
-test "jacpack template has required files" {
-    import from jaclang.project.template_loader { load_template_from_directory }
-    template = load_template_from_directory(_TEMPLATE_DIR);
-    assert "main.jac" in template.files;
-    assert "styles/global.css" in template.files;
+    assert len(template.files) > 0 and len(template.directories) > 0;
+    missing = [
+        f"[jac-shadcn] {key}"
+        for key in ["style", "registry", "baseColor", "theme"]
+        if key not in template.config.get("jac-shadcn", {})
+    ]
+        + [
+            f"npm {pkg}"
+            for pkg in ["clsx", "tailwind-merge", "tw-animate-css"]
+            if pkg not in template.config["dependencies"]["npm"]
+        ]
+        + [
+            f"file {name}"
+            for name in ["main.jac", "styles/global.css"]
+            if name not in template.files
+        ];
+    assert not missing , missing;
 }
 
 
@@ -330,27 +241,96 @@ test "resolve component replaces tokens longest first" {
     assert result == "x B A y";
 }
 
-test "add components from bundled registry" {
+"""Install `components` into a fresh shadcn project and return whether add
+succeeded, with the project root to inspect while `check` runs."""
+def add_into_fresh_project(components: list[str], check: Callable[[Path], any]) -> any {
     with tempfile.TemporaryDirectory() as tmpdir {
-        # Set up a minimal project with jac.toml
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
+        (Path(tmpdir) / "jac.toml").write_text(
             '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
         );
         config = MockConfig(
             project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
         );
-        result = add_shadcn_components(config, ["button"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert ui_dir.exists();
-        # Check button file was created
-        button_files = list(ui_dir.`glob("button*.jac"));
-        assert len(button_files) > 0;
-        # Check utils was created
-        utils_path = Path(tmpdir) / "lib" / "utils.jac";
-        assert utils_path.exists();
+        added = add_shadcn_components(config, components);
+        return (added, check(Path(tmpdir)));
     }
+}
+
+"""What is off in an installed project: each file of `want` that is missing or
+lacks one of its snippets (a file mapped to None must not exist), plus any
+installed component whose file name or relative import has a hyphen, which
+no Jac module name can."""
+def install_problems(
+    project_dir: Path, want: dict[str, list[str] | None]
+) -> list[str] {
+    import re;
+    problems: list[str] = [];
+    for (path, snippets) in want.items() {
+        target = project_dir / path;
+        if snippets is None {
+            if target.exists() {
+                problems.append(f"{path} exists");
+            }
+        } elif not target.exists() {
+            problems.append(f"{path} missing");
+        } else {
+            text = target.read_text();
+            problems.extend(
+                [
+                    f"{path} lacks {s}"
+                    for s in snippets
+                    if s not in text
+                ]
+            );
+        }
+    }
+    for installed in (project_dir / "components" / "ui").`glob("*.jac") {
+        if "-" in installed.name {
+            problems.append(f"hyphenated file {installed.name}");
+        }
+        for spec in re.findall(r'import from "(\.[^"]*)"', installed.read_text()) {
+            if "-" in spec {
+                problems.append(f"{installed.name} imports {spec}");
+            }
+        }
+    }
+    return problems;
+}
+
+test "add installs each component and its peers under Jac module names" {
+    ui = "components/ui/";
+    # component -> {file: snippets it must contain, or None if it must not exist}
+    want = {
+        "button": {ui + "button.jac": [], "lib/utils.jac": []},
+        # a hyphen cannot appear in a Jac module name
+        "dropdown-menu": {ui + "dropdown_menu.jac": [], ui + "dropdown-menu.jac": None},
+        # registry file otp-input.jac
+        "input-otp": {ui + "otp_input.jac": [], ui + "otp-input.jac": None},
+        # combobox imports .input_group and declares input-group as a peer
+        "combobox": {
+            ui + "input_group.jac": [],
+            ui + "combobox.jac": ['import from ".input_group"']
+        },
+        # AI-chat primitives synced from upstream (#8702)
+        "message": {ui + "message.jac": []},
+        "attachment": {
+            ui + "attachment.jac": ["import from .button {"],
+            ui + "button.jac": [],
+            # the resolved ranges, not just the names: "*" would pass a name check
+            "jac.toml": ['class-variance-authority = "^0.7.1"', 'radix-ui = "^1.6.7"']
+        }
+    };
+    wrong: dict[str, any] = {};
+    for (component, files) in want.items() {
+        (added, problems) = add_into_fresh_project(
+            [component],
+            lambda (project_dir: Path) { install_problems(project_dir, files); }
+        );
+        if not added or problems {
+            wrong[component] = (added, problems);
+        }
+    }
+    assert not wrong , wrong;
 }
 
 test "add components fails without shadcn config" {
@@ -358,48 +338,6 @@ test "add components fails without shadcn config" {
         config = MockConfig(project_root=tmpdir, _raw_data={});
         result = add_shadcn_components(config, ["button"]);
         assert result == False;
-    }
-}
-
-test "add hyphenated component installs underscored file name" {
-    # GUARD: a hyphen cannot appear in a Jac module name, so `install --shadcn
-    # dropdown-menu` MUST write `dropdown_menu.jac`. A hyphenated file is not
-    # importable (unquoted = parse error, quoted = unresolved). Do not drop the
-    # install-side dash-to-underscore conversion.
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
-            '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
-        );
-        config = MockConfig(
-            project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
-        );
-        result = add_shadcn_components(config, ["dropdown-menu"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert (ui_dir / "dropdown_menu.jac").exists();
-        assert not (ui_dir / "dropdown-menu.jac").exists();
-        for installed in ui_dir.`glob("*.jac") {
-            assert "-" not in installed.name;
-        }
-    }
-}
-
-test "add double-stem-mismatch component installs underscored file name" {
-    # `input-otp` -> registry file `otp-input.jac` -> installed `otp_input.jac`.
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
-            '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
-        );
-        config = MockConfig(
-            project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
-        );
-        result = add_shadcn_components(config, ["input-otp"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert (ui_dir / "otp_input.jac").exists();
-        assert not (ui_dir / "otp-input.jac").exists();
     }
 }
 
@@ -418,45 +356,8 @@ test "registry uses valid Jac module names throughout" {
     }
 }
 
-test "component with a peer resolves to a matching underscored import" {
-    # combobox imports .input_group and declares input-group as a peer, so the
-    # peer installs and the import matches the installed file name.
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
-            '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
-        );
-        config = MockConfig(
-            project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
-        );
-        result = add_shadcn_components(config, ["combobox"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert (ui_dir / "input_group.jac").exists();
-        combobox_src = (ui_dir / "combobox.jac").read_text();
-        assert 'import from ".input_group"' in combobox_src;
-        assert 'import from ".input-group"' not in combobox_src;
-    }
-}
-
 
 # ── AI-chat primitives synced from upstream (issue #8702) ──
-test "message component installs with no npm deps" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
-            '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
-        );
-        config = MockConfig(
-            project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
-        );
-        result = add_shadcn_components(config, ["message"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert (ui_dir / "message.jac").exists();
-    }
-}
-
 test "bubble resolves every cn- token against every style" {
     # bubble.tsx is token-only (no inline utilities on its variants), so an
     # unresolved cn-bubble-* token means the style CSS drifted and the
@@ -465,31 +366,6 @@ test "bubble resolves every cn- token against every style" {
         data = resolve_single_component("bubble", style);
         assert "error" not in data;
         assert "cn-" not in data["content"] , f"bubble has unresolved cn- token in {style}";
-    }
-}
-
-test "attachment pulls in the button peer and pins its deps" {
-    with tempfile.TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "jac.toml";
-        toml_path.write_text(
-            '[project]\nname = "test"\n\n[jac-shadcn]\nstyle = "nova"\n\n[dependencies.npm]\nclsx = "^2.1.1"\n'
-        );
-        config = MockConfig(
-            project_root=tmpdir, _raw_data={"jac-shadcn": {"style": "nova"}}
-        );
-        result = add_shadcn_components(config, ["attachment"]);
-        assert result == True;
-        ui_dir = Path(tmpdir) / "components" / "ui";
-        assert (ui_dir / "attachment.jac").exists();
-        assert (ui_dir / "button.jac").exists();
-        attachment_src = (ui_dir / "attachment.jac").read_text();
-        assert "import from .button {" in attachment_src;
-        assert "-" not in (ui_dir / "attachment.jac").name;
-        toml_after = toml_path.read_text();
-        # Assert the resolved version ranges, not just the bare package names:
-        # a bare-name substring check passes even against an unpinned "*".
-        assert 'class-variance-authority = "^0.7.1"' in toml_after;
-        assert 'radix-ui = "^1.6.7"' in toml_after;
     }
 }
 
