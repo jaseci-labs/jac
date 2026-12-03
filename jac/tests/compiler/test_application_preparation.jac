@@ -787,15 +787,16 @@ test "a torn prepared revision is rejected only for sources that changed" {
         assert failed;
     }
     # A client file the last build read and this one does not (a removed CSS
-    # import) is not a change while its content is the same.
+    # import) is not a change while its content is the same. One whose content
+    # differs from what the build read is.
     import from jaclang.client.compiler { ViteCompiler }
-    import from jaclang.compiler.driver.jir { compute_content_sha256 }
+    import from jaclang.compiler.driver.jir { ct_dep_digest }
     with tempfile.TemporaryDirectory() as tmp {
         path = Path(tmp) / 'main.jac';
         css = Path(tmp) / 'styles' / 'x.css';
         css.parent.mkdir();
         css.write_text('body { color: red; }\n');
-        reads = [{str(css): compute_content_sha256(str(css))}, {}];
+        reads = [{str(css): ct_dep_digest(str(css))}, {}, {str(css): 'stale'}];
         def build(
             self: any, module: any, module_path: any
         ) -> tuple[list[str], list[str]] {
@@ -811,6 +812,16 @@ test "a torn prepared revision is rejected only for sources that changed" {
                         str(path), JacProgram(), tmp, client=True, dev=True
                     );
                 }
+                path.write_text('def:pub app -> JsxElement { return <b/>; }\n');
+                failed = False;
+                try {
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                } except RuntimeError as error {
+                    failed = type(error).__name__ == 'SourcesChanged';
+                }
+                assert failed , "an import that changed during the build was accepted";
             }
         } finally {
             forget(str(path));
