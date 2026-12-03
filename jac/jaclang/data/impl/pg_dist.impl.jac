@@ -166,7 +166,7 @@ impl _published(slug: str) -> list[str] {
     try {
         body = _read_url(f"{ZONKY_BASE}{slug}/maven-metadata.xml");
     } except OSError as e {
-        logger.debug(f"zonky metadata fetch failed: {e}");
+        logger.warning(f"zonky metadata fetch failed: {e}");
         return [];
     }
     return [
