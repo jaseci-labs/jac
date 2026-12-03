@@ -2573,52 +2573,67 @@ impl NativeBytesEmitter.emit_swapcase(
     return None;
 }
 
+impl NativeBytesEmitter._emit_check(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    kind: int
+) -> (ir.Value | None) {
+    if args {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_check", [target, ir.Constant(ir.IntType(64), kind)]
+    );
+}
+
 impl NativeBytesEmitter.emit_isalnum(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 0);
 }
 
 impl NativeBytesEmitter.emit_isalpha(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 1);
 }
 
 impl NativeBytesEmitter.emit_isascii(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 4);
 }
 
 impl NativeBytesEmitter.emit_isdigit(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 2);
 }
 
 impl NativeBytesEmitter.emit_islower(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 5);
 }
 
 impl NativeBytesEmitter.emit_isspace(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 3);
 }
 
 impl NativeBytesEmitter.emit_istitle(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 7);
 }
 
 impl NativeBytesEmitter.emit_isupper(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 6);
 }
 
 impl NativeBytesEmitter._emit_pad(

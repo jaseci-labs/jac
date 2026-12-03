@@ -679,6 +679,51 @@ impl _jac_bytes_is_space(v: int) -> bool {
     return v == 32 or (v >= 9 and v <= 13);
 }
 
+impl _jac_bytes_in_class(v: int, kind: int) -> bool {
+    lower = v >= 97 and v <= 122;
+    upper = v >= 65 and v <= 90;
+    digit = v >= 48 and v <= 57;
+    if kind == 0 {
+        return lower or upper or digit;
+    }
+    if kind == 1 {
+        return lower or upper;
+    }
+    if kind == 2 {
+        return digit;
+    }
+    if kind == 3 {
+        return _jac_bytes_is_space(v);
+    }
+    return v < 128;
+}
+
+impl jac_bytes_check(data: bytes, kind: int) -> bool {
+    if kind < 5 {
+        for v in data {
+            if not _jac_bytes_in_class(v, kind) {
+                return False;
+            }
+        }
+        return len(data) > 0 or kind == 4;
+    }
+    cased = False;
+    prev_cased = False;
+    for v in data {
+        lower = v >= 97 and v <= 122;
+        upper = v >= 65 and v <= 90;
+        if (kind == 5 and upper) or (kind == 6 and lower) {
+            return False;
+        }
+        if kind == 7 and ((upper and prev_cased) or (lower and not prev_cased)) {
+            return False;
+        }
+        cased = cased or lower or upper;
+        prev_cased = lower or upper;
+    }
+    return cased;
+}
+
 impl jac_bytes_upper(data: bytes) -> bytes {
     out = bytearray();
     for v in data {
