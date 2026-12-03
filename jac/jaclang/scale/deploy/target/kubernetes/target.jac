@@ -90,6 +90,7 @@ obj KubernetesTarget(KubernetesTargetBase) {
     ) -> str;
 
     def _observability_requested -> bool;
+    def _monitoring_settings_refusal(app_name: str, check_cluster: bool = True) -> str;
     def _deploy_observability(app_name: str) -> None;
     def ensure_alb_readiness_gates(core_v1: any, namespace: str) -> None;
     def _ensure_privileged_namespace(core_v1: any, namespace: str) -> None;
@@ -121,7 +122,6 @@ obj KubernetesTarget(KubernetesTargetBase) {
     ) -> list[any];
 
     def _revision_entries(strict: bool = False) -> list[dict[str, any]];
-    def _assert_own_app(app_name: str);
     def list_revisions(app_name: str) -> list[dict[str, any]];
     def referenced_bundle_keys(app_name: str) -> set[str];
     def _bundle_keep_set -> set[str];

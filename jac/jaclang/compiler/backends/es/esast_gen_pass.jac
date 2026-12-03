@@ -210,6 +210,8 @@ walker EsastGenPass(TreePass) {
         _match_break_labels: dict[(int, str)] = {},
         _match_break_seq: int = 0,
         sv_import_stubs: list[es.Statement] = [],
+        _import_names: (dict[tuple[int, str], str] | None) = None,
+        _emitted_imports: set[str] = set(),
         na_import_stubs: list[es.Statement] = [],
         needs_jac_runtime: bool = False,
         needs_osp_kernel: bool = False,
@@ -309,7 +311,10 @@ walker EsastGenPass(TreePass) {
         nd: uni.BinaryExpr, left_expr: es.Expression, right_expr: es.Expression
     ) -> (SpawnCallParts | None);
 
-    def _import_item_named(name: str) -> (uni.ModuleItem | None);
+    def _import_item_named(
+        name: str, near: (uni.UniNode | None) = None
+    ) -> (uni.ModuleItem | None);
+
     def _build_spawn_runtime_call(
         nd: uni.BinaryExpr, parts: SpawnCallParts
     ) -> es.AwaitExpression;
@@ -442,6 +447,9 @@ walker EsastGenPass(TreePass) {
     def _setter_name_taken(has_var: uni.HasVar, setter_name: str) -> bool;
     can exit_has_var with uni.HasVar exit;
     def _has_import(name: str) -> bool;
+    def _plan_import_names -> dict[tuple[int, str], str];
+    def _import_js_name(nd: uni.Name) -> str;
+    def _emit_import_name(nd: uni.Name) -> (str | None);
     def _inject_runtime_import(name: str, nd: uni.UniNode, src: str = "") -> None;
     def _ref_head_name(expr: (uni.UniNode | None)) -> (str | None);
     def _ref_forward_param(nd: uni.Ability) -> (uni.ParamVar | None);

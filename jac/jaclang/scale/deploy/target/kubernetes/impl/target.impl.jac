@@ -320,6 +320,18 @@ impl KubernetesTarget.deploy(app_config: AppConfig) -> DeploymentResult {
         );
     }
 
+    try {
+        settings_refusal = self._monitoring_settings_refusal(
+            app_name, check_cluster=not self.dry_run
+        );
+    } except Exception as e {
+        settings_refusal = f"monitoring settings check failed: {e}";
+    }
+    if settings_refusal {
+        self._emit("observability", "error", settings_refusal);
+        return DeploymentResult(success=False, message=settings_refusal);
+    }
+
     self._emit("config", "start", "Checking the config the pods load");
     try {
         self._manifest_builder(app_config).check_pod_config(
@@ -1608,17 +1620,6 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
     return revisions;
 }
 
-impl KubernetesTarget._assert_own_app(app_name: str) {
-    mine = str(self.k8s_config.app_name or "");
-    if app_name and mine and str(app_name) != mine {
-        detail = f"configured for '{mine}', asked about '{app_name}'";
-        raise ValueError(
-            "This target cannot report or revert another app's revisions "
-                + f"({detail}). Build a target for that app."
-        );
-    }
-}
-
 impl KubernetesTarget.list_revisions(app_name: str) -> list[dict[str, any]] {
     self._assert_own_app(app_name);
     return releases_from_revisions(self._revision_entries());
@@ -2135,7 +2136,9 @@ impl KubernetesTarget._foreign_app_resources(
             role == "bundle-store" and pvc.metadata.name != our_bundle
         );
         foreign_volume: bool = (
-            role == "shared-volume" and bool(volume_owner) and volume_owner != owner
+            role in ["shared-volume", "monitoring-data"]
+            and bool(volume_owner)
+            and volume_owner != owner
         );
         if foreign_bundle or foreign_volume {
             found.append(f"PersistentVolumeClaim/{pvc.metadata.name}");
@@ -2399,4 +2402,35 @@ impl KubernetesTarget._destroy_named_component(
     if self.logger {
         self.logger.info(f"Component '{component}' of '{app_name}' destroyed");
     }
+}
+
+impl KubernetesTarget._monitoring_settings_refusal(
+    app_name: str, check_cluster: bool = True
+) -> str {
+    if not self._observability_requested() {
+        return "";
+    }
+    obs_config = self._build_observability_config();
+    deployer = MonitoringDeployer(obs_config, self.logger);
+    deployer._warn_object_store_unused();
+    problems: list[str] = deployer._request_problems()
+        + deployer._object_store_problems();
+    if not obs_config.monitoring_storage_enabled {
+        return "; ".join(problems);
+    }
+    problems += deployer._storage_problems();
+    if check_cluster {
+        core_v1 = client.CoreV1Api();
+        problems += [
+            problem
+            for problem in [
+                deployer._cluster_storage_problem(
+                    app_name, obs_config.namespace, core_v1, client.StorageV1Api()
+                ),
+                deployer._object_store_secret_problem(obs_config.namespace, core_v1)
+            ]
+            if problem
+        ];
+    }
+    return "; ".join(problems);
 }

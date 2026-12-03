@@ -351,6 +351,10 @@ impl native_def_symbol(name: str) -> str {
     return f"__jac_def_{name}" if name in NATIVE_RESERVED_C_SYMBOLS else name;
 }
 
+impl native_body_symbol(symbol: str) -> str {
+    return f"{symbol}.jac";
+}
+
 impl module_dotted_name(mod_path: str, mod_name: str = "") -> str {
     import os;
     path = mod_path.replace("\\", "/");

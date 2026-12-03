@@ -230,7 +230,7 @@ glob E0001 = _err("E0001", Category.SYNTAX, "Expected '{expected}', got '{got}'"
          "E0067",
          Category.SEMANTIC,
          "'{name}' is a Python reserved word and cannot be used as a {context} name",
-         "Backtick escaping cannot help here — the generated Python for fields and parameters uses the name as a real identifier, which would be invalid. Rename the {context}."
+         "Backtick escaping cannot help here — the generated Python for fields and parameters uses the name as a real identifier, which would be invalid. Rename the {context}. A served walker or function keeps '{name}' as its request key with @restspec(params={{'<new name>': '{name}'}})."
      ),
      E0071 = _err("E0071", Category.SYNTAX, "Default 'except' clause must be last"),
      E0075 = _err("E0075", Category.SYNTAX, "Duplicate base class '{name}'"),
@@ -1835,7 +1835,7 @@ glob E0001 = _err("E0001", Category.SYNTAX, "Expected '{expected}', got '{got}'"
          "E2036",
          Category.SEMANTIC,
          "Duplicate definition of '{name}': the {prior} binds it too.",
-         help="A module-level name is bound once, by one definition or by one import or wire. Uses are checked against one binding while another can be the one that runs, so rename or remove one of them, or bind the import under another name with `as`. Use `impl {name}` to give a declaration its body, or `@overload` for alternative signatures."
+         help="A module-level name is bound once, by one definition or by one import or wire, and in any scope (a module with its impl files, a function, an impl body, a test) an import binds a name to one thing; repeating the same import is fine. Uses are checked against one binding while another can be the one that runs, so rename or remove one of them, or bind the import under another name with `as`. Use `impl {name}` to give a declaration its body, or `@overload` for alternative signatures."
      ),
      E2037 = _err(
          "E2037",

@@ -25,6 +25,7 @@ transaction (the transaction is rolled back and the client gets SQLSTATE
 
 import asyncio;
 import os;
+import threading;
 import from pathlib { Path }
 import from tempfile { TemporaryDirectory }
 import from uuid { UUID }
@@ -49,6 +50,18 @@ node RBag {
     has items: list[int] = [];
 }
 
+obj RLabel {
+    has name: str = "";
+}
+
+node RBin {
+    has items: list[int] = [],
+        tags: dict[str, int] = {},
+        nest: dict[str, list[int]] = {},
+        flex: list[any] = [],
+        label: (RLabel | None) = None;
+}
+
 enum RShelf { FULL = [1] }
 
 glob PEEK_TARGETS: list[any] = [];
@@ -63,6 +76,23 @@ node RPeeker {
             return len(PEEK_TARGETS);
         }
     }
+}
+
+obj RPeekLabel {
+    has name: str = "";
+    has peek: int {
+        getter {
+            for bag in PEEK_TARGETS {
+                bag.items.append(99);
+            }
+            return 0;
+        }
+    }
+}
+
+node RPeekHolder {
+    has items: list[int] = [],
+        label: (RPeekLabel | None) = None;
 }
 
 node RShelved {
@@ -134,6 +164,26 @@ def _version(ctx: ExecutionContext, id: UUID) -> int {
         probe.close();
     }
     return int(got[0][0]) if got else -1;
+}
+
+
+"""How many sessions hold a node's turn queue (the advisory lock writers that
+lost a conflict on it wait on), read on a connection of its own."""
+def _queue_holders(ctx: ExecutionContext, id: UUID) -> int {
+    probe = _as_any(ctx.mem.store).new_session();
+    try {
+        got = probe.rows(
+            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted"
+            " AND database = (SELECT oid FROM pg_database"
+            " WHERE datname = current_database())"
+            " AND ((CAST(classid AS bigint) << 32) | CAST(objid AS bigint))"
+            " = hashtextextended(CAST(:i AS text), 0)",
+            {"i": str(id)}
+        );
+    } finally {
+        probe.close();
+    }
+    return int(got[0][0]);
 }
 
 
@@ -717,7 +767,7 @@ test "a loaded anchor is hashed once (#9410)" {
 }
 
 
-test "loading anchors hashes only those whose fields can change in place" {
+test "loading anchors hashes none of them, even those whose fields can change in place" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         seed = _ctx(td);
@@ -756,11 +806,11 @@ test "loading anchors hashes only those whose fields can change in place" {
                 json.dumps = real_dumps;
             }
             assert len(loaded) == len(ids) + 1;
-            assert len(dumps_calls) == 1 , (
-                f"loading five anchors hashed {len(dumps_calls)} stored forms; only "
-                "the one holding a list can change without a field write"
+            assert dumps_calls == [] , (
+                f"loading five anchors hashed {len(dumps_calls)} stored forms; the "
+                "one holding a list keeps a field baseline instead of a hash"
             );
-            assert all(loaded[i].hash != 0 for i in ids) , (
+            assert all(loaded[i].hash != 0 for i in ids + [bag_id]) , (
                 "a loaded anchor must not look newly created to access checks"
             );
             _as_any(loaded[bag_id].archetype).items.append(2);
@@ -809,7 +859,7 @@ test "frozen_value accepts exactly the immutable value kinds" {
 }
 
 
-test "a commit re-hashes only loaded anchors whose fields can change in place" {
+test "a commit hashes no loaded anchor, and still finds every in-place change" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         seed = _ctx(td);
@@ -817,6 +867,7 @@ test "a commit re-hashes only loaded anchors whose fields can change in place" {
         ids: list[UUID] = [];
         bag_id = UUID(int=0);
         shelf_id = UUID(int=0);
+        bin_id = UUID(int=0);
         try {
             ids = [_loose(seed, n).ensure_id() for n in range(4)];
             shelved: NodeAnchor = _as_any(RShelved()).__jac__;
@@ -827,6 +878,23 @@ test "a commit re-hashes only loaded anchors whose fields can change in place" {
             bag.persistent = True;
             seed.mem.put(bag);
             bag_id = bag.ensure_id();
+            filled: NodeAnchor = _as_any(
+                RBin(
+                    items=[1, 2, 3],
+                    tags={"a": 1},
+                    nest={"a": [1]},
+                    flex=[1],
+                    label=RLabel(name="a")
+                )
+            ).__jac__;
+            setattr(
+                filled.archetype,
+                "__jac_attic__",
+                {"legacy": {"value": 1, "reason": "dropped"}}
+            );
+            filled.persistent = True;
+            seed.mem.put(filled);
+            bin_id = filled.ensure_id();
             seed.mem.commit();
         } finally {
             JacRuntime.exec_ctx = old;
@@ -846,20 +914,20 @@ test "a commit re-hashes only loaded anchors whose fields can change in place" {
         try {
             _ = ctx.user_root;
             ctx.mem.commit();
-            loaded = ctx.mem.batch_get(ids + [bag_id]);
-            assert len(loaded) == len(ids) + 1;
+            loaded: dict[UUID, any] = {};
             json.dumps = counting_dumps;
             try {
+                loaded = ctx.mem.batch_get(ids + [bag_id, bin_id]);
                 for _ in range(3) {
                     ctx.mem.commit();
                 }
             } finally {
                 json.dumps = real_dumps;
             }
-            assert len(dumps_calls) == 3 , (
-                f"three commits hashed {len(dumps_calls)} stored forms; only the "
-                "anchor holding a list can change without a field write, so only "
-                "it needs re-hashing (once per commit)"
+            assert len(loaded) == len(ids) + 2;
+            assert dumps_calls == [] , (
+                f"loading and three commits hashed {len(dumps_calls)} stored forms; "
+                "nothing changed, so each field only needs comparing to its baseline"
             );
             _as_any(loaded[bag_id].archetype).items.append(2);
             ctx.mem.commit();
@@ -881,6 +949,87 @@ test "a commit re-hashes only loaded anchors whose fields can change in place" {
             ctx.mem.commit();
             assert _stored(ctx, shelf_id, "shelf") == "[1, 2]" , (
                 "an enum whose value is a list can change in place; it must be scanned"
+            );
+            held = _as_any(loaded[bin_id].archetype);
+            changes: list[tuple[str, any, str, str]] = [
+                (
+                    "a list item set",
+                    lambda { held.items[0] = 5; },
+                    "items",
+                    "[5, 2, 3]"
+                ),
+                (
+                    "a slice assignment",
+                    lambda { held.items[1:] = [7]; },
+                    "items",
+                    "[5, 7]"
+                ),
+                (
+                    "an in-place sort",
+                    lambda { held.items.sort(reverse=True); },
+                    "items",
+                    "[7, 5]"
+                ),
+                (
+                    "a dict item set",
+                    lambda { held.tags["b"] = 2; },
+                    "tags",
+                    '{"a": 1, "b": 2}'
+                ),
+                ("a dict pop", lambda { held.tags.pop("a"); }, "tags", '{"b": 2}'),
+                (
+                    "a list inside a dict",
+                    lambda { held.nest["a"].append(2); },
+                    "nest",
+                    '{"a": [1, 2]}'
+                ),
+                (
+                    "an int turned bool",
+                    lambda { held.flex[0] = True; },
+                    "flex",
+                    "[true]"
+                ),
+                ("a bool turned int", lambda { held.flex[0] = 1; }, "flex", "[1]"),
+                (
+                    "an int turned float",
+                    lambda { held.flex[0] = 1.0; },
+                    "flex",
+                    "[1.0]"
+                ),
+                (
+                    "a preserved field in the attic",
+                    lambda { held.__jac_attic__["legacy"]["value"] = 2; },
+                    "__jac_attic__",
+                    '"value": 2'
+                ),
+                ("an object's field", lambda { held.label.name = "b"; }, "label", '"b"')
+            ];
+            import from jaclang.data.serializer { Serializer }
+            label_forms: list[str] = [];
+            real_attrs = Serializer._serialize_attrs;
+            def counting_attrs(*args: any, **kwargs: any) -> any {
+                if isinstance(args[0], RLabel) {
+                    label_forms.append(args[0].name);
+                }
+                return real_attrs(*args, **kwargs);
+            }
+            for (label, change, field, expected) in changes {
+                change();
+                label_forms.clear();
+                Serializer._serialize_attrs = counting_attrs;
+                try {
+                    ctx.mem.commit();
+                } finally {
+                    Serializer._serialize_attrs = real_attrs;
+                }
+                stored = _stored(ctx, bin_id, field) or "";
+                assert expected in stored , f"{label} was not written: {field} is {stored}";
+            }
+            assert label_forms == ["b", "b"] , (
+                f"the changed object was serialized {len(
+                    label_forms
+                )} times; once finds "
+                "the change, once makes the row, and the row is the new baseline"
             );
         } finally {
             JacRuntime.exec_ctx = old;
@@ -1040,14 +1189,19 @@ test "commits after a sealed scan skip in-place scans until user code runs again
 }
 
 
-test "a write the session was not told about survives a retried flush" {
+test "a write the session was not told about survives a retried flush, and one made during the upsert reaches the next commit" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         seed = _ctx(td);
         JacRuntime.exec_ctx = seed;
         id = UUID(int=0);
+        bag_id = UUID(int=0);
         try {
             id = _loose(seed, 7).ensure_id();
+            bag: NodeAnchor = _as_any(RBag(items=[1])).__jac__;
+            bag.persistent = True;
+            seed.mem.put(bag);
+            bag_id = bag.ensure_id();
             seed.mem.commit();
         } finally {
             JacRuntime.exec_ctx = old;
@@ -1092,11 +1246,82 @@ test "a write the session was not told about survives a retried flush" {
             JacRuntime.exec_ctx = old;
             ctx.close();
         }
+        during = _ctx(td);
+        JacRuntime.exec_ctx = during;
+        try {
+            _ = during.user_root;
+            bag_arch = _as_any(during.mem.batch_get([bag_id])[bag_id].archetype);
+            bag_arch.items.append(2);
+            store: any = during.mem.store;
+            real_upsert = store.upsert;
+            def racing_upsert(rows: any) {
+                bag_arch.items.append(3);
+                real_upsert(rows);
+            }
+            store.upsert = racing_upsert;
+            try {
+                during.mem.commit();
+            } finally {
+                store.upsert = real_upsert;
+            }
+            assert _stored(during, bag_id, "items") == "[1, 2]" , (
+                "the row holds what was serialized; the append during the upsert came later"
+            );
+            during.mem.commit();
+            assert _stored(during, bag_id, "items") == "[1, 2, 3]" , (
+                "an append made while the row was being written must reach the next "
+                "commit; a baseline taken from the live fields after the upsert hides it"
+            );
+        } finally {
+            JacRuntime.exec_ctx = old;
+            during.close();
+        }
     }
 }
 
 
-test "run_request re-runs a unit that ended in a conflict" {
+test "run_request re-runs a unit that ended in a conflict, and runs only the committed attempt's on_commit callbacks" {
+    for commits_inside in [False, True] {
+        with TemporaryDirectory() as td {
+            old = JacRuntime.exec_ctx;
+            ctx = _ctx(td);
+            JacRuntime.exec_ctx = ctx;
+            fired: list[str] = [];
+            try {
+                sess = _sess(ctx);
+                assert sess.store is not None;
+                ctx.on_commit(lambda { fired.append("before the unit"); });
+                calls: list[int] = [];
+                def body -> str {
+                    calls.append(1);
+                    attempt = len(calls);
+                    if commits_inside {
+                        JacRuntime.commit();
+                    }
+                    ctx.on_commit(lambda { fired.append(f"attempt {attempt}"); });
+                    if attempt == 1 {
+                        raise WriteConflict(anchor_id=UUID(int=0));
+                    }
+                    return "done";
+                }
+                assert sess.run_request(body) == "done" , (
+                    "a conflict is what run_request exists to re-run"
+                );
+                assert len(calls) == 2;
+            } finally {
+                JacRuntime.exec_ctx = old;
+                ctx.close();
+            }
+            assert fired == ["before the unit", "attempt 2"] , (
+                "the attempt that lost its conflict was rolled back, so its callback "
+                f"must not run (commit inside the unit: {commits_inside}): {fired}"
+            );
+        }
+    }
+}
+
+
+test "run_request joins a unit or a run_request around it on its thread, so a conflict re-runs the outer one with its writes" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         ctx = _ctx(td);
@@ -1104,22 +1329,169 @@ test "run_request re-runs a unit that ended in a conflict" {
         try {
             sess = _sess(ctx);
             assert sess.store is not None;
+            sess.unit_enter();
+            outer = _loose(ctx, 5).ensure_id();
             calls: list[int] = [];
-            def body -> str {
+            def body {
                 calls.append(1);
-                if len(calls) == 1 {
+                raise WriteConflict(anchor_id=UUID(int=0));
+            }
+            surfaced = False;
+            try {
+                sess.run_request(body);
+            } except WriteConflict {
+                surfaced = True;
+            }
+            assert surfaced and len(calls) == 1 , (
+                "inside a unit the enclosing loop owns the re-run; run_request ran "
+                f"the body {len(calls)} times"
+            );
+            sess.commit();
+            sess.unit_exit();
+            assert _stored(ctx, outer, "n") == "5" , (
+                "the nested conflict rolled back the enclosing unit's own write"
+            );
+
+            outers: list[UUID] = [];
+            inners: list[int] = [];
+            def inner_body {
+                inners.append(1);
+                if len(inners) == 1 {
                     raise WriteConflict(anchor_id=UUID(int=0));
                 }
-                return "done";
             }
-            assert sess.run_request(body) == "done" , (
-                "a conflict is what run_request exists to re-run"
+            def outer_body {
+                outers.append(_loose(ctx, 7).ensure_id());
+                sess.run_request(inner_body);
+            }
+            sess.run_request(outer_body);
+            assert (len(outers), len(inners)) == (2, 2) , (
+                "an inner conflict re-runs the outer run_request from the top; outer "
+                f"ran {len(outers)} times, inner {len(inners)}"
             );
-            assert len(calls) == 2;
+            assert _stored(ctx, outers[-1], "n") == "7" , (
+                "the inner run_request's conflict dropped the outer one's write"
+            );
+
+            committed: list[str | None] = [];
+            def other_body -> UUID {
+                return _loose(ctx, 9).ensure_id();
+            }
+            def other_thread {
+                id = sess.run_request(other_body);
+                committed.append(_stored(ctx, id, "n"));
+            }
+            def waits_for_other {
+                worker = threading.Thread(target=other_thread);
+                worker.start();
+                worker.join();
+            }
+            assert _stored(ctx, sess.run_request(other_body), "n") == "9" , (
+                "a run_request after an earlier one ended is a unit of its own again"
+            );
+            sess.run_request(waits_for_other);
+            assert committed == ["9"] , (
+                "a run_request on another thread is a unit of its own and commits "
+                f"before it returns: {committed}"
+            );
         } finally {
             JacRuntime.exec_ctx = old;
             ctx.close();
         }
+    }
+}
+
+test "run_request waits its turn on the node it lost unless it runs on an event loop, and leaves no transaction or turn behind when it stops" {
+    import from jaclang.project.config { JacConfig, get_explicit_config, set_config }
+    prior = get_explicit_config();
+    set_config(JacConfig.from_toml_str("[serve]\nconflict_max_attempts = 2\n"));
+    try {
+        for (mode, turns, stops_with) in [
+            ("off any event loop", [0, 1], WriteConflict),
+            ("on an event loop", [0, 0], WriteConflict),
+            ("taking the turn fails", [0], RuntimeError)
+        ] {
+            with TemporaryDirectory() as td {
+                old = JacRuntime.exec_ctx;
+                seed = _ctx(td);
+                JacRuntime.exec_ctx = seed;
+                xid: UUID;
+                try {
+                    _ = seed.user_root;
+                    xid = _loose(seed, 1).ensure_id();
+                    seed.mem.commit();
+                } finally {
+                    JacRuntime.exec_ctx = old;
+                    seed.close();
+                }
+                ctx = _ctx(td);
+                JacRuntime.exec_ctx = ctx;
+                try {
+                    store = _as_any(_sess(ctx).store);
+                    if mode == "taking the turn fails" {
+                        def broken_lock(ids: list[UUID]) {
+                            raise RuntimeError(
+                                "connection reset while pinning the turn"
+                            );
+                        }
+                        store.lock_rows = broken_lock;
+                    }
+                    held: list[int] = [];
+                    def body {
+                        held.append(_queue_holders(ctx, xid));
+                        mine = ctx.mem.get(xid);
+                        assert mine is not None;
+                        _as_any(mine).archetype.n += 1;
+                        ctx.mem.mark_dirty(mine);
+                        if len(held) > 1 {
+                            raise WriteConflict(anchor_id=xid);
+                        }
+                        rival = _ctx(td);
+                        JacRuntime.exec_ctx = rival;
+                        try {
+                            theirs = rival.mem.get(xid);
+                            assert theirs is not None;
+                            _as_any(theirs).archetype.n = 99;
+                            rival.mem.mark_dirty(theirs);
+                            rival.mem.commit();
+                        } finally {
+                            rival.close();
+                            JacRuntime.exec_ctx = ctx;
+                        }
+                    }
+                    async def from_loop {
+                        _sess(ctx).run_request(body);
+                    }
+                    stopped: any = None;
+                    try {
+                        if mode == "on an event loop" {
+                            asyncio.run(from_loop());
+                        } else {
+                            _sess(ctx).run_request(body);
+                        }
+                    } except Exception as e {
+                        stopped = e;
+                    }
+                    assert isinstance(stopped, stops_with) , f"{mode}: stopped with {stopped!r}";
+                    assert held == turns , (
+                        f"{mode}: holders of the node's turn queue per attempt were "
+                        f"{held}, expected {turns}. Off a loop the attempt after a lost "
+                        "conflict waits its turn the way a request does; on a loop it "
+                        "must not block the loop waiting for one"
+                    );
+                    assert not store.in_txn() , f"{mode}: a transaction is left open";
+                    assert _queue_holders(ctx, xid) == 0 , (
+                        f"{mode}: a unit that stopped still holds the node's turn queue"
+                    );
+                    assert _stored(ctx, xid, "n") == "99";
+                } finally {
+                    JacRuntime.exec_ctx = old;
+                    ctx.close();
+                }
+            }
+        }
+    } finally {
+        set_config(prior);
     }
 }
 
@@ -1158,11 +1530,13 @@ def _vote_app(td: str) -> tuple[any, dict[str, any], any] {
 
 """Run one walker the way a transport does: inside a request scope of its
 own, on the database the process context uses."""
-def _spawn(exec_mgr: any, walker_cls: any) -> dict[str, any] {
+def _spawn(
+    exec_mgr: any, walker_cls: any, args: (dict[str, any] | None) = None
+) -> dict[str, any] {
     ambient = JacRuntime.get_context();
     async def scoped -> any {
         with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) {
-            return await exec_mgr.spawn_walker(walker_cls, {}, "voter");
+            return await exec_mgr.spawn_walker(walker_cls, args or {}, "voter");
         }
     }
     return _as_any(asyncio.run(scoped()));
@@ -1216,14 +1590,19 @@ test "request loop: a conflict re-run starts from the database, not from the rol
 }
 
 
-test "a scan that ran a node's own getters is never sealed" {
+test "a scan that ran getters, on a node or on an object it holds, is never sealed" {
     with TemporaryDirectory() as td {
         old = JacRuntime.exec_ctx;
         seed = _ctx(td);
         JacRuntime.exec_ctx = seed;
         bag_id = UUID(int=0);
         peek_id = UUID(int=0);
+        holder_id = UUID(int=0);
         try {
+            holder: NodeAnchor = _as_any(RPeekHolder(items=[1])).__jac__;
+            holder.persistent = True;
+            seed.mem.put(holder);
+            holder_id = holder.ensure_id();
             bag: NodeAnchor = _as_any(RBag(items=[1])).__jac__;
             bag.persistent = True;
             seed.mem.put(bag);
@@ -1279,6 +1658,57 @@ test "a scan that ran a node's own getters is never sealed" {
             PEEK_TARGETS.clear();
             JacRuntime.exec_ctx = old;
             later.close();
+        }
+        final = _ctx(td);
+        JacRuntime.exec_ctx = final;
+        try {
+            _ = final.user_root;
+            bag_arch = _as_any(final.mem.batch_get([bag_id])[bag_id].archetype);
+            peek_arch = _as_any(final.mem.batch_get([peek_id])[peek_id].archetype);
+            bag_arch.items.append(5);
+            peek_arch.n = 2;
+            PEEK_TARGETS.append(bag_arch);
+            final.mem.commit();
+            PEEK_TARGETS.clear();
+            final.mem.commit();
+            in_memory = bag_arch.items.count(99);
+            stored = _stored(final, bag_id, "items") or "";
+            assert in_memory > 0 and stored.count("99") == in_memory , (
+                "a getter appended to a list already captured for writing; once the "
+                f"getters stop, the append must still be saved: {in_memory} in memory, "
+                f"the row holds {stored}"
+            );
+        } finally {
+            PEEK_TARGETS.clear();
+            JacRuntime.exec_ctx = old;
+            final.close();
+        }
+        nested = _ctx(td);
+        JacRuntime.exec_ctx = nested;
+        try {
+            _ = nested.user_root;
+            holder_arch = _as_any(
+                nested.mem.batch_get([holder_id])[holder_id].archetype
+            );
+            holder_arch.label = RPeekLabel(name="a");
+            nested.mem.commit();
+            PEEK_TARGETS.append(holder_arch);
+            nested.mem.commit();
+            nested.mem.seal_scan();
+            nested.mem.commit();
+            PEEK_TARGETS.clear();
+            nested.mem.commit();
+            in_memory = holder_arch.items.count(99);
+            stored = _stored(nested, holder_id, "items") or "";
+            assert in_memory > 0 and stored.count("99") == in_memory , (
+                "a getter on an object the node holds appended to the node's own "
+                "list after the scan compared it; the scan must save it and stay "
+                f"unsealed: {in_memory} in memory, the row holds {stored}"
+            );
+        } finally {
+            PEEK_TARGETS.clear();
+            JacRuntime.exec_ctx = old;
+            nested.close();
         }
     }
 }
@@ -1363,15 +1793,14 @@ test "request loop: a read that runs out of predicate locks is retried, not a 50
 
 
 test "request loop: a COMMIT that never succeeds is re-run up to conflict_max_attempts, then 409" {
-    import from jaclang.server.server { _occ_policy }
+    import from jaclang.server.session { conflict_policy }
     prior = _without_read_tier();
     try {
         with TemporaryDirectory() as td {
             (exec_mgr, walkers, mod) = _vote_app(td);
             seeded = _spawn(exec_mgr, walkers["Seed"]);
             assert "error" not in seeded , f"seeding failed: {seeded}";
-            (mode, max_attempts, _backoff) = _occ_policy();
-            attempts = 1 if mode == "fail" else max(1, max_attempts);
+            (attempts, _backoff) = conflict_policy();
             mod.commit_faults.extend([1] * attempts);
             voted = _spawn(exec_mgr, walkers["Vote"]);
             assert voted.get("error_code") == "write_conflict" , f"{voted}";
@@ -1412,44 +1841,96 @@ test "request loop: a plain answer leaves the scan sealed for the session's clos
 }
 
 
-"""Run `n` copies of the fixture walker `name` at once, each in a request
-scope of its own, after spawning `seed` (when given). Returns their responses
-and how far the number `read` reports moved across the burst."""
-def _burst(
-    name: str, args: dict[str, any], read: str, n: int, seed: str = ""
-) -> tuple[list[any], int] {
-    with TemporaryDirectory() as td {
-        (exec_mgr, walkers, mod) = _vote_app(td);
-        if seed {
-            seeded = _spawn(exec_mgr, walkers[seed]);
-            assert "error" not in seeded , f"seeding failed: {seeded}";
+"""Run one walker the way code outside a request does: in a request scope of
+its own (a thread starts with none), through `run_request` on that scope's
+session. Answers like a transport: the walker's reports, or the error."""
+def _unit(walker_cls: any, args: dict[str, any]) -> dict[str, any] {
+    ambient = JacRuntime.get_context();
+    with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) as ctx {
+        def body -> any {
+            instance = walker_cls(**args);
+            JacRuntime.`spawn(instance, ctx.get_root());
+            return instance;
         }
-        start = _spawn(exec_mgr, walkers[read])["reports"][0];
-        ambient = JacRuntime.get_context();
-        async def one -> any {
-            with RequestScope.open(ambient.base_path_dir, ambient.full_target_path) {
-                return await exec_mgr.spawn_walker(walkers[name], args, "voter");
-            }
+        try {
+            walked = ctx.mem.run_request(body);
+        } except Exception as e {
+            return {"error": f"{type(e).__name__}: {e}"};
         }
-        async def burst -> any {
-            return await asyncio.gather(*[one() for _ in range(n)]);
-        }
-        results = _as_any(asyncio.run(burst()));
-        final = _spawn(exec_mgr, walkers[read])["reports"][0];
-        return (list(results), final - start);
+        return {"reports": list(walked.reports)};
     }
 }
 
 
-test "request loop: ten concurrent writers to one node all land" {
-    for (writer, read, busy) in [
-        ("Bump", "ReadCounter", False),
-        ("Bump", "ReadCounter", True),
-        ("Mark", "ReadMarks", False)
+"""Run `n` copies of the fixture walker `name` at once after spawning `seed`
+(when given): as requests, each in a request scope of its own, or with
+`background`, each on a thread of its own through `run_request`. Returns their
+responses and how far the number `read` reports moved across the burst."""
+def _burst(
+    name: str,
+    args: dict[str, any],
+    read: str,
+    n: int,
+    seed: str = "",
+    background: bool = False
+) -> tuple[list[any], int] {
+    with TemporaryDirectory() as td {
+        (exec_mgr, walkers, mod) = _vote_app(td);
+        def call(which: str, given: dict[str, any]) -> any {
+            if background {
+                return _unit(walkers[which], given);
+            }
+            return _spawn(exec_mgr, walkers[which], given);
+        }
+        if seed {
+            seeded = call(seed, {});
+            assert "error" not in seeded , f"seeding failed: {seeded}";
+        }
+        start = call(read, {})["reports"][0];
+        results: list[any] = [];
+        if background {
+            import from concurrent.futures { ThreadPoolExecutor }
+            with ThreadPoolExecutor(max_workers=n) as pool {
+                running = [pool.submit(call, name, args) for _ in range(n)];
+                results = [job.result() for job in running];
+            }
+        } else {
+            ambient = JacRuntime.get_context();
+            async def one -> any {
+                with RequestScope.open(
+                    ambient.base_path_dir, ambient.full_target_path
+                ) {
+                    return await exec_mgr.spawn_walker(walkers[name], args, "voter");
+                }
+            }
+            async def burst -> any {
+                return await asyncio.gather(*[one() for _ in range(n)]);
+            }
+            results = list(_as_any(asyncio.run(burst())));
+        }
+        final = call(read, {})["reports"][0];
+        return (results, final - start);
+    }
+}
+
+
+test "ten concurrent writers to one node all land, as requests or through run_request" {
+    for (writer, read, busy, background) in [
+        ("Bump", "ReadCounter", False, False),
+        ("Bump", "ReadCounter", True, False),
+        ("Mark", "ReadMarks", False, False),
+        ("Bump", "ReadCounter", False, True),
+        ("Mark", "ReadMarks", False, True)
     ] {
         (results, landed) = _burst(
-            writer, {"hold": 0.05, "busy": busy}, read, 10, seed="SeedCounter"
+            writer,
+            {"hold": 0.05, "busy": busy},
+            read,
+            10,
+            seed="SeedCounter",
+            background=background
         );
+        how = "run_request on threads" if background else "requests";
         refused = [
             r
             for r in results
@@ -1457,11 +1938,12 @@ test "request loop: ten concurrent writers to one node all land" {
         ];
         assert not refused , (
             f"{len(refused)} of 10 writers to one counter were refused "
-            f"({writer}, busy={busy}): losers raced again instead of waiting their turn. "
-            f"First: {refused[0]}"
+            f"({writer}, busy={busy}, {how}): losers raced again instead of "
+            f"waiting their turn. First: {refused[0]}"
         );
         assert landed == 10 , (
-            f"10 accepted writes moved the counter by {landed} ({writer}, busy={busy})"
+            f"10 accepted writes moved the counter by {landed} "
+            f"({writer}, busy={busy}, {how})"
         );
     }
 }

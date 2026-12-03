@@ -178,6 +178,7 @@ graph import {
             | byllm.model_cache._emit
             | client.asset_processor
             | client.cli._npm_context
+            | client.client_bundle.stage
             | client.client_deps.prompt_install_client_deps
             | client.compiler
             | client.config_loader
@@ -1340,7 +1341,7 @@ graph import {
             | server.server
             | server.session.Session._expired
             | studio.session { Serializer },
-        server.session { frozen_fields },
+        server.session { baseline_holds, field_baseline, frozen_fields, runs_getters },
         server.session.Session._load_edges { Serializer },
         server.session.Session._materialize { Serializer },
         server.session.Session._serialize { Serializer },
@@ -1962,7 +1963,6 @@ graph import {
             find_project_root
         },
         cli.commands.analysis._format_single_file_worker
-            | cli.commands.execution.run_jab_image
             | dist.precompile_bytecode.precompile_context
             | scale.tests.microservices.test_app_precompile { get_config_for_path },
         cli.commands.project._resolve_template
@@ -1970,7 +1970,7 @@ graph import {
             | client.client_deps._resolve_client_framework
             | client.jac_client_compiler.JacClientCompiler._app_root
             | client.vite_bundler.ViteBundler._client_app_dir
-            | server.server._occ_policy { get_config },
+            | server.session.conflict_policy { get_config },
         cli.dispatch._discover_project_config
             | client.jac_client_compiler.JacClientCompiler._client_app_dir
             | client.vite_bundler.ViteBundler._get_client_dir { get_config },
@@ -2517,8 +2517,12 @@ graph import {
     ]
     runtime.preparation_lock ++> [
         compiler.driver.application._check { BuildFailed },
+        compiler.driver.application._prepare { SourcesChanged },
         compiler.driver.application._prepare_revision { SourcesChanged },
-        server.hmr.HotReloader._reload_server_module { PREPARATION_LOCK },
+        server.hmr.HotReloader._reload_server_module {
+            PREPARATION_LOCK,
+            SourcesChanged
+        },
         server.server.JacAPIServer._refresh_dev_endpoints {
             BuildFailed,
             PREPARATION_LOCK,
@@ -2987,8 +2991,7 @@ graph import {
             | scale.server.extensions
             | scale.server.inprocess
             | scale.server.jobs_ext
-            | scale.server.sso_ext
-            | scale.server.websocket_ext { JacAPIServer, ServerExtension },
+            | scale.server.sso_ext { JacAPIServer, ServerExtension },
         runtime.builtin.restspec { restspec_fields },
         runtime.runtime.JacServe.get_api_server_class
             | scale.tests.data.test_eager_spawn
@@ -3009,7 +3012,17 @@ graph import {
             | scale.runtime.gateway.microservice_gateway
             | scale.tests.server.test_sso { EndpointHost },
         scale.admin.llm_telemetry { EndpointHost, JsonValue },
-        scale.server.webhook_ext { JacAPIServer, JsonValue, ServerExtension },
+        scale.server.webhook_ext {
+            JacAPIServer,
+            JsonValue,
+            ServerExtension,
+            fields_from_request_keys
+        },
+        scale.server.websocket_ext {
+            JacAPIServer,
+            ServerExtension,
+            fields_from_request_keys
+        },
         scale.tests.server.test_auth_policy_startup { EndpointHost, ServerExtension },
     ]
     server.server --> [
@@ -3293,6 +3306,7 @@ graph import {
         scale.tests.server.test_admin_logs { HTTPMethod },
         scale.tests.support { JEndPoint },
     ]
+    server.serving.executor ++> scale.websocket.websocket { close_stream }
     server.serving.files ++> [
         scale.runtime.gateway.microservice_gateway.MicroserviceGateway.serve_spa_fallback {
             file_response
@@ -3434,6 +3448,7 @@ graph import {
         scale.tests.server.test_sso_grants { AuthSettings, PasswordSettings },
     ]
     server.settings --> [
+        cli.commands.execution.serve { requested_port },
         runtime.source_app.main
             | scale.tests.microservices.test_drain
             | scale.tests.server.test_serve { ServeSettings },
@@ -3543,6 +3558,9 @@ graph import {
     testing.test ++> [
         compiler.tests.test_pipeline_products
             | compiler.tests.test_prim_equivalence
+            | compiler.tests.test_prim_equivalence_2
+            | compiler.tests.test_prim_equivalence_3
+            | compiler.tests.test_prim_equivalence_4
             | scale.tests.deploy.test_k8s_utils { parametrize },
         runtime.runtime.JacTest.jac_test { JacTestCheck },
     ]
@@ -4182,7 +4200,12 @@ graph import cli.shadcn {
 
 graph import client {
     artifact ++> [
-        client_bundle { ClientBundle, ClientBundleError, prebuilt_bundle },
+        client_bundle {
+            ClientBundle,
+            ClientBundleError,
+            ClientCompileError,
+            prebuilt_bundle
+        },
         serving { client_output_dir },
     ]
     asset_processor ++> jac_client_compiler { AssetProcessor }
@@ -4194,17 +4217,16 @@ graph import client {
         client_runtime | solid_runtime { SignupResult },
     ]
     client_bundle ++> [
+        cli.run_client_build { timing_stages },
         compiler { ClientBuildInputs, ClientBundle, ClientBundleError },
         compiler.ViteCompiler._compile_wasm_module { client_program },
         compiler.ViteCompiler.prepare_bundle { client_program },
         jac_client_compiler | npm_provider | route_scanner | vite_bundler {
             ClientBundleError
         },
-        jac_client_compiler.JacClientCompiler.compile { client_source_root },
-        targets.web_target.WebTarget.build {
-            client_context_program,
-            client_source_root
-        },
+        jac_client_compiler.JacClientCompiler._route_exports_of { ClientCompileError },
+        jac_client_compiler.JacClientCompiler.compile
+            | targets.web_target.WebTarget.build { client_source_root, stage },
         vite_client_bundle {
             ClientBuildInputs,
             ClientBundle,
@@ -5503,9 +5525,9 @@ graph import compiler {
         backends.es.esast_gen_pass.EsastGenPass.prepare { ClientManifest },
         backends.native.link_glue.inject_heap_accounting { HDR_TOTAL },
         backends.native.link_plan { JAC_ENTRY_SYMBOL, kernel_unit_path },
-        backends.native.link_plan.LinkPlan.plan_digest | pkg_paths.package_host_edge {
-            native_unit_identity
-        },
+        backends.native.link_plan.LinkPlan.plan_digest
+            | backends.native.na_ir_gen_pass.NaIRGenPass._exports_bare
+            | pkg_paths.package_host_edge { native_unit_identity },
         backends.native.link_plan._build_link_plan
             | backends.native.na_ir_gen_pass.NaIRGenPass._is_kernel_unit
             | driver.program.JacProgram.prefers_native_codespace {
@@ -5541,6 +5563,9 @@ graph import compiler {
             native_runtime_probe_name
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_test { native_test_symbol },
+        backends.native.na_ir_gen_pass.NaIRGenPass._declare_clib_definitions {
+            native_body_symbol
+        },
         backends.native.na_ir_gen_pass.NaIRGenPass._default_repr_fn { native_safe_sym },
         backends.native.na_ir_gen_pass.NaIRGenPass._demote_native_test {
             native_test_symbol
@@ -5591,7 +5616,8 @@ graph import compiler {
             | passes.layout_pass.record_interface_twins
             | types.types.ClassDetailsShared.same_class { bundled_stdlib_module_of },
         backends.native.na_ir_gen_pass.NaIRGenPass._maybe_declare_ability {
-            NativeModuleLayout
+            NativeModuleLayout,
+            native_body_symbol
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._native_imports
             | driver.program.JacProgram.stamp_boundary_facts {
@@ -5635,7 +5661,6 @@ graph import compiler {
         backends.native.na_ir_gen_pass.NaIRGenPass._symbol_for {
             native_def_symbol,
             native_symbol_name,
-            native_unit_identity,
             native_unit_spelling
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._sys_stream_of {
@@ -5743,7 +5768,11 @@ graph import compiler {
         passes.boundary_analysis_pass.BoundaryAnalysisPass._interop_symbol {
             interop_callback_symbol
         },
-        passes.capability_check_pass { NATIVE_SUPPORTED_STDLIB, is_native_by_location },
+        passes.capability_check_pass {
+            NATIVE_PYTHON_ONLY_BUILTINS,
+            NATIVE_SUPPORTED_STDLIB,
+            is_native_by_location
+        },
         passes.capability_check_pass.classify_native_import
             | placement.placement._erased_only_import { native_erased_import_names },
         passes.endpoint_effect_pass.EndpointEffectPass._classify {
@@ -6228,6 +6257,9 @@ graph import compiler {
         passes.boundary_analysis_pass.BoundaryAnalysisPass._check_provider_pub {
             E5106
         },
+        passes.boundary_analysis_pass.BoundaryAnalysisPass._register_client_bridged_import {
+            E2036
+        },
         passes.boundary_analysis_pass.BoundaryAnalysisPass._reject_owned_type_import {
             E5108
         },
@@ -6577,14 +6609,13 @@ graph import compiler {
             | driver.compilation_context.compilation_scope
             | driver.ifacecache.IfaceRegistry.analysis_profile
             | driver.program.JacProgram.jac_file_formatter
-            | driver.progstate.ModuleHub.is_fresh
+            | driver.progstate.ModuleHub.signature
             | passes.placement_pass.PlacementPass._run_undecided
             | placement.placement_solver._keep_native_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass.__post_init__
             | types.type_evaluator.TypeEvaluator._client_npm_base { active_host },
         driver.compilation_context.context_app
             | driver.program.JacProgram.jac_file_linter
-            | driver.progstate.ModuleHub.stamp
             | passes.placement_pass.settle_native_module
             | placement.placement_solver._native_dep_scan
             | tools.jac_auto_lint_pass.JacAutoLintPass._base_decl_archetypes
@@ -7171,7 +7202,8 @@ graph import compiler {
             UniNode,
             WhileStmt,
             WithStmt,
-            YieldExpr
+            YieldExpr,
+            find_python_scope_node_of
         },
         passes.boundary_analysis_pass {
             Ability,
@@ -8795,7 +8827,8 @@ graph import compiler {
         driver.jir._ct_pkg_ref | placement.placement_facts._toolchain_rel {
             target_package_rel
         },
-        driver.program.JacProgram.declared_codespace { package_host_edge },
+        driver.program.JacProgram.declared_codespace
+            | placement.placement_solver.native_closure_blocker { package_host_edge },
     ]
     pkg_paths --> [
         driver.program.JacProgram.infers_native_codespace { package_host_edge },
@@ -10375,6 +10408,7 @@ graph import compiler.driver {
     pipeline --> [
         application._tree_source { CompilationProduct, require },
         compiler.JacCompiler._format_program { execute_passes },
+        compiler.JacCompiler._get_client_artifact { mark_failed },
         compiler.JacCompiler.ensure_client_codegen
             | ifacecache.IfaceRegistry._ensure_flow_graph { require },
         compiler.JacCompiler.jac_file_linter { execute_passes },
@@ -11174,7 +11208,12 @@ graph import compiler.placement {
 }
 
 graph import compiler.tests {
+    prim_equiv_cases ++> test_prim_equivalence
+        | test_prim_equivalence_2
+        | test_prim_equivalence_3
+        | test_prim_equivalence_4 { EQUIV_CASES, equiv_case }
     xbackend_equiv ++> [
+        prim_equiv_cases | test_shared_types_equivalence { run_with_both },
         test_fixed_width_equivalence {
             call_py_fixture,
             compile_fixture_to_js,
@@ -11210,7 +11249,6 @@ graph import compiler.tests {
             run_py_fixture,
             run_with_both
         },
-        test_shared_types_equivalence { run_with_both },
         test_socket_equivalence | test_ssl_equivalence | test_urllib_equivalence {
             compile_native,
             get_func,
@@ -11974,6 +12012,7 @@ graph import data {
         },
         serializer.Serializer.register { collect_rules },
         serializer.Serializer.repair { apply_rules, merged_rules_for, repair_mode },
+        serializer._stored_field { ATTIC_KEY },
     ]
     schema_rules --> [
         serializer.Serializer._serialize_attrs { merged_rules_for, repair_mode },
@@ -13151,7 +13190,6 @@ graph import scale {
         admin.k8s_ops { HAS_KUBERNETES, client, config },
         deploy.autoscale.autoscaler.Autoscaler.read_workload
             | deploy.target.kubernetes.ingress
-            | deploy.target.kubernetes.monitoring
             | deploy.target.kubernetes.target
             | deploy.target.kubernetes.utils.kubernetes_utils
             | injector.pvc_injector.PvcInjector.seed { ApiException, client },
@@ -13164,8 +13202,7 @@ graph import scale {
             | tests.deploy.test_database_intent
             | tests.microservices.test_binary_injector { ApiException },
         deploy.autoscale.keda_autoscaler.KEDAAutoscaler.watch_scale_targets { watch },
-        deploy.target.kubernetes.cluster_provider
-            | deploy.target.kubernetes.database_provisioner { client },
+        deploy.target.kubernetes.database_provisioner { client },
         deploy.target.kubernetes.kubernetes_target {
             ApiException,
             ConfigException,
@@ -13173,6 +13210,7 @@ graph import scale {
             config as k8s_cluster_config,
             stream
         },
+        deploy.target.kubernetes.monitoring { ApiException, HTTPError, client },
         tests.deploy.observer_transition_recorder { ApiException, config },
         tests.misc.test_optional_deps { HAS_KUBERNETES, client as k8s_client },
     ]
@@ -13228,6 +13266,7 @@ graph import scale {
     admin.logs --> tests.server.test_admin_logs {
         _build_logql,
         _flatten_loki_response,
+        _pod_log_lines,
         _service_to_pod_regex_for_mode,
         _services_for_mode
     }
@@ -13275,6 +13314,7 @@ graph import scale {
             | tests.deploy.test_deploy_k8s
             | tests.deploy.test_dry_run_purity
             | tests.deploy.test_factories
+            | tests.deploy.test_monitoring_switch
             | tests.deploy.test_ops_rbac
             | tests.deploy.test_pdb_budget
             | tests.deploy.test_pod_env
@@ -13516,9 +13556,9 @@ graph import scale {
     deploy.target.kubernetes.database_provisioner ++> tests.deploy.test_pod_env {
         DatabaseProvisioner
     }
-    deploy.target.kubernetes.ingress ++> tests.deploy.test_deploy_k8s
-        | tests.deploy.test_ingress_deployer
-        | tests.deploy.test_ingress_tls_preservation { IngressDeployer }
+    deploy.target.kubernetes.ingress ++> tests.deploy.test_ingress_deployer {
+        IngressDeployer
+    }
     deploy.target.kubernetes.kubernetes_config ++> [
         config.config_loader.JacScaleConfig.get_kubernetes_config {
             KubernetesConfig,
@@ -13542,7 +13582,6 @@ graph import scale {
             | tests.deploy.test_gateway_config_isolation
             | tests.deploy.test_http_activation_microservices
             | tests.deploy.test_ingress_deployer
-            | tests.deploy.test_ingress_tls_preservation
             | tests.deploy.test_memory_trigger_guard
             | tests.deploy.test_monitoring_switch
             | tests.deploy.test_ops_rbac
@@ -14021,7 +14060,6 @@ graph import scale {
         | deploy.autoscale.keda_autoscaler
         | deploy.target.deployment_target
         | deploy.target.factory
-        | deploy.target.kubernetes.cluster_provider
         | deploy.target.kubernetes.ingress
         | deploy.target.kubernetes.kubernetes_target
         | deploy.target.kubernetes.monitoring
@@ -14051,7 +14089,7 @@ graph import scale {
     runtime.cli.diagnostics ++> tests.deploy.test_pdb_budget { PlanValidator }
     runtime.cli.plan ++> tests.deploy.test_ops_rbac { Plan }
     runtime.context.auth_ctx ++> [
-        server.extensions.ObservabilityExtension.register {
+        server.extensions.ObservabilityExtension.register | server.websocket_ext {
             reset_current_auth,
             set_current_auth
         },
@@ -14165,6 +14203,7 @@ graph import scale {
             in_cluster_namespace
         },
         deploy.target.kubernetes.database_provisioner
+            | deploy.target.kubernetes.monitoring
             | deploy.target.kubernetes.ops_rbac
             | sdk.client { k8s_safe_name },
         deploy.target.kubernetes.manifest_builder
@@ -14761,10 +14800,11 @@ graph import scale.deploy.target {
 }
 
 graph import scale.deploy.target.kubernetes {
-    cluster_provider ++> [
-        ingress { ClusterProvider },
-        utils.kubernetes_utils { AWSProvider, ClusterProvider, LocalProvider },
-    ]
+    cluster_provider ++> utils.kubernetes_utils {
+        AWSProvider,
+        ClusterProvider,
+        LocalProvider
+    }
     database_provisioner ++> target { DatabaseProvisioner }
     ingress ++> kubernetes_target { IngressDeployer }
     kubernetes_config ++> ingress
@@ -14796,7 +14836,7 @@ graph import scale.deploy.target.kubernetes {
     ]
     utils.kubernetes_utils ++> [
         database_provisioner { ensure_namespace_exists },
-        ingress { KubectlCluster, delete_if_exists },
+        ingress { KubectlCluster },
         kubernetes_target {
             COMPANION_DEFS,
             KubectlCluster,
@@ -14809,7 +14849,14 @@ graph import scale.deploy.target.kubernetes {
             in_cluster_kubectl,
             kubectl_cluster
         },
-        monitoring { FLEET_SELECTOR, delete_if_exists, delete_k8s_secret },
+        monitoring {
+            FLEET_SELECTOR,
+            delete_if_exists,
+            delete_k8s_secret,
+            parse_storage_quantity,
+            resize_pvc_if_needed,
+            wait_until_deleted
+        },
         target {
             FLEET_SELECTOR,
             PSS_ENFORCE_LABEL,
@@ -15057,6 +15104,7 @@ graph import scale.runtime {
         transport.transport.HttpTransport.call_walker { walker_call },
     ]
     transport.http_forward ++> [
+        gateway.microservice_gateway { HOP_BY_HOP },
         gateway.microservice_gateway.MicroserviceGateway.ask_services
             | gateway.openapi_agg.fetch_service_spec { raw_forward },
         gateway.microservice_gateway.MicroserviceGateway.forward_to { stream_forward },
@@ -15515,6 +15563,7 @@ graph import server {
             ClientRequestNotSent
         },
         identity.policy | sv_client._http_spawn { request_sync },
+        settings.ServeSettings.warnings { IDLE_TIMEOUT },
         sv_client._http_call { post_stream_aware_sync },
     ]
     serving.coerce ++> endpoints.walkers { is_upload_type }
@@ -15549,6 +15598,7 @@ graph import server {
         server { JEndPoint, WSEndPoint },
         server.restspec_fields { HTTPMethod },
     ]
+    serving.executor ++> request_scope { close_stream, iterate_sync }
     serving.files ++> endpoints.pages | endpoints.walkers { file_response }
     serving.health ++> server.JacAPIServer.register_endpoints {
         register_health_endpoints
@@ -15574,7 +15624,7 @@ graph import server {
     ]
     session ++> outbox._writable_txn { Session }
     session --> [
-        server._run_function_with_occ { Session, transient_db_error },
+        server._run_function_with_occ { Session, conflict_policy, transient_db_error },
         shared_store.shared_store {
             conninfo_from_url,
             promotions_for,
@@ -15759,8 +15809,9 @@ graph import server.serving {
         router { HTTPMethod, JEndPoint, WSEndPoint },
     ]
     executor ++> [
-        compression | sse { iterate_sync },
-        server { SyncExecutor, iterate_sync },
+        compression { iterate_sync },
+        server { SyncExecutor, close_stream, iterate_sync },
+        sse { close_stream, iterate_sync },
     ]
     multipart ++> app { parse_multipart, parse_urlencoded_form }
     openapi ++> app.ServingApp.openapi { build_openapi }

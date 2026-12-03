@@ -333,6 +333,18 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
         "k8s_metrics_enabled",
         "prometheus_admin_password",
         "metrics_endpoint",
+        "monitoring_storage_enabled",
+        "monitoring_storage_class",
+        "prometheus_storage",
+        "loki_storage",
+        "tempo_storage",
+        "loki_retention",
+        "monitoring_object_store",
+        "monitoring_object_store_bucket",
+        "monitoring_object_store_region",
+        "monitoring_object_store_endpoint_url",
+        "monitoring_object_store_prefix",
+        "monitoring_object_store_secret",
         "service_dependencies"
     };
     written: dict[str, any] = {};
@@ -384,17 +396,67 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
 
 
 test "a value from another section reaches the kubernetes config" {
-    # admin_username and metrics_endpoint are emitted by the loader from
-    # [scale.admin] and [scale.monitoring], so they exercise the hand-off the
-    # sweep skips.
+    # admin_username, metrics_endpoint and the monitoring storage, request and
+    # bucket settings are emitted by the loader from [scale.admin] and
+    # [scale.monitoring], so they exercise the hand-off the sweep skips.
+    handed: dict[str, any] = {
+        "monitoring_storage_enabled": True,
+        "monitoring_storage_class": "gp3",
+        "prometheus_storage": "30Gi",
+        "loki_storage": "20Gi",
+        "tempo_storage": "2Gi",
+        "loki_retention": "72h",
+        "prometheus_cpu_request": "100m",
+        "prometheus_memory_request": "768Mi",
+        "loki_cpu_request": "50m",
+        "loki_memory_request": "1Gi",
+        "tempo_cpu_request": 0.5,
+        "tempo_memory_request": "256Mi",
+        "monitoring_object_store": "s3",
+        "monitoring_object_store_bucket": "acme-observability",
+        "monitoring_object_store_region": "us-east-2",
+        "monitoring_object_store_endpoint_url": "http://store.svc:8333",
+        "monitoring_object_store_prefix": "team/dev",
+        "monitoring_object_store_secret": "observability-s3"
+    };
     with tempfile.TemporaryDirectory() as project {
         (Path(project) / "jac.toml").write_text(
             '[project]\nname = "admin-app"\nversion = "0.0.1"\n\n'
             '[scale.admin]\nusername = "metrics-admin"\n\n'
             '[scale.monitoring]\nendpoint = "/app-metrics"\n'
+            'storage_enabled = true\nstorage_class = "gp3"\n'
+            'prometheus_storage = "30Gi"\nloki_storage = "20Gi"\n'
+            'tempo_storage = "2Gi"\nloki_retention = "72h"\n'
+            'prometheus_cpu_request = "100m"\nprometheus_memory_request = "768Mi"\n'
+            'loki_cpu_request = "50m"\nloki_memory_request = "1Gi"\n'
+            'tempo_cpu_request = 0.5\ntempo_memory_request = "256Mi"\n'
+            'object_store = "s3"\nobject_store_bucket = "acme-observability"\n'
+            'object_store_region = "us-east-2"\n'
+            'object_store_endpoint_url = "http://store.svc:8333"\n'
+            'object_store_prefix = "team/dev"\n'
+            'object_store_secret = "observability-s3"\n'
         );
         resolved = JacScaleConfig(project_dir=Path(project)).get_kubernetes_config();
         assert resolved["admin_username"] == "metrics-admin";
         assert resolved["metrics_endpoint"] == "/app-metrics";
+        for (key, want) in handed.items() {
+            assert resolved.get(key) == want , (key, resolved.get(key));
+        }
+    }
+    # Left unset they are the declaration's own defaults. The loader restates
+    # them, and a copy that drifted would change what an app that set none of
+    # them is deployed with.
+    with tempfile.TemporaryDirectory() as project {
+        (Path(project) / "jac.toml").write_text(
+            '[project]\nname = "plain-app"\nversion = "0.0.1"\n'
+        );
+        resolved = JacScaleConfig(project_dir=Path(project)).get_kubernetes_config();
+        declared = KubernetesConfig();
+        for key in handed {
+            assert resolved.get(key) == getattr(declared, key) , (
+                key,
+                resolved.get(key)
+            );
+        }
     }
 }

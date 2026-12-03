@@ -68,7 +68,8 @@ obj AnchorRow {
         src_type: str = '',
         dst_type: str = '',
         ancestry: list[str] = [],
-        version: int = 0;
+        version: int = 0,
+        expect_existing: bool = False;
 }
 
 
@@ -99,6 +100,7 @@ obj Store {
     def in_txn -> bool abst;
     def txn_isolation -> (TxnIsolation | None) abst;
     def txn_serial -> int;
+    def park_idle -> None;
     def load_full(ids: list[UUID]) -> dict[UUID, AnchorRow] abst;
     def adjacency(
         node_id: UUID, after: (tuple[int, UUID] | None), limit: int
@@ -173,12 +175,16 @@ obj PgStore(Store) {
     def in_txn -> bool;
     def txn_isolation -> (TxnIsolation | None);
     def txn_serial -> int;
+    def park_idle -> None;
     def load_full(ids: list[UUID]) -> dict[UUID, AnchorRow];
     def adjacency(
         node_id: UUID, after: (tuple[int, UUID] | None), limit: int
     ) -> list[tuple[int, UUID]];
 
     def upsert(rows_in: list[AnchorRow]) -> None;
+    def _anchor_values(batch: list[AnchorRow]) -> tuple[str, dict[str, any]];
+    def _insert_anchors(batch: list[AnchorRow]) -> list[any];
+    def _update_anchors(batch: list[AnchorRow]) -> list[any];
     def retype_edges(ids: list[UUID]) -> None;
     def delete(ids: list[UUID]) -> None;
     def existing(ids: list[UUID]) -> set[UUID];

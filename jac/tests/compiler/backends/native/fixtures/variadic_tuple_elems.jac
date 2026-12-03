@@ -67,6 +67,18 @@ def:pub sorted_int_elements -> bool {
     return len(ys[0]) == 1 and len(ys[1]) == 2 and ys[2][2] == 3 and ys[3][0] == 3;
 }
 
+def:pub joined_and_repeated -> bool {
+    t: tuple[int, int] = (10, 20);
+    n: int = 3;
+    names = ("a", ) + ("b", "c");
+    return list(t + (30, )) == [10, 20, 30]
+        and list(t * 2) == [10, 20, 10, 20]
+        and len(2 * t) == 4
+        and len(t * n) == 6
+        and len(t * -1) == 0
+        and names[2] == "c";
+}
+
 """The fixed-arity form QuakePassion's collision BVH uses stays a tuple."""
 def:pub fixed_pairs_median_split -> bool {
     values = [5.5, -2.0, 9.25, 0.0, 3.5, -7.75];

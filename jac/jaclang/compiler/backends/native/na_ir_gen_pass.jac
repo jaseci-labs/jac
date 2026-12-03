@@ -976,8 +976,13 @@ walker NaIRGenPass(CompilerPass) {
         spread: ir.Value,
         helpers: dict[str, any],
         bind_records: list[dict[str, any]],
-        loc: str
+        loc: str,
+        deferred: (list[tuple[ir.Value, str]] | None) = None
     ) -> ir.Value;
+
+    def _kw_spread_fail(
+        is_error: ir.Value, msg: str, deferred: (list[tuple[ir.Value, str]] | None)
+    ) -> None;
 
     def _kw_spread_value_fits(value_type: ir.Type, slot_type: ir.Type) -> bool;
     def _consume_kw_spreads(
@@ -1114,6 +1119,7 @@ walker NaIRGenPass(CompilerPass) {
 
     def _closure_struct_of(val_type: ir.Type) -> (str | None);
     def _static_fn_closure(closure_name: str, fn: ir.Function) -> ir.Value;
+    def _adapt_closure(val: ir.Value, src_name: str, dst_name: str) -> ir.Value;
     def _fn_identity_struct -> str;
     def _fn_identity_slot(fn: ir.Function) -> (str | None);
     def _fn_value_env(fn: ir.Function) -> (ir.Value | None);
@@ -1339,6 +1345,7 @@ walker NaIRGenPass(CompilerPass) {
         name: str, owner: (uni.Module | None) = None, is_pub: bool = False
     ) -> str;
 
+    def _exports_bare(owner: (uni.Module | None), is_pub: bool) -> bool;
     def _record_export(
         name: str, symbol: str, kind: str, is_pub: bool = False
     ) -> None;
@@ -1538,6 +1545,7 @@ walker NaIRGenPass(CompilerPass) {
     def _box_to_jacval(value: ir.Value) -> ir.Value;
     def _ellipsis_jacval -> (ir.Value | None);
     def _jacval_pointer_tag(pointer_type: ir.Type) -> int;
+    def _reject_any_key(nd: uni.UniNode, key: ir.Value, key_type: ir.Type) -> bool;
     def _unbox_from_jacval(jv: ir.Value, target_type: ir.Type) -> ir.Value;
     def _any_view_target(target_type: ir.Type) -> (tuple[str, str] | None);
     def _typed_container_target(target_type: ir.Type) -> (tuple[str, str, str] | None);
@@ -1788,6 +1796,8 @@ walker NaIRGenPass(CompilerPass) {
         func: ir.Function, local_type: ir.FunctionType
     ) -> ir.Function;
 
+    def _carries_jac_str(fnty: ir.FunctionType) -> bool;
+    def _emit_c_string_entry(body: ir.Function, c_name: str) -> None;
     def _apply_ownership_param_attrs(
         func: ir.Function, params: list[uni.ParamVar], base: int
     ) -> None;
@@ -2432,7 +2442,11 @@ walker NaIRGenPass(CompilerPass) {
     def _class_ctor_params(type_name: str) -> (list[NativeCtorParam] | None);
     def _class_ctor_fn_type(params: list[NativeCtorParam]) -> ir.FunctionType;
     def _is_runtime_class_value(target: (uni.UniNode | None)) -> bool;
-    def _class_value_ctor_bound(target: (uni.UniNode | None)) -> (str | None);
+    def _class_value_ctor_bound(
+        target: (uni.UniNode | None), direct: bool = False
+    ) -> (str | None);
+
+    def _has_kw_spread(nd: uni.FuncCall) -> bool;
     def _codegen_class_value_call(
         nd: uni.FuncCall,
         target: uni.Expr,
@@ -2445,15 +2459,17 @@ walker NaIRGenPass(CompilerPass) {
         args: list[uni.Expr | uni.KWPair],
         params: list[NativeCtorParam],
         bound: str
-    ) -> (tuple[list[tuple[int, uni.Expr]], uni.Expr | None] | None);
+    ) -> (list[tuple[int, uni.Expr]] | None);
 
     def _bind_class_ctor_spread(
         nd: uni.FuncCall,
         mapping: ir.Value,
         params: list[NativeCtorParam],
         values: dict[int, ir.Value],
+        explicit: set[int],
         mask: ir.Value,
-        bound: str
+        bound: str,
+        deferred: list[tuple[ir.Value, str]]
     ) -> (ir.Value | None);
 
     def _class_record_type -> ir.LiteralStructType;
@@ -3566,7 +3582,8 @@ walker NaIRGenPass(CompilerPass) {
         right: ir.Value,
         is_float: bool,
         unsigned: bool = False,
-        key_ret: (TypeBase | None) = None
+        key_ret: (TypeBase | None) = None,
+        tuple_elems: (list[TypeBase] | None) = None
     ) -> (ir.Value | None);
 
     def _int_lt_gt_pair(
@@ -3640,6 +3657,11 @@ walker NaIRGenPass(CompilerPass) {
         left_node: uni.UniNode, right_node: uni.UniNode
     ) -> (TypeBase | None);
 
+    def _tuple_shared_elem_types(
+        left_node: uni.UniNode, right_node: uni.UniNode
+    ) -> (list[TypeBase] | None);
+
+    def _tuple_cmp_shape(ty: ir.Type) -> str;
     def _restore_erased_cmp_operands(
         left: ir.Value, right: ir.Value, ty: (TypeBase | None)
     ) -> tuple[ir.Value, ir.Value];
@@ -3789,6 +3811,7 @@ walker NaIRGenPass(CompilerPass) {
     ) -> None;
 
     def _emit_cstr_hash_fn -> ir.Function;
+    def _jacval_hash_fn -> ir.Function;
     def _is_runtime_class_tuple(t: any) -> bool;
     def _runtime_class_value(expr: (uni.UniNode | None)) -> (ir.Value | None);
     def _runtime_class_arms(

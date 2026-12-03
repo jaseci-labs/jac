@@ -2,6 +2,14 @@ import asyncio;
 import json;
 import uuid;
 
+glob _HOP_BY_HOP_REPLY: dict[str, str] = {
+         "Proxy-Authenticate": "Basic",
+         "Proxy-Connection": "keep-alive",
+         "TE": "trailers",
+         "Trailer": "X-Checksum",
+         "Upgrade": "h2c"
+     };
+
 
 test "ws scheme rewrite: http -> ws" {
     assert _to_ws_scheme("http://127.0.0.1:8001/ws/chat")
@@ -77,7 +85,11 @@ The forwarders used to be exercised against an aiohttp server; the runtime no
 longer depends on aiohttp, so the upstream is the same server jac ships."""
 def _spawn_upstream -> tuple[object, object, str] {
     def echo(request: Request) -> Response {
-        return Response(content=request.body, media_type="application/octet-stream");
+        return Response(
+            content=request.body,
+            media_type="application/octet-stream",
+            headers=_HOP_BY_HOP_REPLY | {"X-Ordinary": "kept"}
+        );
     }
 
     def sse -> any {
@@ -226,6 +238,10 @@ test "raw_forward still buffers for the passthrough path" {
     (status, headers, body_bytes) = result;
     assert status == 200;
     assert body_bytes == b"hello";
+    sent = {k.lower() for k in headers.keys()};
+    assert "x-ordinary" in sent;
+    leaked = sorted(sent & {n.lower() for n in _HOP_BY_HOP_REPLY});
+    assert leaked == [] , f"hop-by-hop headers must not reach the client: {leaked}";
 }
 
 

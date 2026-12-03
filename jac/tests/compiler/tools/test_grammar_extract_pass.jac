@@ -80,37 +80,66 @@ def parse_spec(text: str) -> dict[str, str] {
 }
 
 # ── Unit tests: grammar model and formatting ─────────────────────────────
-test "gtok ebnf" {
-    assert fmt(GTok(name="KW_IF")) == '"if"';
-}
-
-test "gref ebnf" {
-    assert fmt(GRef(name="expression")) == "expression";
-}
-
-test "gseq ebnf" {
-    seq = GSeq(items=[GTok(name="KW_IF"), GRef(name="expression")]);
-    assert fmt(seq) == '"if" expression';
-}
-
-test "galt ebnf" {
-    alt = GAlt(choices=[GRef(name="elif_stmt"), GRef(name="else_stmt")]);
-    assert fmt(alt) == "elif_stmt | else_stmt";
-}
-
-test "gopt ebnf" {
-    opt = GOpt(inner=GRef(name="else_stmt"));
-    assert fmt(opt) == "else_stmt?";
-}
-
-test "gopt alt ebnf" {
-    opt = GOpt(inner=GAlt(choices=[GRef(name="elif_stmt"), GRef(name="else_stmt")]));
-    assert fmt(opt) == "(elif_stmt | else_stmt)?";
-}
-
-test "gstar ebnf" {
-    star = GStar(inner=GSeq(items=[GTok(name="BW_OR"), GRef(name="bitwise_xor")]));
-    assert fmt(star) == '("|" bitwise_xor)*';
+test "each grammar expression formats to its EBNF" {
+    plain = [
+        (GTok(name="KW_IF"), '"if"'),
+        (GRef(name="expression"), "expression"),
+        (GSeq(items=[GTok(name="KW_IF"), GRef(name="expression")]), '"if" expression'),
+        (
+            GAlt(choices=[GRef(name="elif_stmt"), GRef(name="else_stmt")]),
+            "elif_stmt | else_stmt"
+        ),
+        (GOpt(inner=GRef(name="else_stmt")), "else_stmt?"),
+        (
+            GOpt(inner=GAlt(choices=[GRef(name="elif_stmt"), GRef(name="else_stmt")])),
+            "(elif_stmt | else_stmt)?"
+        ),
+        (
+            GStar(inner=GSeq(items=[GTok(name="BW_OR"), GRef(name="bitwise_xor")])),
+            '("|" bitwise_xor)*'
+        ),
+        # an alternation inside a sequence gets parens
+        (
+            GSeq(
+                items=[GTok(name="A"), GAlt(choices=[GTok(name="B"), GTok(name="C")])]
+            ),
+            "A (B | C)"
+        )
+    ];
+    simplified = [
+        (
+            GSeq(items=[GTok(name="A"), GSeq(items=[GTok(name="B"), GTok(name="C")])]),
+            "A B C"
+        ),
+        (GSeq(items=[GTok(name="A")]), "A"),
+        (
+            GAlt(
+                choices=[GTok(name="A"), GAlt(choices=[GTok(name="B"), GTok(name="C")])]
+            ),
+            "A | B | C"
+        ),
+        # a bare choice collapses into its optional or star twin
+        (GAlt(choices=[GTok(name="SEMI"), GOpt(inner=GTok(name="SEMI"))]), '";"?'),
+        (GAlt(choices=[GStar(inner=GTok(name="COMMA")), GTok(name="COMMA")]), '","*'),
+        # no outer optional is hoisted when a star choice exists
+        (
+            GAlt(
+                choices=[GStar(inner=GTok(name="COMMA")), GOpt(inner=GTok(name="SEMI"))]
+            ),
+            '","* | ";"'
+        )
+    ];
+    wrong = [
+        (fmt(e), want)
+        for (e, want) in plain
+        if fmt(e) != want
+    ]
+        + [
+            (fmt(simplify(e)), want)
+            for (e, want) in simplified
+            if fmt(simplify(e)) != want
+        ];
+    assert not wrong , wrong;
 }
 
 test "grammar rule ebnf" {
@@ -127,53 +156,11 @@ test "grammar rule ebnf" {
     assert ebnf == 'bitwise_or ::= bitwise_xor ("|" bitwise_xor)*';
 }
 
-test "alt inside seq gets parens" {
-    seq = GSeq(items=[GTok(name="A"), GAlt(choices=[GTok(name="B"), GTok(name="C")])]);
-    assert fmt(seq) == "A (B | C)";
-}
-
-test "simplify nested seq" {
-    expr = GSeq(items=[GTok(name="A"), GSeq(items=[GTok(name="B"), GTok(name="C")])]);
-    simplified = simplify(expr);
-    assert fmt(simplified) == "A B C";
-}
-
-test "simplify single item seq" {
-    expr = GSeq(items=[GTok(name="A")]);
-    simplified = simplify(expr);
-    assert fmt(simplified) == "A";
-}
-
-test "simplify nested alt" {
-    expr = GAlt(
-        choices=[GTok(name="A"), GAlt(choices=[GTok(name="B"), GTok(name="C")])]
-    );
-    simplified = simplify(expr);
-    assert fmt(simplified) == "A | B | C";
-}
-
 test "equality" {
     assert GTok(name="X") == GTok(name="X");
     assert GRef(name="foo") == GRef(name="foo");
     assert GTok(name="X") != GTok(name="Y");
     assert GTok(name="X") != GRef(name="X");
-}
-
-test "alt collapses bare choice into optional twin" {
-    expr = GAlt(choices=[GTok(name="SEMI"), GOpt(inner=GTok(name="SEMI"))]);
-    assert fmt(simplify(expr)) == '";"?';
-}
-
-test "alt collapses bare choice into star twin" {
-    expr = GAlt(choices=[GStar(inner=GTok(name="COMMA")), GTok(name="COMMA")]);
-    assert fmt(simplify(expr)) == '","*';
-}
-
-test "opt hoist skips outer opt when a star choice exists" {
-    expr = GAlt(
-        choices=[GStar(inner=GTok(name="COMMA")), GOpt(inner=GTok(name="SEMI"))]
-    );
-    assert fmt(simplify(expr)) == '","* | ";"';
 }
 
 # ── Mini-parser fixture: behaviors of interpretation itself ──────────────
@@ -352,86 +339,63 @@ impl Parser.parse_contextual {
 """;
 
 """Compile the mini parser fixture and run extraction on it."""
+glob _MINI_PASS: dict[str, GrammarExtractPass] = {};
+
+"""Every caller only reads the mini parser's extraction, so it is compiled once
+per file."""
 def mini_pass -> GrammarExtractPass {
     import tempfile;
-    with tempfile.TemporaryDirectory() as td {
-        path = os.path.join(td, "mini_parser.jac");
-        with open(path, "w", encoding="utf-8") as f {
-            f.write(MINI_PARSER_SRC);
+    if "pass" not in _MINI_PASS {
+        with tempfile.TemporaryDirectory() as td {
+            path = os.path.join(td, "mini_parser.jac");
+            with open(path, "w", encoding="utf-8") as f {
+                f.write(MINI_PARSER_SRC);
+            }
+            prog = JacProgram();
+            mod = prog.compile(path, no_cgen=True);
+            _MINI_PASS["pass"] = run_pass(GrammarExtractPass, mod, prog);
         }
-        prog = JacProgram();
-        mod = prog.compile(path, no_cgen=True);
-        return run_pass(GrammarExtractPass, mod, prog);
     }
+    return _MINI_PASS["pass"];
 }
 
 def mini_rules -> dict[str, any] {
     return {r.name: r for r in mini_pass().rules};
 }
 
-test "contextual tokens and finally blocks retain their grammar" {
+test "each mini parser rule extracts to its expected grammar" {
     rules = mini_rules();
-    assert fmt(rules["contextual"].body) == '"graph" "{" ";"';
-}
-
-test "or merged match_tok loop emits full token set" {
-    rules = mini_rules();
-    assert fmt(rules["loopy"].body) == '(("." | ".>") NAME)*';
-}
-
-test "or merged match_tok opt emits full token set" {
-    rules = mini_rules();
-    assert fmt(rules["optish"].body) == '(("." | "<.") NAME)?';
-}
-
-test "opaque if else becomes alternation" {
-    rules = mini_rules();
-    assert fmt(rules["choice"].body) == '";" | ","';
-}
-
-test "guard suppressed when child rule consumes it" {
-    rules = mini_rules();
-    assert fmt(rules["outer"].body) == "inner_if | fallback";
-}
-
-test "self recursive guard is kept" {
-    rules = mini_rules();
-    assert fmt(rules["rec"].body) == '"-" rec | leaf';
-}
-
-test "genuinely nullable dispatch keeps its optionality" {
-    rules = mini_rules();
-    assert fmt(rules["marker"].body) == '("own" | "imm")?';
-}
-
-test "none returning dispatcher loses redundant optionality" {
-    rules = mini_rules();
-    assert fmt(rules["marker2"].body) == '"own" | "imm"';
-}
-
-test "ternary with none branch is optional" {
-    rules = mini_rules();
-    assert fmt(rules["maybe"].body) == 'leaf? ";"';
-}
-
-test "mid loop separator break emits optional separator" {
-    rules = mini_rules();
-    assert fmt(rules["listy"].body) == '(leaf ","?)*';
-}
-
-test "exhaustive if else chain is not optional" {
-    rules = mini_rules();
-    assert fmt(rules["either"].body) == '"if" | NAME';
-}
-
-test "guard covered by deep first set is elided" {
-    rules = mini_rules();
-    assert fmt(rules["covered"].body) == 'wrapped ";" | leaf';
-}
-
-test "try parse idiom becomes ordered choice" {
-    rules = mini_rules();
-    assert fmt(rules["trying"].body) == "marker2 | leaf";
+    want = {
+        # contextual tokens and finally blocks keep their grammar
+        "contextual": '"graph" "{" ";"',
+        # an or-merged match_tok emits the full token set
+        "loopy": '(("." | ".>") NAME)*',
+        "optish": '(("." | "<.") NAME)?',
+        # an opaque if/else becomes an alternation
+        "choice": '";" | ","',
+        # a guard is dropped when the child rule consumes it, kept when recursive
+        "outer": "inner_if | fallback",
+        "rec": '"-" rec | leaf',
+        # a nullable dispatch stays optional, a None-returning dispatcher does not
+        "marker": '("own" | "imm")?',
+        "marker2": '"own" | "imm"',
+        # a ternary with a None branch is optional
+        "maybe": 'leaf? ";"',
+        # a separator break mid-loop emits an optional separator
+        "listy": '(leaf ","?)*',
+        # an exhaustive if/else chain is not optional
+        "either": '"if" | NAME',
+        # a guard covered by a deep first set is elided
+        "covered": 'wrapped ";" | leaf',
+        # the try-parse idiom becomes an ordered choice
+        "trying": "marker2 | leaf"
+    };
+    got = {rule: fmt(rules[rule].body) for rule in want};
+    assert got == want , {
+        r: (got[r], want[r])
+        for r in want
+        if got[r] != want[r]
+    };
 }
 
 test "strict diagnostics flag invisible constructs" {
@@ -445,21 +409,29 @@ test "strict diagnostics flag invisible constructs" {
 }
 
 # ── Integration: extract rules from the real parser ──────────────────────
+glob _REAL_PASS: dict[str, GrammarExtractPass] = {};
+
+"""The real parser takes minutes to compile, and every test below only reads
+the extraction, so it is compiled once per file."""
+def real_parser_pass -> GrammarExtractPass {
+    if "pass" not in _REAL_PASS {
+        prog = JacProgram();
+        mod = prog.compile(PARSER_PATH, no_cgen=True);
+        assert not prog.errors_had , f"Compilation errors: {prog.errors_had}";
+        _REAL_PASS["pass"] = run_pass(GrammarExtractPass, mod, prog);
+    }
+    return _REAL_PASS["pass"];
+}
+
 test "rules extracted" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had , f"Compilation errors: {prog.errors_had}";
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     assert len(extracted.rules) > 20 , (
         f"Expected >20 rules, got {len(extracted.rules)}"
     );
 }
 
 test "known rule names" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     rule_names = {r.name for r in extracted.rules};
     expected = {
         "if_stmt",
@@ -477,64 +449,40 @@ test "known rule names" {
     assert len(missing) == 0 , f"Missing rules: {missing}";
 }
 
-test "bitwise or structure" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
-    rule_map = {r.name: r for r in extracted.rules};
-    assert "bitwise_or" in rule_map;
-    ebnf = fmt(rule_map["bitwise_or"].body);
-    assert "bitwise_xor" in ebnf;
-    assert '"|"' in ebnf;
-}
-
-test "if stmt structure" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
-    rule_map = {r.name: r for r in extracted.rules};
-    assert "if_stmt" in rule_map;
-    ebnf = fmt(rule_map["if_stmt"].body);
-    assert '"if"' in ebnf;
-    assert "expression" in ebnf;
-    assert '"{"' in ebnf;
-    assert '"}"' in ebnf;
-}
-
-test "while stmt structure" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
-    rule_map = {r.name: r for r in extracted.rules};
-    assert "while_stmt" in rule_map;
-    ebnf = fmt(rule_map["while_stmt"].body);
-    assert '"while"' in ebnf;
-    assert "expression" in ebnf;
-}
-
-test "forever stmt structure" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
-    rule_map = {r.name: r for r in extracted.rules};
-    assert "forever_stmt" in rule_map;
-    ebnf = fmt(rule_map["forever_stmt"].body);
-    assert '"forever"' in ebnf;
-    assert "code_block_stmts" in ebnf;
-    # forever has no condition and no else clause
-    assert "expression" not in ebnf;
-    assert "else_stmt" not in ebnf;
+test "each real parser rule has its expected structure" {
+    rule_map = {r.name: r for r in real_parser_pass().rules};
+    # rule: (text its EBNF must contain, text it must not contain)
+    want = {
+        "bitwise_or": (["bitwise_xor", '"|"'], []),
+        "if_stmt": (['"if"', "expression", '"{"', '"}"'], []),
+        "while_stmt": (['"while"', "expression"], []),
+        # forever has no condition and no else clause
+        "forever_stmt": (['"forever"', "code_block_stmts"], ["expression", "else_stmt"])
+    };
+    off: dict[str, list[str]] = {};
+    for (rule, (must, must_not)) in want.items() {
+        ebnf = fmt(rule_map[rule].body) if rule in rule_map else "";
+        bad = [
+            f"missing {s}"
+            for s in must
+            if s not in ebnf
+        ];
+        bad.extend(
+            [
+                f"unexpected {s}"
+                for s in must_not
+                if s in ebnf
+            ]
+        );
+        if bad {
+            off[rule] = bad;
+        }
+    }
+    assert not off , off;
 }
 
 test "ebnf output nonempty" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     ebnf = extracted.emit_ebnf();
     assert len(ebnf) > 100;
     assert "::=" in ebnf;
@@ -548,10 +496,7 @@ test "ebnf output nonempty" {
 }
 
 test "no duplicate rules" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     names = [r.name for r in extracted.rules];
     assert len(names) == len(set(names)) , (
         f"Duplicate rules: {[
@@ -563,10 +508,7 @@ test "no duplicate rules" {
 }
 
 test "rules reference valid names" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     rule_names = {r.name for r in extracted.rules};
 
     def collect_refs(expr: object) -> set[str] {
@@ -599,10 +541,7 @@ test "rules reference valid names" {
 glob STRICT_FINDING_BUDGET = 37;
 
 test "strict finding budget" {
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
     count = len(extracted.diagnostics);
     assert count <= STRICT_FINDING_BUDGET , (
         f"grammar strict findings grew to {count} (budget {STRICT_FINDING_BUDGET}).\n"
@@ -628,10 +567,7 @@ test "grammar matches spec" {
     if not spec_path.exists() {
         return;
     }
-    prog = JacProgram();
-    mod = prog.compile(PARSER_PATH, no_cgen=True);
-    assert not prog.errors_had;
-    extracted = run_pass(GrammarExtractPass, mod, prog);
+    extracted = real_parser_pass();
 
     spec_rules = parse_spec(spec_path.read_text());
     current_rules = parse_spec(extracted.emit_ebnf());

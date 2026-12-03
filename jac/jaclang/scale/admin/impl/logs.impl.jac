@@ -1,3 +1,4 @@
+import calendar;
 import os;
 import json as json_module;
 import logging;
@@ -52,6 +53,29 @@ async def _loki_request(path: str, params: dict[str, str]) -> dict[str, any];
 
 def _flatten_loki_response(
     payload: dict[str, any], ascending: bool = True
+) -> list[dict[str, any]];
+
+
+async def _fetch_log_lines(
+    service: str,
+    level: str,
+    search: str,
+    trace_id: str,
+    start_ns: int,
+    end_ns: int,
+    limit: int,
+    ascending: bool
+) -> tuple[list[dict[str, any]], str];
+
+
+def _pod_log_lines(
+    text: str,
+    labels: dict[str, str],
+    start_ns: int,
+    end_ns: int,
+    level: str,
+    search: str,
+    trace_id: str
 ) -> list[dict[str, any]];
 
 
@@ -132,18 +156,17 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
         }
 
         namespace = _app_namespace();
-        logql = _build_logql(namespace, service, level, search, trace);
 
         try {
-            payload = await _loki_request(
-                "/loki/api/v1/query_range",
-                {
-                    "query": logql,
-                    "limit": str(limit),
-                    "start": str(start_ns),
-                    "end": str(end_ns),
-                    "direction": "backward"
-                }
+            (lines, logql) = await _fetch_log_lines(
+                service=service,
+                level=level,
+                search=search,
+                trace_id=trace,
+                start_ns=start_ns,
+                end_ns=end_ns,
+                limit=limit,
+                ascending=False
             );
         } except ConnectionError as e {
             logger.warning(f"Loki query failed: {e}");
@@ -155,8 +178,6 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
                 }
             );
         }
-
-        lines = _flatten_loki_response(payload, ascending=False);
 
         next_before = None;
         if len(lines) >= limit and lines {
@@ -202,19 +223,17 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
 
         now_ns = int(time.time() * 1_000_000_000);
         start_ns = now_ns - (24 * 3600 * 1_000_000_000);
-        namespace = _app_namespace();
-        logql = _build_logql(namespace, "", "", "", trace_id);
 
         try {
-            payload = await _loki_request(
-                "/loki/api/v1/query_range",
-                {
-                    "query": logql,
-                    "limit": "500",
-                    "start": str(start_ns),
-                    "end": str(now_ns),
-                    "direction": "forward"
-                }
+            (lines, _) = await _fetch_log_lines(
+                service="",
+                level="",
+                search="",
+                trace_id=trace_id,
+                start_ns=start_ns,
+                end_ns=now_ns,
+                limit=500,
+                ascending=True
             );
         } except ConnectionError as e {
             logger.warning(f"Loki trace query failed: {e}");
@@ -227,7 +246,6 @@ impl JacAPIServerLogs.register_logs_endpoints -> None {
             );
         }
 
-        lines = _flatten_loki_response(payload);
         services_touched = sorted(
             {
                 line["service"]
@@ -426,8 +444,9 @@ impl _build_logql(
     }
     if trace_id {
         escaped_tid = trace_id.replace("\\", "\\\\").replace('"', '\\"');
+        short = escaped_tid.split("-")[0];
         pipeline.append(
-            f'|~ "trace_id\\":\\"{escaped_tid}|\\\\[trace={escaped_tid[:8]}\\\\]"'
+            f'|~ "trace_id\\":\\\\s*\\"{escaped_tid}|\\\\[trace={short}\\\\]"'
         );
     }
     if search {
@@ -446,7 +465,9 @@ impl _loki_request(path: str, params: dict[str, str]) -> dict[str, any] {
     base = _loki_base_url();
     url = f"{base}{path}";
     try {
-        response = await arequest("GET", url, params=params, timeout=8.0);
+        response = await arequest(
+            "GET", url, params=params, timeout=8.0, keep_alive=True
+        );
     } except ClientConnectionError as e {
         raise ConnectionError(f"Loki request failed at {url}: {e}");
     }
@@ -478,5 +499,68 @@ impl _flatten_loki_response(
     }
 
     out.sort(key=lambda (line) { line.get("ts_ns", ""); }, reverse=not ascending);
+    return out;
+}
+
+
+impl _fetch_log_lines(
+    service: str,
+    level: str,
+    search: str,
+    trace_id: str,
+    start_ns: int,
+    end_ns: int,
+    limit: int,
+    ascending: bool
+) -> tuple[list[dict[str, any]], str] {
+    logql = _build_logql(_app_namespace(), service, level, search, trace_id);
+    payload = await _loki_request(
+        "/loki/api/v1/query_range",
+        {
+            "query": logql,
+            "limit": str(limit),
+            "start": str(start_ns),
+            "end": str(end_ns),
+            "direction": "forward" if ascending else "backward"
+        }
+    );
+    return (_flatten_loki_response(payload, ascending=ascending), logql);
+}
+
+
+impl _pod_log_lines(
+    text: str,
+    labels: dict[str, str],
+    start_ns: int,
+    end_ns: int,
+    level: str,
+    search: str,
+    trace_id: str
+) -> list[dict[str, any]] {
+    out: list[dict[str, any]] = [];
+    trace_short = trace_id.split("-")[0];
+    for raw in text.split("\n") {
+        (stamp, _, body) = raw.partition(" ");
+        (head, _, frac) = stamp.rstrip("Z").partition(".");
+        try {
+            ts_ns = calendar.timegm(time.strptime(head, "%Y-%m-%dT%H:%M:%S"))
+                * 1_000_000_000
+                + int((frac + "000000000")[:9]);
+        } except ValueError {
+            continue;
+        }
+        if not (start_ns <= ts_ns <= end_ns)
+            or (level and level.upper() not in body)
+            or (search and search not in body) {
+            continue;
+        }
+        line = _parse_log_body(body, labels, str(ts_ns));
+        if trace_short
+            and f"[trace={trace_short}]" not in body
+            and str(line["trace_id"] or "").split("-")[0] != trace_short {
+            continue;
+        }
+        out.append(line);
+    }
     return out;
 }
