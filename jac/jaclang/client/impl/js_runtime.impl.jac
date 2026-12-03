@@ -115,13 +115,14 @@ impl run_pm(
     capture: bool = False,
     release_age: (tuple[float, list[str]] | None) = None
 ) -> tuple[int, str] {
-    import subprocess;
     runtime = js_runtime_path();
     bunfig = os.path.join(cwd, "bunfig.toml");
     excludes: list[str] = [];
+    timeout: (float | None) = None;
     if args and args[0] in ("install", "add") {
         (days, excludes) = release_age or release_age_settings(_project_npm(cwd));
         args = [args[0], f"--minimum-release-age={int(days * 86400)}"] + list(args[1:]);
+        timeout = INSTALL_TIMEOUT_SECONDS;
     }
     owns_bunfig = False;
     if excludes {
@@ -137,19 +138,62 @@ impl run_pm(
         }
     }
     try {
-        result = subprocess.run(
-            [runtime] + list(args), cwd=cwd, text=True, capture_output=capture
-        );
+        for _ in range(2) {
+            (returncode, output) = _run_bun(
+                [runtime] + list(args), cwd, capture, timeout
+            );
+            if returncode is not None {
+                return (returncode, output);
+            }
+        }
     } finally {
         if owns_bunfig {
             os.remove(bunfig);
         }
     }
+    message = f"bun {args[0]} timed out twice after {timeout}s";
     if not capture {
-        return (result.returncode, "");
+        console.error(message);
     }
-    return (
-        result.returncode,
-        (getattr(result, "stderr", "") or "") + (getattr(result, "stdout", "") or "")
+    return (1, message);
+}
+
+impl _run_bun(
+    cmd: list[str], cwd: str, capture: bool, timeout: (float | None)
+) -> tuple[(int | None), str] {
+    import subprocess;
+    pipe = subprocess.PIPE if capture else None;
+    windows = platform.system() == "Windows";
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        text=True,
+        stdout=pipe,
+        stderr=pipe,
+        start_new_session=not windows,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0
     );
+    try {
+        (out, err) = proc.communicate(timeout=timeout);
+    } except BaseException as e {
+        _kill_group(proc.pid);
+        proc.communicate();
+        if isinstance(e, subprocess.TimeoutExpired) {
+            return (None, "");
+        }
+        raise;
+    }
+    return (proc.returncode, (err or "") + (out or ""));
+}
+
+impl _kill_group(pid: int) {
+    import signal;
+    import subprocess;
+    if platform.system() == "Windows" {
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True);
+        return;
+    }
+    try {
+        os.killpg(pid, signal.Signals.SIGKILL);
+    } except ProcessLookupError {}
 }
