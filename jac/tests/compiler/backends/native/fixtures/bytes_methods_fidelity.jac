@@ -70,6 +70,11 @@ with entry {
         translated(b"abc", None, b"b")
     );
     print(translated(b"abc", b"x", b""), translated(b"\x00a\xff", None, b"\xff"));
+    print(
+        b"xaxbx".translate(None, b"x").hex(),
+        b"a\x00".translate(None, delete=bytes(1)).hex()
+    );
+    print(b" a ".strip(None).hex(), shown(b" a b ".split(None)));
     print(unhex_error("abc"));
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));

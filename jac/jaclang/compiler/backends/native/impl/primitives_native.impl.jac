@@ -2264,6 +2264,11 @@ impl NativeBytesEmitter._optional_bytes(
     if arg.type == target.type {
         return (arg, b.icmp_unsigned("!=", arg, null, name="bytes.arg.given"));
     }
+    if isinstance(arg, ir.Constant)
+        and arg.constant is None
+        and isinstance(arg.type, ir.PointerType) {
+        return (null, ir.Constant(ir.IntType(1), 0));
+    }
     if ctx.pass_ref._opt_payload_of(arg.type) != target.type {
         return None;
     }
@@ -2654,9 +2659,13 @@ impl NativeBytesEmitter.emit_translate(
         delete = chosen;
         has_delete = ir.Constant(ir.IntType(1), 1);
     }
-    return self._kernel_call(
+    result = self._kernel_call(
         ctx, "jac_bytes_translate", [target, table, has_table, delete, has_delete]
     );
+    if "delete" in kwargs {
+        ctx.pass_ref._release_owned_args([delete], op="bytes_translate_delete");
+    }
+    return result;
 }
 
 impl NativeBytesEmitter.emit_maketrans(
