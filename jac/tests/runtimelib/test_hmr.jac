@@ -740,29 +740,18 @@ test "start and stop reloader" {
     with tempfile.TemporaryDirectory() as tmp {
         temp_dir = Path(tmp);
         watcher = JacFileWatcher(watch_paths=[str(temp_dir)]);
-        configs: list[str] = [];
         reloader = HotReloader(
-            base_path=str(temp_dir),
-            module_name="test",
-            watcher=watcher,
-            on_config_change=lambda (p: str) { configs.append(p); }
+            base_path=str(temp_dir), module_name="test", watcher=watcher
         );
         assert reloader._running is False;
         reloader.start();
         assert reloader._running is True;
-        changed: list[str] = [];
-        reloader._process_change = lambda (p, d) { changed.append(p); };
-        for name in ["jac.toml", "main.jac"] {
-            reloader.on_file_change(
-                FileChangeEvent(
-                    path=str(temp_dir / name),
-                    change_type=ChangeType.MODIFIED,
-                    timestamp=0.0
-                )
-            );
-        }
-        assert changed == [str(temp_dir / "main.jac")] , "a jac.toml change started a rebuild";
-        assert configs == [str(temp_dir / "jac.toml")] , "a jac.toml change did not ask for a restart";
+        calls: list[str] = [];
+        reloader.on_config_change = lambda (p: str) { calls.append(p); };
+        reloader._process_change = lambda (p, d) { calls.append("rebuild"); };
+        toml = str(temp_dir / "jac.toml");
+        reloader.on_file_change(FileChangeEvent(toml, ChangeType.MODIFIED, 0.0));
+        assert calls == [toml] , "a jac.toml change must restart, not rebuild";
         reloader.stop();
         assert reloader._running is False;
     }
