@@ -593,6 +593,17 @@ impl jac_int_parse(text: str, base: int) -> int {
     return -value if neg else value;
 }
 
+impl jac_bytes_ord(data: bytes) -> int {
+    if len(data) != 1 {
+        raise TypeError(
+            "ord() expected a character, but string of length "
+                + str(len(data))
+                + " found"
+        );
+    }
+    return data[0];
+}
+
 impl jac_bytes_hex(data: bytes) -> str {
     digits = "0123456789abcdef";
     out = "";

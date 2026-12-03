@@ -56,6 +56,9 @@ test "bytes_ops: every bytes operation returns its CPython value" {
             "from_bytes_le": 256,
             "from_bytes_be": 1,
             "to_bytes_roundtrip": 258,
+            "ord_low_byte": 65,
+            "ord_high_byte": 255,
+            "ord_wrong_length": 1,
             "empty_len": 0,
             # concatenation and the bytes()/bytearray() constructors
             "concat_len": 2,
