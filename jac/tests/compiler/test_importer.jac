@@ -855,7 +855,7 @@ test "a facade stub knits star imports with overloads in every process" {
     }
 }
 
-test "get_bytecode busts in-memory hub when .impl.jac changes" {
+test "get_bytecode busts in-memory hub when an annex changes" {
     # Regression: in a persistent process, editing a .impl.jac annex left a
     # stale in-memory module in mod.hub; get_bytecode returned it with no
     # freshness check. Cold runs were fine (disk cache busts via modkey).
@@ -925,6 +925,25 @@ test "get_bytecode busts in-memory hub when .impl.jac changes" {
         write_body(40);
         hub.install(key, same);
         assert not hub.is_fresh(key) , "a reinstall hid an edit";
+        # The stamp must cover every annex the disk key hashes, or the old
+        # module is served and cached under the new key (#11049).
+        for annex in ["mod.test.jac", "mod.style.css"] {
+            path = os.path.join(d, annex);
+            for action in ["created", "edited", "deleted"] {
+                hub = JacProgram().hub;
+                hub.stamp(key);
+                if action == "deleted" {
+                    os.remove(path);
+                } else {
+                    with open(path, "a") as f {
+                        f.write("/* " + action + " */\n");
+                    }
+                }
+                assert not hub.is_fresh(key) , (
+                    annex + " " + action + " after the stamp went unseen"
+                );
+            }
+        }
     }
 }
 

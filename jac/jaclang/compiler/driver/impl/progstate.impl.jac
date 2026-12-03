@@ -1,5 +1,13 @@
 impl ModuleHub.signature(resolved_path: str) -> tuple[tuple[str, int, int, int], ...] {
-    files = [resolved_path, *sorted(active_host().annex_files(resolved_path))];
+    files = [
+        resolved_path,
+        *sorted(active_host().annex_files(resolved_path)),
+        *sorted(active_host().annex_files(resolved_path, ".test.jac"))
+    ];
+    style = style_annex_of(resolved_path);
+    if style is not None {
+        files.append(style);
+    }
     wiring = active_host().wiring_file(resolved_path);
     if wiring is not None {
         files.append(wiring);

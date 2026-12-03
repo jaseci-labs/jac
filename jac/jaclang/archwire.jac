@@ -6832,7 +6832,9 @@ graph import compiler {
         tools.unparse_pass { Kid, Role },
     ]
     frontend.source_layout ++> [
-        backends.es.scoped_styles | driver.jir._related_files { style_annex_of },
+        backends.es.scoped_styles
+            | driver.jir._related_files
+            | driver.progstate.ModuleHub.signature { style_annex_of },
         driver.annex_discovery { LayoutTables, annex_files_of, base_file_of },
     ]
     frontend.srcloc ++> [
