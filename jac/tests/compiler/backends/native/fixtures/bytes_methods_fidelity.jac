@@ -92,6 +92,16 @@ def split_named(data: bytes) -> str {
         + shown(data.split(b",", maxsplit=1));
 }
 
+def parted(data: bytes, sep: bytes) -> str {
+    try {
+        (head, found, tail) = data.partition(sep);
+        last = data.rpartition(sep);
+        return shown([head, found, tail]) + " " + shown([last[0], last[1], last[2]]);
+    } except ValueError as err {
+        return str(err);
+    }
+}
+
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
@@ -140,6 +150,8 @@ with entry {
         shown(b"a\r\nb".splitlines(True)),
         shown(b"x\ny".splitlines(keepends=True))
     );
+    print(parted(b"a,b,c", b","), parted(b"abc", b","), parted(b",ab,", b","));
+    print(parted(b"a::b::c", b"::"), parted(b"ab", b""));
 }
 
 glob empty: list[bytes] = [];

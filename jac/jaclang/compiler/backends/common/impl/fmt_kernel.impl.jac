@@ -964,3 +964,19 @@ impl jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes {
     }
     return bytes(out);
 }
+
+impl jac_bytes_partition(
+    data: bytes, sep: bytes, from_right: bool
+) -> tuple[bytes, bytes, bytes] {
+    if len(sep) == 0 {
+        raise ValueError("empty separator");
+    }
+    at = data.rfind(sep) if from_right else data.find(sep);
+    if at < 0 {
+        if from_right {
+            return (b"", b"", data);
+        }
+        return (data, b"", b"");
+    }
+    return (data[:at], sep, data[at + len(sep):]);
+}
