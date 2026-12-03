@@ -44,6 +44,12 @@ with entry {
     print(len(back), back[0], back[1], back[2], back[3]);
     print(unhex_error("0g"));
     print(unhex_error("abc"));
+    print(
+        b"hELLO wORLD\xe9".capitalize().hex(),
+        b"".capitalize().hex(),
+        b"1aB".capitalize().hex()
+    );
+    print(b"they're bill's a1b\xe9x".title().hex(), b"Hi wORLD\xc9".swapcase().hex());
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
@@ -52,6 +58,7 @@ with entry {
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

@@ -651,6 +651,44 @@ impl jac_bytes_lower(data: bytes) -> bytes {
     return bytes(out);
 }
 
+impl jac_bytes_capitalize(data: bytes) -> bytes {
+    out = bytearray(jac_bytes_upper(data[:1]));
+    out.extend(jac_bytes_lower(data[1:]));
+    return bytes(out);
+}
+
+impl jac_bytes_title(data: bytes) -> bytes {
+    out = bytearray();
+    prev_cased = False;
+    for v in data {
+        if v >= 97 and v <= 122 {
+            out.append(v if prev_cased else v - 32);
+            prev_cased = True;
+        } elif v >= 65 and v <= 90 {
+            out.append(v + 32 if prev_cased else v);
+            prev_cased = True;
+        } else {
+            out.append(v);
+            prev_cased = False;
+        }
+    }
+    return bytes(out);
+}
+
+impl jac_bytes_swapcase(data: bytes) -> bytes {
+    out = bytearray();
+    for v in data {
+        if v >= 97 and v <= 122 {
+            out.append(v - 32);
+        } elif v >= 65 and v <= 90 {
+            out.append(v + 32);
+        } else {
+            out.append(v);
+        }
+    }
+    return bytes(out);
+}
+
 impl jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> bytes {
     start = 0;
     end = len(data);

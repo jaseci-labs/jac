@@ -61,6 +61,12 @@ def jac_bytes_upper(data: bytes) -> bytes;
 
 def jac_bytes_lower(data: bytes) -> bytes;
 
+def jac_bytes_capitalize(data: bytes) -> bytes;
+
+def jac_bytes_title(data: bytes) -> bytes;
+
+def jac_bytes_swapcase(data: bytes) -> bytes;
+
 def jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> bytes;
 
 def _jac_bytes_split_ws(data: bytes, maxsplit: int) -> list[bytes];

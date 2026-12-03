@@ -2516,7 +2516,10 @@ impl NativeBytesEmitter.emit_rpartition(
 impl NativeBytesEmitter.emit_capitalize(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_capitalize", [target]);
 }
 
 impl NativeBytesEmitter.emit_lower(
@@ -2540,13 +2543,19 @@ impl NativeBytesEmitter.emit_upper(
 impl NativeBytesEmitter.emit_title(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_title", [target]);
 }
 
 impl NativeBytesEmitter.emit_swapcase(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_swapcase", [target]);
 }
 
 impl NativeBytesEmitter.emit_isalnum(
