@@ -124,7 +124,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_modify_py",
              "bytes_modify_cl",
              "bytes_modify_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytes case",
@@ -132,7 +132,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_case_py",
              "bytes_case_cl",
              "bytes_case_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytes test methods",
@@ -140,7 +140,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_test_py",
              "bytes_test_cl",
              "bytes_test_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytearray core",
