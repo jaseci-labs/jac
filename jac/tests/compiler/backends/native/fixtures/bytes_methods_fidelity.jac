@@ -17,6 +17,14 @@ def unhex_error(text: str) -> str {
     return "no error";
 }
 
+def expanded(data: bytes) -> str {
+    return data.expandtabs(4).hex()
+        + " "
+        + data.expandtabs().hex()
+        + " "
+        + data.expandtabs(0).hex();
+}
+
 def shown(parts: list[bytes]) -> str {
     out = "";
     for part in parts {
@@ -40,6 +48,8 @@ def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
+    print(expanded(b"a\tbc\td\n\tx\r\ty"), b"a\tb".expandtabs(tabsize=3).hex());
+    print(b"a\tb".expandtabs(-1).hex());
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
     print(unhex_error("0g"));
@@ -52,6 +62,7 @@ with entry {
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

@@ -53,6 +53,8 @@ def jac_int_parse(text: str, base: int) -> int;
 
 def jac_bytes_hex(data: bytes) -> str;
 
+def jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes;
+
 def jac_bytes_fromhex(text: str) -> bytes;
 
 def _jac_bytes_is_space(v: int) -> bool;
