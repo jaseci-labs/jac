@@ -59,6 +59,10 @@ with entry {
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
     print(padded(b"ab", 5, b"*"), padded(b"abc", 6, b"*"), padded(b"abc", 2, b"*"));
+    print(
+        padded(b"ab", -9223372036854775807 - 1, b"*"),
+        b"-4".zfill(-9223372036854775807 - 1).hex()
+    );
     print(padded(b"ab", 5, b"**"), b"ab".center(5).hex(), b"ab".ljust(4).hex());
     print(
         b"-42".zfill(6).hex(),

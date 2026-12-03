@@ -641,10 +641,10 @@ impl jac_bytes_pad(
                 + str(len(fill))
         );
     }
-    pad = width - len(data);
-    if pad <= 0 {
+    if width <= len(data) {
         return data;
     }
+    pad = width - len(data);
     byte = fill if has_fill else b" ";
     left = 0;
     if which == 1 {
@@ -660,10 +660,10 @@ impl jac_bytes_pad(
 }
 
 impl jac_bytes_zfill(data: bytes, width: int) -> bytes {
-    pad = width - len(data);
-    if pad <= 0 {
+    if width <= len(data) {
         return data;
     }
+    pad = width - len(data);
     out = bytearray();
     start = 0;
     if len(data) > 0 and (data[0] == 43 or data[0] == 45) {
