@@ -262,12 +262,12 @@ impl KubernetesTargetBase.get_status(app_name: str) -> ResourceStatusInfo {
 
 impl KubernetesTargetBase.scale(app_name: str, replicas: int) {
     self._assert_own_app(app_name);
-    member: str = k8s_safe_name(app_name);
     if self.logger {
-        self.logger.info(f"Scaling '{member}' to {replicas} replicas");
+        self.logger.info(f"Scaling application '{app_name}' to {replicas} replicas");
     }
 
     try {
+        member: str = k8s_safe_name(app_name);
         self._load_cluster_config();
         apps_v1 = client.AppsV1Api();
         namespace = self.k8s_config.namespace;
@@ -276,14 +276,26 @@ impl KubernetesTargetBase.scale(app_name: str, replicas: int) {
         labels: list[str] = [
             str((d.metadata.labels or {}).get("app", "")) for d in fleet
         ];
-        if member not in labels {
+        matches: list[any] = [
+            d
+            for d in fleet
+            if (d.metadata.labels or {}).get("app") == member
+        ];
+        if not matches {
             raise ValueError(
                 f"'{app_name}' has no fleet member '{member}' in namespace "
                 f"'{namespace}'; its members are {sorted(labels)}"
             );
         }
+        if len(matches) > 1 {
+            names = sorted([str(d.metadata.name) for d in matches]);
+            raise ValueError(
+                f"'{member}' labels more than one Deployment in '{namespace}': "
+                f"{names}. Another app may own one of them, so none was scaled"
+            );
+        }
         apps_v1.patch_namespaced_deployment(
-            name=fleet[labels.index(member)].metadata.name,
+            name=matches[0].metadata.name,
             namespace=namespace,
             body={"spec": {"replicas": replicas}}
         );
