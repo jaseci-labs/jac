@@ -24,9 +24,7 @@ impl _inventory(`root: any, inputs: bool = False) -> dict[str, str] {
     return result;
 }
 
-impl _client_inventory(
-    `root: str, dirs: list[str], files: list[str]
-) -> dict[str, str] {
+impl _client_inventory(`root: str, dirs: list[str]) -> dict[str, str] {
     result: dict[str, str] = {};
     def take(path: str) {
         if os.path.isfile(path) {
@@ -49,9 +47,6 @@ impl _client_inventory(
                 take(os.path.join(current, name));
             }
         }
-    }
-    for path in files {
-        take(path);
     }
     return result;
 }
@@ -649,8 +644,7 @@ impl _prepare_revision(
             `entry
         );
     }
-    client_files: list[str] = list(held.get('client_files') or []);
-    inventory = _client_inventory(`root, client_dirs, client_files)
+    inventory = _client_inventory(`root, client_dirs)
         if client
         else _inventory(inventory_root, inputs=True);
     key = (
@@ -681,7 +675,9 @@ impl _prepare_revision(
             and all(
                 (ct_dep_digest(path, with_annexes=True) == digest)
                 for (path, digest) in (
-                    candidate['dependencies'] | candidate['client_modules']
+                    candidate['dependencies']
+                    | candidate['client_modules']
+                    | candidate['client_files']
                 ).items()
             ) {
             record = candidate;
@@ -853,31 +849,22 @@ impl _prepare_revision(
             'Sources changed during preparation; retry with the new revision.'
         );
     }
-    read: dict[str, str] = {};
+    client_files: dict[str, str] = {};
     client_modules: dict[str, str] = {};
     if revision.client_compiler is not None {
-        read = dict(revision.client_compiler.jac_client_compiler.input_files);
+        client_files = dict(revision.client_compiler.jac_client_compiler.input_files);
         client_modules = dict(
             revision.client_compiler.jac_client_compiler.client_modules
         );
-        client_files = sorted(read);
     }
-    current = _client_inventory(`root, client_dirs, client_files)
+    current = _client_inventory(`root, client_dirs)
         if client
         else _inventory(inventory_root, inputs=True);
-
-    seen = dict(current);
-    for path in inventory {
-        if path not in seen and os.path.isfile(path) {
-            seen[path] = compute_content_sha256(path);
-        }
-    }
     if (not client and current != inventory)
-        or any(seen.get(path) != digest for (path, digest) in inventory.items())
-        or any(current.get(path, '') != digest for (path, digest) in read.items())
+        or any(current.get(path) != digest for (path, digest) in inventory.items())
         or any(
             ct_dep_digest(path, with_annexes=True) != digest
-            for (path, digest) in client_modules.items()
+            for (path, digest) in (client_modules | client_files).items()
         ) {
         raise SourcesChanged(
             'Sources changed during preparation; retry with the new revision.'
