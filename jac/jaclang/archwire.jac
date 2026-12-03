@@ -3521,6 +3521,7 @@ graph import {
             | scale.server.jobs_ext
             | scale.server.sso_ext
             | scale.server.webhook_ext
+            | scale.shared.utils
             | scale.sso.sso_auth
             | scale.webhook.webhook { Meta, TransportResponse },
         scale.tests.server.test_firebase_auth_sso { TransportResponse },
@@ -14483,9 +14484,12 @@ graph import scale {
         Operations,
         Platforms
     }
-    shared.utils ++> server.sso_ext | sso.sso_auth | tests.server.test_sso {
-        is_safe_loopback_redirect
-    }
+    shared.utils ++> [
+        server.jobs_ext | server.webhook_ext { _fail },
+        server.sso_ext | sso.sso_auth | tests.server.test_sso {
+            is_safe_loopback_redirect
+        },
+    ]
     sso.apple ++> tests.server.test_oauth_providers | tests.server.test_sso {
         AppleSSOProvider
     }
