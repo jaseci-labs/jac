@@ -2716,7 +2716,11 @@ graph import {
             SurfaceEntry
         },
         compiler.frontend.codeinfo { SurfaceEntry, module_source, qualified_name },
-        server.endpoint_contract.check_endpoint_contract { module_source },
+        server.endpoint_contract.check_endpoint_contract {
+            declared_name,
+            module_source
+        },
+        server.server.ModuleIntrospector.target { declared_name },
     ]
     runtime.surface --> [
         compiler.driver.application.build_manifest { module_source, qualified_name },

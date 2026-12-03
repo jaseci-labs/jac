@@ -406,7 +406,7 @@ impl function_callback(
             return _unavailable('Function', func_name);
         }
         mismatch = check_endpoint_contract(
-            request, func_obj, "func", func_name.rsplit('.', 1)[-1], consumer_app()
+            request, func_obj, "func", func_name, consumer_app()
         );
         if mismatch is not None {
             return mismatch;
@@ -472,12 +472,8 @@ impl register_function_endpoints(server: JacAPIServer) {
         default_path = f"/function/{func_name}";
         module_path = f"/function/{rec.qualified or func_name}";
         paths = {declared or default_path};
-        if declared in ('', default_path) {
-            if (method, module_path) in claimed and module_path != declared {
-                paths.discard(module_path);
-            } else {
-                paths.add(module_path);
-            }
+        if declared in ('', default_path) and (method, module_path) not in claimed {
+            paths.add(module_path);
         }
         raw_body: bool = restspec is not None and not restspec.envelope;
         raw_media: (str | None) = (

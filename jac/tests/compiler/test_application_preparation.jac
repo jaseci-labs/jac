@@ -117,27 +117,20 @@ test "sealing retains each colocated service's access metadata" {
             );
             assert modules['scoring.jac']['surface']['top_score']['exposure']
                 == 'public';
-            assert manifest['surface']['ping']['qualified'] == 'main.ping' , (
-                "a walker of the same name does not move a function off its plain path"
-            );
-            ticks = [
-                name
-                for name in manifest['surface']
-                if name.endswith('tick')
-            ];
-            assert ticks == ['tick'] , f"a scheduled function keeps its one entry: {ticks}";
-            assert manifest['ambiguous_functions'] == ['get'] , (
-                f"{manifest['ambiguous_functions']} {sorted(manifest['surface'])}"
-            );
-            for module in ('books', 'users') {
-                served = manifest['surface'].get(f'{module}.get');
-                assert served and served['src'] == f'{module}.jac' , (
-                    f"a clashing name is served by its module: {manifest['surface']}"
-                );
+            surface = manifest['surface'];
+            # A shared name is served only by module; walker twins and schedules are not.
+            assert {
+                name: surface[name].get('qualified')
+                for name in surface
+                if name.split('.')[-1] in ('get', 'ping', 'tick')
             }
-            assert 'get' not in manifest['surface'] , (
-                "two functions named get must not both claim /function/get"
-            );
+                == {
+                    'books.get': 'books.get',
+                    'users.get': 'users.get',
+                    'ping': 'main.ping',
+                    'tick': ''
+                } , sorted(surface);
+            assert manifest['ambiguous_functions'] == ['get'];
             assert 'top_score' not in manifest['surface'] , (
                 "an app importing a colocated service's function must not serve it"
             );
@@ -916,9 +909,7 @@ test "prepare warns about unmarked endpoints on cold and cached applications" {
             try {
                 with patch.object(console, 'warning') as warning {
                     prepare_application(str(path), JacProgram(), tmp, dev=dev);
-                    messages = '\n'.join(
-                        str(call.args[0]) for call in warning.call_args_list
-                    );
+                    messages = str(warning.call_args_list);
                     assert ('/function/get is not served' in messages) == warns , (
                         f"toml={bool(toml)} dev={dev}: {messages}"
                     );

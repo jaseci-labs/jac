@@ -119,7 +119,7 @@ impl _function_callback(
         }
         func_obj = intro.target(func_name);
         mismatch = check_endpoint_contract(
-            request, func_obj, "func", func_name.rsplit('.', 1)[-1], provider_app
+            request, func_obj, "func", func_name, provider_app
         );
         if mismatch is not None {
             return mismatch;

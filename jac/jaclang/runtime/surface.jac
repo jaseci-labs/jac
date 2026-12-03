@@ -21,3 +21,5 @@ obj SurfaceEntry {
 def module_source(path: str, `root: str) -> str;
 
 def qualified_name(src: str, name: str) -> str;
+
+def declared_name(served: str) -> str;

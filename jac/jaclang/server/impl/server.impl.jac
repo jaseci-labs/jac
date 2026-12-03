@@ -488,7 +488,7 @@ impl ModuleIntrospector.target(name: str) -> any {
         return None;
     }
     try {
-        found = self._resolve_declared(rec.src, name.rsplit('.', 1)[-1]);
+        found = self._resolve_declared(rec.src, declared_name(name));
     } except Exception {
         logger.exception('Could not load %s %s from %s', rec.kind, name, rec.src);
         return None;

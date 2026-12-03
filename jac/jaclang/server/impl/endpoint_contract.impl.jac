@@ -22,7 +22,7 @@ impl check_endpoint_contract(
         if isinstance(parts, list)
             and len(parts) == 4
             and parts[2] == kind
-            and parts[3] == name
+            and parts[3] == declared_name(name)
             and parts[1] == source
             and (not parts[0] or parts[0] == app) {
             return None;

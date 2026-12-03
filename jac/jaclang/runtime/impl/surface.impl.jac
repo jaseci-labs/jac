@@ -57,3 +57,7 @@ impl qualified_name(src: str, name: str) -> str {
     ];
     return ".".join([*parts, name]);
 }
+
+impl declared_name(served: str) -> str {
+    return served.rsplit(".", 1)[-1];
+}

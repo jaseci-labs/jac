@@ -137,10 +137,7 @@ test "SERVICE_BRIDGE stubs are typed-async and keyed by the owner app" {
         ("greet", "social_app.greet"),
         ("relay", "social_ops.relay")
     ] {
-        call = re.search(rf"__jac_sv_client\.call\('social', '{name}'[^\n]*", py);
-        assert call and f"route='{route}'" in call.group(0) , (
-            f"{name} must call /function/{route}:\n" + py
-        );
+        assert re.search(rf"call\('social', '{name}'.*route='{route}'\)", py) , py;
     }
     assert "__jac_provider_app__ = 'social'" in py , py;
     assert "spawn_walker('social', 'Greet', kwargs, cls)" in py , py;
