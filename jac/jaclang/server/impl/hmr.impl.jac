@@ -168,6 +168,10 @@ impl HotReloader.on_file_change(event: any) -> None {
     if not self._running {
         return;
     }
+    if Path(event.path).name == "jac.toml" {
+        console.warning("jac.toml changed; restart the dev server to apply it");
+        return;
+    }
 
     self._process_change(event.path, bool(getattr(event, 'is_directory', False)));
 }
