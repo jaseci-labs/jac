@@ -190,6 +190,18 @@ test "an edit to a client module the entry imports re-prepares the application" 
         css.write_text('b { color: blue; }\n');
         assert not _restored(path, tmp) , "an edit to an imported css file was restored from the old record";
         assert _restored(path, tmp);
+        if os.name == "posix" and os.geteuid() != 0 {
+            css.chmod(0o000);
+            raised = False;
+            try {
+                _restored(path, tmp);
+            } except OSError {
+                raised = True;
+            } finally {
+                css.chmod(0o644);
+            }
+            assert raised , "an unreadable imported css file was skipped instead of failing the build";
+        }
         annex.write_text('impl label -> str {\n    return "two";\n}\n');
         assert not _restored(path, tmp) , "an edit to an imported module's impl annex was restored from the old record";
         compiled = [
