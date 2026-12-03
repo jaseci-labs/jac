@@ -33,6 +33,18 @@ def stripped(data: bytes, chars: (bytes | None)) -> str {
         + data.rstrip(chars).hex();
 }
 
+def padded(data: bytes, width: int, fill: bytes) -> str {
+    try {
+        return data.ljust(width, fill).hex()
+            + " "
+            + data.rjust(width, fill).hex()
+            + " "
+            + data.center(width, fill).hex();
+    } except TypeError as err {
+        return str(err);
+    }
+}
+
 def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
     return shown(data.split(sep, maxsplit));
 }
@@ -46,12 +58,21 @@ with entry {
     print(unhex_error("abc"));
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
+    print(padded(b"ab", 5, b"*"), padded(b"abc", 6, b"*"), padded(b"abc", 2, b"*"));
+    print(padded(b"ab", 5, b"**"), b"ab".center(5).hex(), b"ab".ljust(4).hex());
+    print(
+        b"-42".zfill(6).hex(),
+        b"+x".zfill(4).hex(),
+        b"42".zfill(1).hex(),
+        b"".zfill(3).hex()
+    );
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }
