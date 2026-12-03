@@ -2253,7 +2253,9 @@ impl NativeBytesEmitter._kernel_call(
     for (index, value) in enumerate(values) {
         coerced.append(p._coerce_type(value, fn.args[index].type));
     }
-    return get_builder(p).call(fn, coerced, name=f"bytes.{name}");
+    result = get_builder(p).call(fn, coerced, name=f"bytes.{name}");
+    p._emit_pending_error_check();
+    return result;
 }
 
 impl NativeBytesEmitter._optional_bytes(
@@ -6109,7 +6111,7 @@ impl NativeBuiltinEmitter._int_from_c_string(
     parse_fn = p._get_fmt_kernel_fn("jac_int_parse");
     if parse_fn is not None and len(parse_fn.args) == 2 {
         base_val = base if base is not None else ir.Constant(i32, 10);
-        return b.call(
+        parsed = b.call(
             parse_fn,
             [
                 p._coerce_type(text, parse_fn.args[0].type),
@@ -6117,6 +6119,8 @@ impl NativeBuiltinEmitter._int_from_c_string(
             ],
             name="int.parse"
         );
+        p._emit_pending_error_check();
+        return parsed;
     }
     strtol_fn = p._get_or_declare_extern("strtol", i64, [i8p, i8p.as_pointer(), i32]);
     endptr_alloca = p._stack_entry_alloca(i8p, "endptr");
