@@ -454,7 +454,7 @@ impl call(
     cacheable = not writer
         and _active_writes.get(app, 0) == 0
         and _read_cache_enabled();
-    key = _read_cache_key(app, contract or fn, kwargs) if cacheable else None;
+    key = _read_cache_key(app, contract or route or fn, kwargs) if cacheable else None;
     if cacheable and key in _read_cache {
         return _read_cache[key];
     }

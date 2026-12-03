@@ -3118,9 +3118,17 @@ test "sv_client: read_cache serves effect-free bridged calls from memory" {
         assert module.seen == ["ada"] , f"a cached read must not re-invoke: {module.seen}";
         asyncio.run(sv_client.call("social", "greet", {"name": "bob"}, effects=[]));
         assert module.seen == ["ada", "bob"] , "different kwargs are a different key";
+        for route in ["a.greet", "b.greet"] {
+            asyncio.run(
+                sv_client.call(
+                    "social", "greet", {"name": "cy"}, effects=[], route=route
+                )
+            );
+        }
+        assert module.seen == ["ada", "bob", "cy", "cy"] , "different routes are a different key";
         sv_client.set_consumer_app("cli");
         asyncio.run(sv_client.call("social", "greet", {"name": "ada"}, effects=[]));
-        assert module.seen == ["ada", "bob", "ada"] , (
+        assert module.seen == ["ada", "bob", "cy", "cy", "ada"] , (
             "an app without read_cache goes to the owner every time"
         );
     } finally {
