@@ -187,20 +187,26 @@ test "a channel read retries a network failure, then gives up with the last erro
     ) as urlopen, patch("jaclang.data.pg_dist.time.sleep") as sleep {
         assert _read_url("https://repo.test/meta") == "<version>19.1.0</version>";
         assert urlopen.call_count == 2;
-        assert [c.args for c in sleep.call_args_list] == [(1, )];
+        assert [c.args for c in sleep.call_args_list] == [(2, )];
     }
-    errors = [OSError("one"), OSError("two"), OSError("three")];
+    errors = [
+        OSError("one"),
+        OSError("two"),
+        OSError("three"),
+        OSError("four"),
+        OSError("five")
+    ];
     with patch(
         "jaclang.data.pg_dist.urllib.request.urlopen", side_effect=errors
     ) as urlopen, patch("jaclang.data.pg_dist.time.sleep") as sleep {
         try {
             _read_url("https://repo.test/meta");
-            assert False , "three failures must raise";
+            assert False , "five failures must raise";
         } except OSError as e {
-            assert str(e) == "three" , str(e);
+            assert str(e) == "five" , str(e);
         }
-        assert urlopen.call_count == 3;
-        assert [c.args for c in sleep.call_args_list] == [(1, ), (2, )];
+        assert urlopen.call_count == 5;
+        assert [c.args for c in sleep.call_args_list] == [(2, ), (4, ), (8, ), (16, )];
     }
 }
 
