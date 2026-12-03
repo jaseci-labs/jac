@@ -231,15 +231,14 @@ impl KubernetesTargetBase._fleet_deployments(
     apps_v1: any, namespace: str, app_name: str
 ) -> list[any] {
     legacy = f"managed=jac-scale,app={k8s_safe_name(app_name)},!jac-scale.role";
+    deployments: list[any] = [];
     for selector in [FLEET_SELECTOR, legacy] {
         listed = apps_v1.list_namespaced_deployment(
             namespace=namespace, label_selector=selector
         );
-        if listed.items {
-            return list(listed.items);
-        }
+        deployments.extend(listed.items);
     }
-    return [];
+    return deployments;
 }
 
 impl KubernetesTargetBase.get_status(app_name: str) -> ResourceStatusInfo {
