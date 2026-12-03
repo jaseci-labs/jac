@@ -543,6 +543,27 @@ impl serve(
         hot_reloader = None;
         watch_paths: list[str] = [base];
         vite_holder: list[any] = [];
+        restart_requested: list[bool] = [];
+        config_paths = {
+            os.path.realpath(str(p)) for p in ((cfg.config_files or []) if cfg else [])
+        };
+        def _restart_on_config_change(path: str) {
+            import tomllib;
+            if os.path.realpath(path) not in config_paths {
+                return;
+            }
+            try {
+                tomllib.loads(Path(path).read_text(encoding="utf-8"));
+            } except (OSError, tomllib.TOMLDecodeError) as e {
+                console.warning(
+                    f"jac.toml changed but cannot be read, not restarting: {e}"
+                );
+                return;
+            }
+            console.print("jac.toml changed, restarting the dev server");
+            restart_requested.append(True);
+            server.request_stop();
+        }
         if dev {
             if not _ensure_watchdog_installed() {
                 mach.close();
@@ -558,6 +579,14 @@ impl serve(
                 watch_paths = application_watch_roots(
                     base, prepared, Jac.get_program()
                 );
+                for config_path in sorted(config_paths) {
+                    if not any(
+                        config_path.startswith(os.path.realpath(w) + os.sep)
+                        for w in watch_paths
+                    ) {
+                        watch_paths.append(config_path);
+                    }
+                }
                 compiler_source_roots = [
                     str(part.`root) for part in [prepared, *prepared.applications]
                 ];
@@ -579,7 +608,8 @@ impl serve(
                     module_name=mod,
                     entry_path=os.path.realpath(filename),
                     watcher=watcher,
-                    client_compiler=client_compiler
+                    client_compiler=client_compiler,
+                    on_config_change=_restart_on_config_change
                 );
                 hot_reloader.start();
 
@@ -598,6 +628,10 @@ impl serve(
             }
         }
         def _announce_ready(actual_port: int) {
+            if restart_requested {
+                server.request_stop();
+                return;
+            }
             primary_port = actual_port;
             client_error = '';
             if dev and not no_client {
@@ -673,6 +707,10 @@ impl serve(
                     }
                 }
                 mach.close();
+                if restart_requested {
+                    os.environ.pop("JAC_HANDOFF", None);
+                    os.execv(sys.executable, sys.orig_argv);
+                }
             }
         }
     }

@@ -115,15 +115,6 @@ impl KubernetesPostgresProvider._names -> dict[str, str] {
     };
 }
 
-impl KubernetesPostgresProvider.get_connection_string -> str {
-    intent = self._intent();
-    if intent['mode'] == 'external' {
-        return intent['url'];
-    }
-    n = self._names();
-    return f"postgresql://jac@{n['service']}:{PG_PORT}/jac";
-}
-
 impl KubernetesPostgresProvider.is_available -> bool {
     return True;
 }
@@ -305,7 +296,6 @@ impl KubernetesPostgresProvider.deploy(config: dict[str, any] = {}) -> dict[str,
             'ports': [{'port': PG_PORT, 'targetPort': PG_PORT}]
         }
     };
-    self.connection_string = url;
     return {
         'mode': mode,
         'connection_string': url,

@@ -52,6 +52,7 @@ obj KubernetesConfig(BaseConfig) {
         tracing_enabled: bool = False,
         prometheus_admin_password: str = 'Adminpassword123',
         metrics_endpoint: str = '/metrics',
+        metrics_namespace: str = 'jaclang_scale',
         monitoring_storage_enabled: bool = False,
         monitoring_storage_class: str = '',
         prometheus_storage: str = '10Gi',

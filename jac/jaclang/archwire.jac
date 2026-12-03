@@ -2805,6 +2805,7 @@ graph import {
         scale.sso.oauth_session
             | scale.sso.sso_auth
             | scale.tests.data.test_session_epoch
+            | scale.tests.server.test_oauth_providers
             | scale.tests.server.test_oauth_session
             | scale.tests.server.test_registration_challenge
             | scale.tests.server.test_sso
@@ -3167,8 +3168,7 @@ graph import {
             | scale.admin.workloads
             | scale.server.jobs_ext
             | scale.server.webhook_ext
-            | scale.tests.server.test_firebase_auth_sso
-            | scale.tests.server.test_oauth_providers
+            | scale.sso.provider
             | scale.tests.server.test_registration_limits
             | scale.tests.server.test_static_fallback { Request },
         scale.admin.console_build { HTMLResponse, Response },
@@ -3195,14 +3195,13 @@ graph import {
             Request,
             Response
         },
-        scale.server.sso_ext | scale.sso.provider | scale.sso.sso_auth {
+        scale.server.sso_ext | scale.sso.sso_auth {
             RedirectResponse,
             Request,
             Response
         },
         scale.server.websocket_ext | scale.websocket.websocket { WebSocketDisconnect },
-        scale.sso.firebase
-            | scale.tests.data.test_session_epoch
+        scale.tests.data.test_session_epoch
             | scale.tests.server.test_stream_ws._spawn_upstream { Request, Response },
         scale.tests.microservices.test_drain { JSONResponse, Request, URL },
         scale.tests.microservices.test_gateway
@@ -3210,7 +3209,6 @@ graph import {
             | scale.tests.server.test_serve { Headers, Request, URL },
         scale.tests.microservices.test_sse_framing { Headers, Request, Response },
         scale.tests.server.test_bodiless_status { Response, StreamingResponse },
-        scale.tests.server.test_oauth_providers._callback_request { QueryParams, URL },
         scale.tests.server.test_sso {
             Headers,
             QueryParams,
@@ -3523,7 +3521,6 @@ graph import {
             | scale.server.jobs_ext
             | scale.server.sso_ext
             | scale.server.webhook_ext
-            | scale.shared.utils
             | scale.sso.sso_auth
             | scale.webhook.webhook { Meta, TransportResponse },
         scale.tests.server.test_firebase_auth_sso { TransportResponse },
@@ -13563,7 +13560,6 @@ graph import scale {
             | tests.deploy.test_client_build_stage
             | tests.deploy.test_crash_scan_fleet_guard
             | tests.deploy.test_database_intent
-            | tests.deploy.test_deploy_k8s
             | tests.deploy.test_deployment_overlay
             | tests.deploy.test_destroy_reclaim
             | tests.deploy.test_dry_run_purity
@@ -14520,13 +14516,16 @@ graph import scale {
     ]
     sso.oauth_session ++> [
         server.sso_ext { OAuthSession },
+        tests.server.test_oauth_providers | tests.server.test_sso_grants {
+            OAuthSession,
+            challenge_of
+        },
         tests.server.test_oauth_session {
             OAuthSession,
             challenge_of,
             complete_identity
         },
         tests.server.test_registration_challenge { complete_identity },
-        tests.server.test_sso_grants { OAuthSession, challenge_of },
     ]
     sso.provider ++> [
         server.sso_ext { OAuth2CodeProvider },
@@ -15336,8 +15335,8 @@ graph import scale.tests.deploy {
 
 graph import scale.tests.server {
     oauth_fixtures ++> [
+        test_oauth_providers | test_sso | test_sso_grants { FakeTokens, fake_users },
         test_oauth_session { FakeTokens, fake_users, provider },
-        test_sso | test_sso_grants { FakeTokens, fake_users },
     ]
 }
 
