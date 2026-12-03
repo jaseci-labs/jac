@@ -905,16 +905,32 @@ test "a deployed fleet is found by the Deployments the builder emitted" {
                 }
             }
         }
-        with unittest.mock.patch(
-            "jaclang.scale.deploy.target.kubernetes.kubernetes_target.client.AppsV1Api",
-            return_value=FakeAppsV1(items=[member("web"), member(GATEWAY_NAME)])
-        ) {
-            try {
-                _target("shop", "shop").scale("shop", 3);
-                wrong.append("a workspace scaled a member it was not asked for");
-            } except ValueError as e {
-                if "web" not in str(e) {
-                    wrong.append(f"the refusal does not name the members: {e}");
+        # (label, fleet, Deployment the refusal names)
+        refusals: list[tuple[str, list[any], str]] = [
+            (
+                "a workspace with no member named after the app",
+                [member("web"), member(GATEWAY_NAME)],
+                "web"
+            ),
+            (
+                "a pre-0.34.9 Deployment and another app's member both labelled shop",
+                [legacy, member("shop"), member(GATEWAY_NAME)],
+                "shop-deployment"
+            )
+        ];
+        for (label, fleet, named) in refusals {
+            apps = FakeAppsV1(items=fleet);
+            with unittest.mock.patch(
+                "jaclang.scale.deploy.target.kubernetes.kubernetes_target.client.AppsV1Api",
+                return_value=apps
+            ) {
+                try {
+                    _target("shop", "shop").scale("shop", 3);
+                    wrong.append(f"{label}: scale did not refuse");
+                } except ValueError as e {
+                    if named not in str(e) or apps.patched {
+                        wrong.append(f"{label}: {e}, patched {apps.patched}");
+                    }
                 }
             }
         }
