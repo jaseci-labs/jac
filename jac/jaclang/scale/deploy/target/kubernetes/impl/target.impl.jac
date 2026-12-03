@@ -28,28 +28,42 @@ impl app_bundle_digest(bundle_keys: list[str]) -> str {
 
 impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, any]] {
     by_digest: dict[str, dict[str, any]] = {};
+    gateways: dict[str, dict[str, int]] = {};
     for item in entries {
         digest = str(item.get("bundle_digest", "") or "");
-        if not digest {
-            continue;
-        }
+        gateway_bundle = str(item.get("gateway_bundle", "") or "");
         name = str(item.get("deployment", "") or "");
         revision = int(item.get("revision", 0) or 0);
+        if not digest {
+            if gateway_bundle {
+                held = gateways.setdefault(gateway_bundle, {});
+                held[name] = max(revision, held.get(name, 0));
+            }
+            continue;
+        }
         if digest not in by_digest {
             by_digest[digest] = {
                 "bundle_digest": digest,
                 "revision": revision,
                 "created": str(item.get("created", "") or ""),
-                "deployments": {}
+                "deployments": {},
+                "gateway_bundle": ""
             };
         }
         release = by_digest[digest];
+        release["gateway_bundle"] = release["gateway_bundle"] or gateway_bundle;
         if revision > int(release["deployments"].get(name, 0) or 0) {
             release["deployments"][name] = revision;
         }
         if revision > int(release["revision"]) {
             release["revision"] = revision;
             release["created"] = str(item.get("created", "") or "");
+        }
+    }
+    for release in by_digest.values() {
+        pinned = gateways.get(release.pop("gateway_bundle"), {});
+        for (name, revision) in pinned.items() {
+            release["deployments"].setdefault(name, revision);
         }
     }
     return sorted(by_digest.values(), key=_revision_sort_key, reverse=True);
@@ -1594,7 +1608,11 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
             }
             owners = list(rs.metadata.owner_references or []);
             deployment = str(owners[0].name) if owners else "";
-            pod_spec = serializer.sanitize_for_serialization(rs.spec.template.spec);
+            template = dict(serializer.sanitize_for_serialization(rs.spec.template));
+            pod_spec = template.get("spec") or {};
+            template_annotations = dict(
+                dict(template.get("metadata") or {}).get("annotations") or {}
+            );
             created = rs.metadata.creation_timestamp;
             revisions.append(
                 {
@@ -1604,6 +1622,9 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
                     "bundle_keys": bundle_keys_from_pod_spec(dict(pod_spec)),
                     "bundle_digest": app_bundle_digest(
                         bundle_keys_from_pod_spec(dict(pod_spec))
+                    ),
+                    "gateway_bundle": str(
+                        template_annotations.get(GATEWAY_BUNDLE_ANNOTATION, "")
                     ),
                     "created": created.isoformat() if created else "",
                     "replicas": int(rs.spec.replicas or 0)

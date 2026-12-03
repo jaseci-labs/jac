@@ -327,4 +327,13 @@ def content_address(raw: bytes) -> str;
 def bundle_object_key(app_name: str, digest: str) -> str;
 
 
+def _app_only_member(name: str) -> bool;
+
+
+def gateway_input_digest(raw: bytes) -> str;
+
+
+def gateway_object_key(app_name: str, digest: str) -> str;
+
+
 def ensure_jac_toml_cmd -> str;

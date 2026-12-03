@@ -1468,6 +1468,39 @@ impl bundle_object_key(app_name: str, digest: str) -> str {
     return f"bundles/{app_name}/{digest}.jab";
 }
 
+impl _app_only_member(name: str) -> bool {
+    rel = Path(name);
+    if rel.parts[0] == "_precompiled" or name == SERVE_MANIFEST_REL {
+        return True;
+    }
+    gateway_roots = (".jac", "_vendor", "assets", "dist", "public");
+    return rel.suffix in (".jac", ".py") and rel.parts[0] not in gateway_roots;
+}
+
+impl gateway_input_digest(raw: bytes) -> str {
+    files: dict[str, any] = {};
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as sealed {
+        for member in sealed.getmembers() {
+            if member.isfile() and not _app_only_member(member.name) {
+                files[member.name] = member;
+            }
+        }
+        digest = hashlib.sha256();
+        for name in sorted(files) {
+            handle = sealed.extractfile(files[name]);
+            if handle is not None {
+                digest.update(name.encode("utf-8") + b"\0");
+                digest.update(hashlib.sha256(handle.read()).digest());
+            }
+        }
+    }
+    return digest.hexdigest();
+}
+
+impl gateway_object_key(app_name: str, digest: str) -> str {
+    return f"gateway/{app_name}/{digest}.jab";
+}
+
 impl ensure_jac_toml_cmd -> str {
     return (
         f"[ -f {APP_MOUNT_PATH}/jac.toml ] || "

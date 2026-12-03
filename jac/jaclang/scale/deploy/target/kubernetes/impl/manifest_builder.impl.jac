@@ -289,7 +289,10 @@ impl ManifestBuilder._fleet(app_config: AppConfig) -> FleetSpec {
     return self.fleet;
 }
 
-impl ManifestBuilder._injector_object_key -> str {
+impl ManifestBuilder._injector_object_key(svc_name: str) -> str {
+    if svc_name == GATEWAY_NAME and self._gateway_object_key {
+        return self._gateway_object_key;
+    }
     return self._bundle_object_key;
 }
 
@@ -724,6 +727,13 @@ impl ManifestBuilder.generate_manifests(
         injector = self._prepare_injector(app_config);
     }
     self._bundle_object_key = injector._object_key;
+    if injector._bundle_bytes {
+        injector._gateway_object_key = gateway_object_key(
+            k8s_safe_name(self.k8s_config.app_name),
+            gateway_input_digest(injector._bundle_bytes)
+        );
+        self._gateway_object_key = injector._gateway_object_key;
+    }
     self._toolchain_object_key = injector._toolchain_object_key;
     self._pod_binary_sha256 = injector._pod_binary_sha256;
 
@@ -735,6 +745,11 @@ impl ManifestBuilder.generate_manifests(
 
     for (svc_name, pod_spec) in pod_specs.items() {
         deployments[svc_name] = self._build_deployment_manifest(svc_name, pod_spec);
+        if self._gateway_object_key {
+            deployments[svc_name]["spec"]["template"]["metadata"].setdefault(
+                "annotations", {}
+            )[GATEWAY_BUNDLE_ANNOTATION] = self._gateway_object_key;
+        }
         services[svc_name] = self._build_service_manifest(svc_name);
         scaling[svc_name] = self._resolve_scaling(
             svc_name, deployments[svc_name], services[svc_name]
@@ -2033,7 +2048,7 @@ impl ManifestBuilder._build_pod_spec(svc_name: str, image: str) -> dict[str, any
     );
     injector._toolchain_object_key = self._toolchain_object_key;
     injector._pod_binary_sha256 = self._pod_binary_sha256;
-    injector._object_key = self._injector_object_key();
+    injector._object_key = self._injector_object_key(svc_name);
     spec["_jac_meta"] = {
         "app_name": k8s_safe_name(self.k8s_config.app_name),
         "namespace": self.k8s_config.namespace

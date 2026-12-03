@@ -995,6 +995,7 @@ obj _BrokenFleetApps {
 
 obj _RollbackApps {
     has revisions: dict[str, any],
+        gateway_bundle: str = "",
         fail_on: str = "",
         patched: list[any] = [],
         bodies: list[any] = [],
@@ -1013,7 +1014,7 @@ obj _RollbackApps {
         items: list[any] = [];
         for (dep, revs) in self.revisions.items() {
             for rev in revs {
-                items.append(_rs_for(dep, rev));
+                items.append(_rs_for(dep, rev, self.gateway_bundle));
             }
         }
         return SimpleNamespace(items=items);
@@ -1051,8 +1052,16 @@ obj _RollbackApps {
 }
 
 
-def _rs_for(deployment: str, revision: int) -> any {
+def _rs_for(deployment: str, revision: int, gateway_bundle: str = "") -> any {
     digest = "old" if revision == 1 else "new";
+    key = f"bundles/app/{digest}.jab";
+    annotations: dict[str, str] = {};
+    if gateway_bundle {
+        annotations["jac-scale.gateway-bundle"] = gateway_bundle;
+        if deployment == "gateway-deployment" {
+            key = gateway_bundle;
+        }
+    }
     return SimpleNamespace(
         metadata=SimpleNamespace(
             name=f"{deployment}-{revision}",
@@ -1063,12 +1072,10 @@ def _rs_for(deployment: str, revision: int) -> any {
         spec=SimpleNamespace(
             replicas=1,
             template=SimpleNamespace(
+                metadata={"annotations": annotations},
                 spec={
                     "initContainers": [
-                        {
-                            "name": "jac-pvc-bootstrap",
-                            "args": [f"/jac-bundles/bundles/app/{digest}.jab"]
-                        }
+                        {"name": "jac-pvc-bootstrap", "args": [f"/jac-bundles/{key}"]}
                     ]
                 }
             )
@@ -1140,19 +1147,25 @@ def _rollback_with(api: any) -> any {
 # microservice app rolls its ENTIRE fleet back, in an order that never fronts
 # restored services with a stale gateway.
 test "a rollback reverts the whole microservice fleet, gateway last" {
-    api = _RollbackApps(
-        revisions={
-            "orders-app-deployment": [1, 2],
-            "cart-app-deployment": [1, 2],
-            "gateway-deployment": [1, 2]
-        }
-    );
+    for (gateway_bundle, gateway_revisions) in [
+        ("", [1, 2]),
+        ("gateway/app/ggg.jab", [1])
+    ] {
+        api = _RollbackApps(
+            revisions={
+                "orders-app-deployment": [1, 2],
+                "cart-app-deployment": [1, 2],
+                "gateway-deployment": gateway_revisions
+            },
+            gateway_bundle=gateway_bundle
+        );
 
-    res = _rollback_with(api);
+        res = _rollback_with(api);
 
-    assert res.success , res.message;
-    assert api.patched
-        == ["cart-app-deployment", "orders-app-deployment", "gateway-deployment"] , f"the fleet reverts services first and the gateway last: {api.patched}";
+        assert res.success , f"{gateway_bundle!r}: {res.message}";
+        assert api.patched
+            == ["cart-app-deployment", "orders-app-deployment", "gateway-deployment"] , f"the fleet reverts services first and the gateway last: {api.patched}";
+    }
 }
 
 

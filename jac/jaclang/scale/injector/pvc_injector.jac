@@ -77,6 +77,7 @@ obj PvcInjector(Injector) {
         access_mode: str = "ReadWriteMany",
         loader_image: str = "busybox:1.36",
         _object_key: str = "",
+        _gateway_object_key: str = "",
         _bundle_bytes: bytes = b"",
         _fleet: any = None,
         _client_ready: any = None,

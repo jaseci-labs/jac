@@ -2982,9 +2982,9 @@ graph import {
             sealed_root_for,
             unlisted_image_root
         },
-        scale.injector.bundle.pack_jab | scale.tests.microservices.test_app_precompile {
-            SERVE_MANIFEST_REL
-        },
+        scale.injector.bundle._app_only_member
+            | scale.injector.bundle.pack_jab
+            | scale.tests.microservices.test_app_precompile { SERVE_MANIFEST_REL },
     ]
     server.server ++> [
         client.targets.desktop.native.broker_extension
@@ -13822,6 +13822,7 @@ graph import scale {
         deploy.target.kubernetes.manifest_builder
             | deploy.target.kubernetes.target
             | tests.deploy.test_dry_run_purity
+            | tests.deploy.test_pod_env
             | tests.microservices.test_binary_injector { BinaryInjector },
         deploy.target.kubernetes.manifest_builder.ManifestBuilder._prepare_injector {
             select_injector
@@ -13863,6 +13864,10 @@ graph import scale {
         },
         deploy.target.kubernetes.manifest_builder.ManifestBuilder._seal_bakes_client {
             entry_module_rel
+        },
+        deploy.target.kubernetes.manifest_builder.ManifestBuilder.generate_manifests {
+            gateway_input_digest,
+            gateway_object_key
         },
         deploy.target.kubernetes.runtime_bootstrap {
             APP_MOUNT_PATH,
@@ -14808,6 +14813,7 @@ graph import scale.deploy.target.kubernetes {
     kubernetes_target ++> target { KubernetesTargetBase }
     manifest_builder ++> target {
         CONFIG_REVISION_ANNOTATION,
+        GATEWAY_BUNDLE_ANNOTATION,
         ManifestBuilder,
         ScalingMode,
         with_config_revision

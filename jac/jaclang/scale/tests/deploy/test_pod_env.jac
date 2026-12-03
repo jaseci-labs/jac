@@ -1,6 +1,9 @@
+import io;
 import os;
 import json;
 import base64;
+import hashlib;
+import tarfile;
 import unittest.mock as mock;
 import from pathlib { Path }
 import from kubernetes.client.exceptions { ApiException }
@@ -536,6 +539,76 @@ test "the injector seals against the config the deploy emits pods for" {
         assert injector._fleet is builder.fleet , injector._fleet;
         assert injector._fleet.routes() == {"svc": "/svc"};
         assert injector._fleet.root_app == "main";
+    }
+}
+
+
+def _jab(files: dict[str, bytes]) -> bytes {
+    buf = io.BytesIO();
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar {
+        for (name, data) in files.items() {
+            info = tarfile.TarInfo(name=name);
+            info.size = len(data);
+            tar.addfile(info, io.BytesIO(data));
+        }
+    }
+    return buf.getvalue();
+}
+
+
+def _deployed_templates(project: str, files: dict[str, bytes]) -> dict[str, any] {
+    raw = _jab(files);
+    injector = BinaryInjector();
+    injector._object_key = f"bundles/jac-shop/{hashlib.sha256(raw).hexdigest()}.jab";
+    injector._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
+    injector._bundle_bytes = raw;
+    builder = ManifestBuilder(
+        k8s_config=KubernetesConfig(app_name="jac-shop", namespace="ns"),
+        project_dir=project,
+        fleet=fleet_of({"svc": "/svc"}, root_app="main"),
+        dry_run=True,
+        injector=injector
+    );
+    app_cfg = AppConfig(code_folder=project, app_name="jac-shop");
+    deployments = builder.generate_manifests(app_cfg, "img")["deployments"];
+    return {name: dep["spec"]["template"] for (name, dep) in deployments.items()};
+}
+
+
+test "the gateway pod rolls only when a file the gateway reads changes" {
+    import tempfile;
+    shipped = {
+        "main.jac": b"walker home {}",
+        "svc.jac": b"walker ping {}",
+        "_precompiled/MANIFEST.json": b"{}",
+        ".jac/serve_manifest.json": b"{}",
+        "jac.toml": b"[project]\nname = \"mini\"\n",
+        ".jac/client/dist/index.html": b"<html></html>",
+        "public/logo.svg": b"<svg/>",
+        "public/install.py": b"print()",
+        "_vendor/wheels/dep-1.0-py3-none-any.whl": b"wheel"
+    };
+    with tempfile.TemporaryDirectory() as tmp {
+        project = _routed_project(tmp, ["svc.jac", "main.jac"]);
+        before = _deployed_templates(project, shipped);
+        for (member, gateway_rolls) in [
+            ("main.jac", False),
+            ("svc.jac", False),
+            ("_precompiled/MANIFEST.json", False),
+            (".jac/serve_manifest.json", False),
+            ("jac.toml", True),
+            (".jac/client/dist/index.html", True),
+            ("public/logo.svg", True),
+            ("public/install.py", True),
+            ("_vendor/wheels/dep-1.0-py3-none-any.whl", True)
+        ] {
+            edited = dict(shipped);
+            edited[member] = shipped[member] + b"\n#";
+            after = _deployed_templates(project, edited);
+            rolled = after[GATEWAY_NAME] != before[GATEWAY_NAME];
+            assert rolled == gateway_rolls , f"{member}: gateway rolled={rolled}";
+            assert after["svc"] != before["svc"] , f"{member}: app pod kept old code";
+        }
     }
 }
 
