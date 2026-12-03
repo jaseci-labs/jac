@@ -333,6 +333,7 @@ test "every [scale.kubernetes] key a user writes reaches the resolved config" {
         "k8s_metrics_enabled",
         "prometheus_admin_password",
         "metrics_endpoint",
+        "metrics_namespace",
         "monitoring_storage_enabled",
         "monitoring_storage_class",
         "prometheus_storage",

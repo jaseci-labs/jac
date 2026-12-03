@@ -670,11 +670,7 @@ impl MonitoringDeployer._deploy_node_exporter(
 }
 
 impl MonitoringDeployer._app_dashboard_json -> str {
-    pfx = re.sub(r'[^a-zA-Z0-9]', '_', self.k8s_config.namespace);
-    pfx = re.sub(r'_+', '_', pfx).strip('_');
-    if pfx and pfx[0].isdigit() {
-        pfx = f"_{pfx}";
-    }
+    pfx = self.k8s_config.metrics_namespace;
     ds = '{"type":"prometheus","uid":"prometheus"}';
     return (
         '{"title":"Jac Scale - App Metrics","uid":"jac-scale-app",'
