@@ -1,6 +1,4 @@
-obj JacAPIServerWorkloads {
-    has server: (EndpointHost | None) = None;
-
+obj JacAPIServerWorkloads(JacAPIServerAdminEndpoint) {
     def require_admin(Authorization: str | None) -> (TransportResponse | None) abst;
     def register_workloads_endpoints -> None;
     def admin_workloads_summary(Authorization: str | None = None) -> TransportResponse;
