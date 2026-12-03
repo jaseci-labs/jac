@@ -76,6 +76,12 @@ with entry {
     print(checks(b"They'Re"), checks(b"a\x80"), checks(b"abc1"), checks(b"a b"));
     print(unhex_error("0g"));
     print(unhex_error("abc"));
+    print(
+        b"hELLO wORLD\xe9".capitalize().hex(),
+        b"".capitalize().hex(),
+        b"1aB".capitalize().hex()
+    );
+    print(b"they're bill's a1b\xe9x".title().hex(), b"Hi wORLD\xc9".swapcase().hex());
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
     print(
         b"hello".removeprefix(b"he").hex(),
