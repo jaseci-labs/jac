@@ -165,7 +165,12 @@ test "run_pm kills a stalled install's process group and runs it once more" {
     killed: list[int] = [];
     stalls: list[int] = [0];
     def child(argv: list[str], **kwargs: any) -> any {
-        assert kwargs["start_new_session"] , kwargs;
+        if platform.system() == "Windows" {
+            group = subprocess.CREATE_NEW_PROCESS_GROUP;
+            assert kwargs["creationflags"] == group , kwargs;
+        } else {
+            assert kwargs["start_new_session"] , kwargs;
+        }
         class _Bun {
             has pid: int = 4242,
                 returncode: int = 0;
