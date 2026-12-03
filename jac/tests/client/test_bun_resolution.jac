@@ -155,7 +155,9 @@ test "run_pm gives install and add the project's minimum release age and nothing
 
 
 test "run_pm kills a stalled install's process group and runs it once more" {
+    import platform;
     import subprocess;
+    import time;
     import from unittest.mock { patch }
     import from jaclang.client { js_runtime }
     limit = js_runtime.INSTALL_TIMEOUT_SECONDS;
@@ -210,5 +212,40 @@ test "run_pm kills a stalled install's process group and runs it once more" {
                 );
             }
         }
+    }
+    if platform.system() != "Windows" {
+        with TemporaryDirectory() as td {
+            pids = os.path.join(td, "pids");
+            script = f"sleep 300 & echo $$ $! > {pids}; wait";
+            stalled = js_runtime._run_bun(["sh", "-c", script], td, True, 1.0);
+            assert stalled == (None, "") , stalled;
+            alive = [int(pid) for pid in open(pids).read().split()];
+            deadline = time.monotonic() + 5;
+            while alive and time.monotonic() < deadline {
+                alive = [
+                    pid
+                    for pid in alive
+                    if _running(pid)
+                ];
+                time.sleep(0.05);
+            }
+            assert not alive , f"the timeout left {alive} running";
+        }
+    }
+}
+
+
+def _running(pid: int) -> bool {
+    try {
+        os.kill(pid, 0);
+    } except ProcessLookupError {
+        return False;
+    }
+    try {
+        with open(f"/proc/{pid}/stat") as f {
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z";
+        }
+    } except OSError {
+        return True;
     }
 }
