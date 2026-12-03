@@ -30,7 +30,6 @@ obj DeploySpec {
         path: str, config: (dict[str, any] | None) = None
     ) -> DeploySpec;
 
-    def resolved_target -> str;
     def resolve_entry -> tuple[str, str];
     def to_target_config -> dict[str, any];
     def to_gateway_config -> dict[str, any];
