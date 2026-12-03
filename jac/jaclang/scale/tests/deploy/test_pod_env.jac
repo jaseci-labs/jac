@@ -356,6 +356,89 @@ test "app pods unpack and bootstrap in one init container and probe for a fast f
 }
 
 
+# Temporary probe for #9649, not for merge: a redeploy that changes only the app
+# should leave the gateway Deployment's pod template byte identical.
+def _changed_paths(before: any, after: any, path: str) -> list[str] {
+    if isinstance(before, dict) and isinstance(after, dict) {
+        out: list[str] = [];
+        for key in sorted(set(before.keys()) | set(after.keys())) {
+            sub = _changed_paths(before.get(key), after.get(key), f"{path}.{key}");
+            out.extend(sub);
+        }
+        return out;
+    }
+    if isinstance(before, list) and isinstance(after, list) {
+        if len(before) == len(after) {
+            diffs: list[str] = [];
+            for i in range(len(before)) {
+                label = str(i);
+                if isinstance(before[i], dict) and "name" in before[i] {
+                    label = str(before[i]["name"]);
+                }
+                sub = _changed_paths(before[i], after[i], f"{path}[{label}]");
+                diffs.extend(sub);
+            }
+            return diffs;
+        }
+    }
+    return [] if before == after else [path];
+}
+
+
+def _gateway_deployment(bundle_key: str, env: dict[str, str]) -> dict[str, any] {
+    import from jaclang.scale.models.deploy_context { DeployContext }
+    env_list = [{"name": k, "value": v} for (k, v) in env.items()];
+    fleet = fleet_of(
+        {"orders_app": "/orders", "cart_app": "/cart"},
+        root_app="main",
+        root_file="main.jac"
+    );
+    builder = ManifestBuilder(
+        k8s_config=KubernetesConfig(app_name="jac-shop", namespace="ns"),
+        project_dir=str(_K8S_E2E_FIXTURE),
+        fleet=fleet,
+        deploy_context=DeployContext(env_list=env_list)
+    );
+    builder._bundle_object_key = bundle_key;
+    builder._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
+    app_cfg = AppConfig(code_folder=str(_K8S_E2E_FIXTURE), app_name="jac-shop");
+    spec = builder.generate_service_pod_specs(app_cfg, "img")[GATEWAY_NAME];
+    return builder._build_deployment_manifest(GATEWAY_NAME, spec);
+}
+
+
+test "probe 9649: an app-only redeploy leaves the gateway pod template unchanged" {
+    key_a = "bundles/jac-shop/aaa.jab";
+    key_b = "bundles/jac-shop/ccc.jab";
+    env_a = {"CLI_E2E_MARKER": "1"};
+    env_b = {"CLI_E2E_MARKER": "2"};
+    base = _gateway_deployment(key_a, env_a);
+    new_bundle = _gateway_deployment(key_b, env_a);
+    new_env = _gateway_deployment(key_a, env_b);
+    rev_a = with_config_revision(base, "1001");
+    rev_b = with_config_revision(base, "1002");
+    redeploys: dict[str, tuple[any, any]] = {
+        "app bundle hash changed": (base, new_bundle),
+        "deploy env var changed": (base, new_env),
+        "secret revision changed": (rev_a, rev_b)
+    };
+    changed: dict[str, list[str]] = {};
+    for (name, pair) in redeploys.items() {
+        before = pair[0]["spec"]["template"];
+        after = pair[1]["spec"]["template"];
+        paths = _changed_paths(before, after, "template");
+        if paths {
+            changed[name] = paths;
+        }
+    }
+    report = {
+        "changed": changed,
+        "gateway names the new bundle": key_b in json.dumps(new_bundle)
+    };
+    assert not changed , json.dumps(report, indent=2);
+}
+
+
 test "a shared volume is handed to the runtime identity before the service starts" {
     # A PVC from [scale.gateway] shared_volumes arrives root-owned from most
     # provisioners, the service container runs as the image's `jac` user, and
