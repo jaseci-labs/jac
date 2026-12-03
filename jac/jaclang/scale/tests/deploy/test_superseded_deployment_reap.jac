@@ -879,7 +879,11 @@ test "a deployed fleet is found by the Deployments the builder emitted" {
             [member("shop"), member(GATEWAY_NAME)],
             "shop-deployment"
         ),
-        ("a pre-0.34.9 Deployment a redeploy has not replaced yet", [legacy], "shop")
+        (
+            "a pre-0.34.9 Deployment beside another app's fleet",
+            [legacy, member("orders"), member(GATEWAY_NAME)],
+            "shop"
+        )
     ];
     wrong: list[str] = [];
     with unittest.mock.patch(
