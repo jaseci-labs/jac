@@ -3001,17 +3001,10 @@ graph import {
             | scale.tests.server.test_sv_outbox_endpoints
             | testing.testing { JacAPIServer },
         scale.admin.admin_portal
-            | scale.admin.deploy_health
-            | scale.admin.logs
-            | scale.admin.network
-            | scale.admin.ops
-            | scale.admin.podenv
-            | scale.admin.schedules
-            | scale.admin.traces
-            | scale.admin.workloads
+            | scale.admin.endpoint_base
             | scale.runtime.gateway.microservice_gateway
             | scale.tests.server.test_sso { EndpointHost },
-        scale.admin.llm_telemetry { EndpointHost, JsonValue },
+        scale.admin.llm_telemetry { JsonValue },
         scale.server.webhook_ext {
             JacAPIServer,
             JsonValue,
@@ -3180,9 +3173,10 @@ graph import {
             | scale.admin.podenv
             | scale.admin.schedules
             | scale.admin.traces { JSONResponse, Request },
-        scale.observability.prometheus_metrics { Response },
-        scale.runtime.context.errors
+        scale.admin.endpoint_base
+            | scale.runtime.context.errors
             | scale.tests.microservices.test_rate_limit.next_handler { JSONResponse },
+        scale.observability.prometheus_metrics { Response },
         scale.runtime.gateway.microservice_gateway {
             HTMLResponse,
             JSONResponse,
@@ -14187,6 +14181,7 @@ graph import scale {
             | deploy.target.kubernetes.runtime_resolver.build_k8s_registry_routes {
             in_cluster_namespace
         },
+        deploy.database.kubernetes_postgres { K8S_CLUSTER_DNS_SUFFIX },
         deploy.target.kubernetes.database_provisioner
             | deploy.target.kubernetes.monitoring
             | deploy.target.kubernetes.ops_rbac
@@ -14629,6 +14624,15 @@ graph import scale.admin {
     admin_portal ++> surface { JacAPIServerAdmin }
     console_build ++> admin_portal { AdminConsole, resolve_console }
     deploy_health ++> surface { JacAPIServerDeployHealth }
+    endpoint_base ++> deploy_health
+        | llm_telemetry
+        | logs
+        | network
+        | ops
+        | podenv
+        | schedules
+        | traces
+        | workloads { JacAPIServerAdminEndpoint }
     k8s_ops ++> [
         deploy_health {
             api_error_detail,
