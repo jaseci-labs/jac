@@ -11,6 +11,7 @@ are checked as one table.
 """
 
 import from tests.support {
+    assert_native_identity,
     compile_native,
     get_func,
     native_force_opts,
@@ -126,6 +127,12 @@ test "bytes_ops: every bytes operation returns its CPython value" {
         }
     );
     assert not wrong , f"(got, expected): {wrong}";
+}
+
+test "ord of a bytes value raises a TypeError the caller catches under nogc" {
+    assert_native_identity(
+        os.path.join(FIXTURES, "ord_bytes_error.jac"), profiles=["nogc"]
+    );
 }
 
 test "struct_pack: unpack, pack and calcsize return their CPython values" {
