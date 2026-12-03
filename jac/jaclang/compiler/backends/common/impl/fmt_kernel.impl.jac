@@ -604,6 +604,9 @@ impl jac_bytes_hex(data: bytes) -> str {
 }
 
 impl jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes {
+    if tabsize < -2147483648 or tabsize > 2147483647 {
+        raise OverflowError("Python int too large to convert to C int");
+    }
     out = bytearray();
     col = 0;
     for v in data {
