@@ -32,7 +32,8 @@ import from jaclang.project.app_kinds { is_valid_kind, kind_entry, kind_spec }
 
 glob _tmp_dirs: list[str] = [];
 
-"""Create a throwaway project dir with a jac.toml and (optionally) an entry file."""
+"""Create a throwaway project dir with a jac.toml and (optionally) an entry file,
+which may sit in a subdirectory."""
 def _mk_project(
     toml_extra: str,
     entry_name: str = "",
@@ -44,9 +45,8 @@ def _mk_project(
         f.write("[project]\nname = \"p\"\n" + toml_extra);
     }
     if entry_name {
-        with open(os.path.join(d, entry_name), "w") as f {
-            f.write(entry_body);
-        }
+        Path(d, entry_name).parent.mkdir(parents=True, exist_ok=True);
+        Path(d, entry_name).write_text(entry_body);
     }
     return d;
 }
@@ -72,53 +72,550 @@ def _cleanup {
     _tmp_dirs.clear();
 }
 
-# ---------------------------------------------------------------------------
-# One planner test per project kind (explicit [project] kind)
-# ---------------------------------------------------------------------------
-test "kind cli -> execute via run" {
-    p = _plan("kind = \"cli\"\nentry-point = \"main\"\n", "main.jac");
-    assert p.kind == "cli";
-    assert p.action == "execute";
-    assert p.verb == "run";
+"""What a plan shows: its kind, action, verb, flags, ui, run and build lines,
+entry file, and whether it came from its kind's own spec; or the planning error."""
+def _plan_view(toml_extra: str, entry_name: str) -> dict[str, any] {
+    d = _mk_project(toml_extra, entry_name);
+    cfg = JacConfig.discover(start_path=Path(d));
+    assert cfg is not None , "expected a discovered config";
+    try {
+        p = plan_app_run(cfg, d, cfg.resolve_app(""));
+    } except ValueError as e {
+        return {"error": str(e)};
+    }
+    return {
+        "kind": p.kind,
+        "action": p.action,
+        "verb": p.verb,
+        "flags": {k: ("<dist>" if k == "output" else p.flags[k]) for k in p.flags},
+        "ui": p.spec.ui,
+        "run line": p.command_line(),
+        "build line": p.build_line(),
+        "entry": os.path.basename(p.entry_path),
+        "from its spec": p.spec is KIND_SPECS[p.kind]
+            and p.spec.name == p.kind
+            and p.action == p.spec.action
+            and p.verb == p.spec.verb
+    };
 }
 
-test "kind cli-native -> execute via run" {
-    p = _plan("kind = \"cli-native\"\nentry-point = \"main\"\n", "main.jac");
-    assert p.kind == "cli-native";
-    assert p.action == "execute";
-    assert p.verb == "run";
+"""Run `jac run` in a fresh project dir and show what came of it: the exit code,
+what Python printed, what reached fd 1 (native code prints there), stderr,
+whether a dist/ appeared, and whether the compiler context was restored."""
+def _run_view(
+    toml_extra: str, entry_name: str, entry_body: str, kwargs: dict[str, any]
+) -> dict[str, any] {
+    import from jaclang.compiler.frontend.codeinfo {
+        get_effective_default_codespace_override
+    }
+    d = _mk_project(toml_extra, entry_name, entry_body);
+    previous = get_effective_default_codespace_override();
+    (printed, err) = (io.StringIO(), io.StringIO());
+    (saved_out, saved_err, saved_cwd) = (sys.stdout, sys.stderr, os.getcwd());
+    native = tempfile.TemporaryFile(mode="w+");
+    sys.stdout.flush();
+    saved_fd = os.dup(1);
+    os.dup2(native.fileno(), 1);
+    (sys.stdout, sys.stderr) = (printed, err);
+    os.chdir(d);
+    try {
+        rc = execution.run(**kwargs);
+    } finally {
+        (sys.stdout, sys.stderr) = (saved_out, saved_err);
+        os.dup2(saved_fd, 1);
+        os.close(saved_fd);
+        os.chdir(saved_cwd);
+    }
+    native.seek(0);
+    view = {
+        "rc": rc,
+        "out": printed.getvalue().strip(),
+        "native out": native.read(),
+        "err": err.getvalue(),
+        "built": os.path.exists(os.path.join(d, "dist")),
+        "context restored": get_effective_default_codespace_override() == previous
+    };
+    native.close();
+    return view;
 }
 
-test "kind native-binary -> run executes it; jac build writes the binary" {
-    p = _plan("kind = \"native-binary\"\nentry-point = \"main\"\n", "main.jac");
-    assert p.action == "execute";
-    assert p.verb == "native";
-    assert "output" in p.flags;
-    # The build output path is jac build's business, never a run flag.
-    assert p.command_line() == "jac run main.jac" , p.command_line();
-    # An implicit app needs no target: `jac build` resolves it, and a bare
-    # entry basename would lose a nested entry-point's directory.
-    assert p.build_line() == "jac build" , p.build_line();
+"""Where a view differs from what a row wants. A list wants each text inside the
+field, a "<field> lacks" list wants none of them, anything else must be equal."""
+def _wrong(got: dict[str, any], want: dict[str, any]) -> list[str] {
+    wrong: list[str] = [];
+    for key in want {
+        expected = want[key];
+        field = key.removesuffix(" lacks");
+        if field not in got {
+            wrong.append(f"{key}: missing from {got}");
+        } elif key != field {
+            wrong.extend(
+                [
+                    f"{field} has {s!r}"
+                    for s in expected
+                    if s in got[field]
+                ]
+            );
+        } elif isinstance(expected, list) {
+            wrong.extend(
+                [
+                    f"{field} lacks {s!r}: {got[field]!r}"
+                    for s in expected
+                    if s not in got[field]
+                ]
+            );
+        } elif got[key] != expected {
+            wrong.append(f"{key}: {got[key]!r}, want {expected!r}");
+        }
+    }
+    return wrong;
 }
 
-test "kind native-lib -> build-only: its run line is the build line" {
-    p = _plan("kind = \"native-lib\"\nentry-point = \"lib\"\n", "lib.jac");
-    assert p.action == "build";
-    assert p.verb == "native";
-    assert p.flags.get("lib") == True;
-    # The kind routes `jac build` to the shared library; no flag is needed.
-    assert p.command_line() == "jac build" , p.command_line();
-    assert p.build_line() == p.command_line();
+test "each project plans the run its kind asks for" {
+    def explicit(kind: str, module: str) -> str {
+        return f"kind = \"{kind}\"\n"
+            + (f"entry-point = \"{module}\"\n" if module else "");
+    }
+    run_lines = {"run line": "jac run main.jac", "build line": "jac build"};
+    rows = [
+        (
+            explicit("cli", "main"),
+            "main.jac",
+            {
+                "kind": "cli",
+                "action": "execute",
+                "verb": "run",
+                "flags": {},
+                "entry": "main.jac"
+            }
+                | run_lines
+        ),
+        (
+            explicit("cli-native", "main"),
+            "main.jac",
+            {"kind": "cli-native", "action": "execute", "verb": "run", "flags": {}}
+                | run_lines
+        ),
+        # The build output path is jac build's business, never a run flag, and
+        # an implicit app needs no build target.
+        (
+            explicit("native-binary", "main"),
+            "main.jac",
+            {"action": "execute", "verb": "native", "flags": {"output": "<dist>"}}
+                | run_lines
+        ),
+        # Build-only: its run line is the build line; the kind routes the build.
+        (
+            explicit("native-lib", "lib"),
+            "lib.jac",
+            {
+                "action": "build",
+                "verb": "native",
+                "flags": {"lib": True},
+                "run line": "jac build",
+                "build line": "jac build"
+            }
+        ),
+        # Headless, and the default port is not carried (keeps --show clean).
+        (
+            explicit("service", "api"),
+            "api.jac",
+            {
+                "action": "serve",
+                "verb": "run",
+                "flags": {"no_client": True},
+                "run line": "jac run api.jac --no-client"
+            }
+        ),
+        (
+            explicit("service-mesh", "consumer"),
+            "consumer.jac",
+            {"action": "serve", "verb": "run", "flags": {}}
+        ),
+        # A package builds the project, not a single entry file.
+        (
+            explicit("py-package", ""),
+            "main.jac",
+            {
+                "action": "build",
+                "verb": "build",
+                "flags": {"as": "wheel"},
+                "entry": "",
+                "run line": "jac build"
+            }
+        ),
+        (
+            explicit("js-package", ""),
+            "main.jac",
+            {"action": "build", "verb": "build", "flags": {"as": "npm"}}
+        ),
+        # The kind decides the client: no plan carries a client flag.
+        (
+            explicit("web-app", "app"),
+            "app.jac",
+            {"action": "serve", "verb": "run", "flags": {"dev": True}, "ui": "dom"}
+        ),
+        (
+            explicit("web-static", "page"),
+            "page.jac",
+            {"action": "serve", "verb": "run", "flags": {}, "ui": "dom"}
+        ),
+        (
+            explicit("desktop", "app"),
+            "app.jac",
+            {
+                "action": "serve",
+                "verb": "run",
+                "flags": {},
+                "ui": "dom",
+                "run line": "jac run app.jac"
+            }
+        ),
+        # The Expo dev server; `jac build` still makes the mobile shell (no `as`)
+        # and there is no platform unless the app names one.
+        (
+            explicit("mobile", "app"),
+            "app.jac",
+            {
+                "action": "serve",
+                "verb": "run",
+                "flags": {"dev": True},
+                "ui": "mobui",
+                "run line": "jac run app.jac --dev",
+                "build line": "jac build"
+            }
+        ),
+        # A workspace app names its platform in its own table.
+        (
+            '\n[apps.phone]\nkind = "mobile"\nentry-point = "phone.main"\nplatform = "ios"\n',
+            "phone/main.jac",
+            {
+                "flags": {"dev": True, "platform": "ios"},
+                "run line": "jac run phone --dev --platform ios",
+                "build line": "jac build phone --platform ios"
+            }
+        ),
+        # No explicit kind: a plain entry is cli (the main.na.jac marker that
+        # once meant cli-native is retired), a client signal makes a web-app.
+        ("entry-point = \"main\"\n", "main.jac", {"kind": "cli"}),
+        (
+            "entry-point = \"main\"\n\n[placement.pins]\nmain = \"client\"\n",
+            "main.jac",
+            {"kind": "web-app"}
+        ),
+        (
+            "entry-point = \"main\"\n\n[dependencies.pypi]\njac-client = \"*\"\n",
+            "main.jac",
+            {"kind": "web-app"}
+        ),
+        (
+            "entry-point = \"main\"\n\n[client]\npaths = {}\n",
+            "main.jac",
+            {"kind": "web-app"}
+        ),
+        # Module names are independent of the implementation language.
+        ("entry-point = \"main\"\n", "main.py", {"entry": "main.py"}),
+        (explicit("cli", "nope"), "", {"error": ["no entry file", "nope.jac"]})
+    ];
+    shared_flags = {k: dict(KIND_SPECS[k].flags) for k in KIND_SPECS};
+    wrong: dict[str, list[str]] = {};
+    for (toml, entry_name, want) in rows {
+        got = _plan_view(toml, entry_name);
+        if "error" not in want {
+            want = want | {"from its spec": True};
+        }
+        if _wrong(got, want) {
+            wrong[toml] = _wrong(got, want);
+        }
+    }
+    _cleanup();
+    planned = [
+        toml.split("\"")[1]
+        for (toml, e, w) in rows
+        if toml.startswith("kind")
+    ];
+    assert sorted(set(planned) - {"nope"}) == sorted(VALID_KINDS) , planned;
+    assert wrong == {} , wrong;
+    # Planning puts a project's flags on its plan, never on the spec every
+    # project shares.
+    assert {k: dict(KIND_SPECS[k].flags) for k in KIND_SPECS} == shared_flags;
 }
 
-test "kind service -> serve headless" {
-    p = _plan("kind = \"service\"\nentry-point = \"api\"\n", "api.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-    assert p.flags.get("no_client") == True;
-    assert "--no-client" in p.command_line();
-    # default port is not carried (keeps --show clean)
-    assert "port" not in p.flags;
+test "a named file keeps its project's kind and is the plan's entry" {
+    # `jac run main.jac` in a service project serves exactly as bare `jac run`
+    # does, and a package kind that plans without an entry keeps the named file.
+    rows = [
+        ("kind = \"service\"\nentry-point = \"main\"\n", "main.jac", "serve"),
+        ("kind = \"py-package\"\n", "lib.jac", "build")
+    ];
+    for (toml, name, action) in rows {
+        d = _mk_project(toml, name);
+        cfg = JacConfig.discover(start_path=Path(d));
+        assert cfg is not None;
+        named = os.path.join(d, name);
+        plan = plan_app_run(cfg, d, cfg.resolve_app(""), entry_override=named);
+        assert plan is not None , toml;
+        assert (plan.action, plan.entry_path) == (action, named) , toml;
+    }
+    _cleanup();
+}
+
+test "resolve_app_kind: an explicit kind wins; only the implicit app infers" {
+    service = _mk_project("kind = \"service\"\nentry-point = \"main\"\n", "main.jac");
+    client = _mk_project(
+        "entry-point = \"main\"\n\n[dependencies.pypi]\njac-client = \"*\"\n",
+        "main.jac"
+    );
+    for (d, want) in [(service, "service"), (client, "web-app")] {
+        cfg = JacConfig.discover(start_path=Path(d));
+        assert cfg is not None;
+        app = cfg.resolve_app("");
+        assert app.implicit;
+        assert resolve_app_kind(cfg, app, resolve_entry(cfg, d, app)) == want;
+        # An [apps] entry never infers: it is its explicit kind, else cli.
+        named = AppConfig(name="tool", kind="native-binary", entry_point="tool.main");
+        assert resolve_app_kind(cfg, named, "") == "native-binary";
+        plain = AppConfig(name="web", kind="", entry_point="web.main");
+        assert resolve_app_kind(cfg, plain, "") == "cli";
+    }
+    _cleanup();
+}
+
+test "plan_workspace on a plain project yields the implicit app's plan" {
+    d = _mk_project("kind = \"cli\"\nentry-point = \"main\"\n", "main.jac");
+    cfg = JacConfig.discover(start_path=Path(d));
+    assert cfg is not None;
+    plans = plan_workspace(cfg, d);
+    assert len(plans) == 1;
+    assert plans[0].kind == "cli" and plans[0].app == "";
+    assert plans[0].command_line() == "jac run main.jac";
+    _cleanup();
+}
+
+test "KIND_SPECS is the single source of truth for every kind" {
+    assert len(VALID_KINDS) == 12;
+    assert not is_valid_kind("banana") and kind_spec("banana") is None;
+    for kname in VALID_KINDS {
+        assert is_valid_kind(kname);
+        spec = kind_spec(kname);
+        assert spec is not None , f"no spec for {kname}";
+        # The table key and the spec's own name can never drift apart.
+        assert spec.name == kname;
+        assert spec.action in ["execute", "build", "serve"];
+        assert spec.verb in ["run", "build", "native"];
+        assert spec.description;
+        assert spec.`entry;
+        # kind_entry() reads the table rather than a second hardcoded list.
+        assert kind_entry(kname) == spec.`entry;
+    }
+}
+
+test "jac run does what the project's kind and the typed flags ask" {
+    cli = "kind = \"cli\"\nentry-point = \"main\"\n";
+    service = "kind = \"service\"\nentry-point = \"main\"\n";
+    package = "kind = \"py-package\"\n";
+    ok = "with entry { print(\"ok\"); }";
+    def says(text: str) -> str {
+        return f"with entry {{ print(\"{text}\"); }}";
+    }
+    rows = [
+        # --show prints the plan and runs nothing; a plain project is its own
+        # implicit app, so no app row.
+        (
+            "kind = \"cli\"\n",
+            "main.jac",
+            says("SHOULD_NOT_RUN"),
+            {"show": True},
+            {
+                "rc": 0,
+                "out": ["kind         : cli", "action       : execute"],
+                "out lacks": ["app          :", "SHOULD_NOT_RUN"]
+            }
+        ),
+        # With no file, run executes the project from cwd. Native code prints
+        # with C printf straight to fd 1, past sys.stdout.
+        (
+            "kind = \"cli\"\n",
+            "main.jac",
+            says("RAN_CLI_OK"),
+            {},
+            {"rc": 0, "out": ["RAN_CLI_OK"]}
+        ),
+        (
+            "kind = \"cli-native\"\nentry-point = \"main\"\n",
+            "main.jac",
+            says("RAN_NA_OK"),
+            {},
+            {"rc": 0, "native out": ["RAN_NA_OK"]}
+        ),
+        (
+            "kind = \"native-binary\"\nentry-point = \"app\"\n",
+            "app.jac",
+            says("RAN_NB_OK"),
+            {},
+            {"rc": 0, "native out": ["RAN_NB_OK"]}
+        ),
+        # Run never builds: a bare run of a build-only kind gives the build line.
+        (
+            "kind = \"py-package\"\nentry-point = \"lib\"\n",
+            "lib.jac",
+            ok,
+            {},
+            {"rc": 1, "err": ["never builds", "jac build"]}
+        ),
+        (
+            "kind = \"native-lib\"\nentry-point = \"lib\"\n",
+            "lib.jac",
+            ok,
+            {},
+            {"rc": 1, "err": ["never builds", "jac build"]}
+        ),
+        (
+            "kind = \"banana\"\n",
+            "main.jac",
+            ok,
+            {},
+            {"rc": 2, "err": ["unknown kind", "banana"]}
+        ),
+        # A named file runs in a build-only kind; only a bare run refuses.
+        (package, "main.jac", ok, {"target": "main.jac", "show": True}, {"rc": 0}),
+        # Flags are checked against the kind: serve flags need a serving kind
+        # (--serve makes one), entry flags need an executing one (--no-serve).
+        (
+            cli,
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "tunnel": True},
+            {"rc": 1}
+        ),
+        (
+            cli,
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "port": 3000},
+            {"rc": 1}
+        ),
+        (
+            cli,
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "serve_mode": True, "port": 3000},
+            {"rc": 0}
+        ),
+        (
+            service,
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "entry_name": "walk"},
+            {"rc": 1}
+        ),
+        (
+            service,
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "serve_mode": False},
+            {"rc": 0}
+        ),
+        # mobile serves its dev server by default, so an explicit --dev reaches it.
+        (
+            "kind = \"mobile\"\nentry-point = \"main\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "show": True, "dev": True},
+            {"rc": 0}
+        ),
+        (
+            package,
+            "lib.jac",
+            ok,
+            {"target": "lib.jac", "show": True, "port": 3000},
+            {"rc": 1}
+        ),
+        # The python backend runs a native project on Python (printf would
+        # bypass sys.stdout), and restores the compiler context even when the
+        # file does not compile.
+        (
+            "kind = \"cli-native\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "backend": "python"},
+            {"rc": 0, "out": "ok"}
+        ),
+        (
+            "kind = \"cli\"\n",
+            "broken.jac",
+            "with entry { print(",
+            {"target": "broken.jac", "backend": "python"},
+            {"rc": 1}
+        ),
+        # Backend overrides refuse modes they cannot run.
+        (
+            "kind = \"service\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "backend": "invalid"},
+            {"rc": 1}
+        ),
+        (
+            "kind = \"service\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "backend": "python", "show": True},
+            {"rc": 1}
+        ),
+        (
+            "kind = \"service\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "backend": "native", "debug_mode": True},
+            {"rc": 1}
+        ),
+        (
+            "kind = \"service\"\n",
+            "main.jac",
+            ok,
+            {"target": "main.jac", "backend": "python", "entry_name": "f"},
+            {"rc": 1}
+        ),
+        (
+            "kind = \"service\"\n",
+            "main.jac",
+            ok,
+            {"target": "bundle.jab", "backend": "python"},
+            {"rc": 1}
+        )
+    ];
+    wrong: dict[str, list[str]] = {};
+    for (toml, entry_name, body, kwargs, want) in rows {
+        got = _run_view(toml, entry_name, body, kwargs);
+        problems = _wrong(got, {"built": False, "context restored": True} | want);
+        if problems {
+            wrong[f"{toml.splitlines()[0]} {kwargs}"] = problems;
+        }
+    }
+    _cleanup();
+    assert wrong == {} , wrong;
+}
+
+test "serve flags are recognised only when they were actually typed" {
+    # (port, dev, api_port, no_client, faux, host, platform, fleet, workers,
+    # tunnel): the old `client` slot is gone with the --client flag.
+    untyped = [None, None, None, None, None, None, None, False, None, False];
+    rows = [
+        ({}, {}),
+        ({1: True}, {"dev": True}),
+        # --no-client is a real choice, not an absence: False must survive.
+        ({3: False}, {"no_client": False}),
+        # --platform is the only client-side choice that survives.
+        ({6: "ios"}, {"platform": "ios"}),
+        # --fleet and --tunnel are plain switches: only True is an override.
+        ({7: True}, {"fleet": True}),
+        ({9: True}, {"tunnel": True})
+    ];
+    for (typed, want) in rows {
+        args = [typed.get(i, untyped[i]) for i in range(len(untyped))];
+        assert execution._serve_overrides(*args) == want , typed;
+    }
 }
 
 test "a served file binds --port, then JAC_SERVE_PORT, then [serve] port, then 8000" {
@@ -196,467 +693,6 @@ test "a served file binds --port, then JAC_SERVE_PORT, then [serve] port, then 8
     _cleanup();
 }
 
-test "kind service-mesh -> serve consumer" {
-    p = _plan("kind = \"service-mesh\"\nentry-point = \"consumer\"\n", "consumer.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-}
-
-test "kind py-package -> build wheel via build --as" {
-    p = _plan("kind = \"py-package\"\n", "main.jac");
-    assert p.action == "build";
-    assert p.verb == "build";
-    assert p.flags.get("as") == "wheel";
-    # bundle operates on the project, not a single entry file.
-    assert p.entry_path == "";
-    assert p.command_line() == "jac build" , p.command_line();
-}
-
-test "kind js-package -> build npm via build --as" {
-    p = _plan("kind = \"js-package\"\n", "main.jac");
-    assert p.action == "build";
-    assert p.verb == "build";
-    assert p.flags.get("as") == "npm";
-}
-
-test "kind web-app -> serve dev (client framework is core)" {
-    p = _plan("kind = \"web-app\"\nentry-point = \"app\"\n", "app.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-    assert p.flags.get("dev") == True;
-    # The kind decides the client; no plan carries a client flag.
-    assert "client" not in p.flags;
-    assert p.spec.ui == "dom";
-}
-
-test "kind web-static -> serve (client framework is core)" {
-    p = _plan("kind = \"web-static\"\nentry-point = \"page\"\n", "page.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-    assert "client" not in p.flags;
-    assert p.spec.ui == "dom";
-}
-
-test "kind desktop -> serve the desktop client target (core)" {
-    p = _plan("kind = \"desktop\"\nentry-point = \"app\"\n", "app.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-    # The desktop target is a core client target -- it must reach the serve
-    # path, not be turned away as a missing plugin. The kind alone selects
-    # it: there is no --client flag on the plan or the command line.
-    assert "client" not in p.flags;
-    assert p.spec.ui == "dom";
-    assert p.flags == {};
-    assert p.command_line() == "jac run app.jac";
-}
-
-test "kind mobile -> serve the Expo dev server (QR code for a phone)" {
-    p = _plan("kind = \"mobile\"\nentry-point = \"app\"\n", "app.jac");
-    assert p.action == "serve";
-    assert p.verb == "run";
-    assert p.flags.get("dev") == True;
-    # `jac build` still makes the mobile shell, not a default .jab: the kind's
-    # ui says mobUI and there is no `as` projection.
-    assert "client" not in p.flags;
-    assert p.spec.ui == "mobui";
-    assert "as" not in p.flags;
-    assert p.command_line() == "jac run app.jac --dev" , p.command_line();
-    assert p.build_line() == "jac build" , p.build_line();
-}
-
-test "kind mobile with a platform carries it on the plan" {
-    p = _plan("kind = \"mobile\"\nentry-point = \"app\"\n", "app.jac");
-    assert "platform" not in p.flags , "no platform unless the app names one";
-    # A workspace app names its platform in its own table.
-    d = _mk_project(
-        '\n[apps.phone]\nkind = "mobile"\nentry-point = "phone.main"\nplatform = "ios"\n'
-    );
-    os.makedirs(os.path.join(d, "phone"), exist_ok=True);
-    with open(os.path.join(d, "phone", "main.jac"), "w") as f {
-        f.write("with entry { print(\"ok\"); }");
-    }
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    plan = plan_app_run(cfg, d, cfg.resolve_app(""));
-    assert plan.flags == {"dev": True, "platform": "ios"};
-    assert plan.command_line() == "jac run phone --dev --platform ios";
-    assert plan.build_line() == "jac build phone --platform ios";
-}
-
-# ---------------------------------------------------------------------------
-# Kind inference (no explicit [project] kind)
-# ---------------------------------------------------------------------------
-test "plain .jac entry no longer infers cli-native (marker retired)" {
-    # Pre-0.35 a main.na.jac entry inferred cli-native from the filename.
-    # With the marker retired, native is a placement decision, not a kind
-    # signal: plain .jac infers "cli" and cli-native must be explicit.
-    p = _plan("entry-point = \"main\"\n", "main.jac");
-    assert p.kind == "cli";
-}
-
-test "infer web-app from a client-pinned entry" {
-    p = _plan(
-        "entry-point = \"main\"\n\n[placement.pins]\nmain = \"client\"\n", "main.jac"
-    );
-    assert p.kind == "web-app";
-}
-
-test "infer cli from plain .jac entry" {
-    p = _plan("entry-point = \"main\"\n", "main.jac");
-    assert p.kind == "cli";
-}
-
-test "infer web-app from plain .jac when jac-client is a dependency" {
-    p = _plan(
-        "entry-point = \"main\"\n\n[dependencies.pypi]\njac-client = \"*\"\n",
-        "main.jac"
-    );
-    assert p.kind == "web-app";
-}
-
-test "infer web-app from plain .jac when [client] is configured" {
-    p = _plan("entry-point = \"main\"\n\n[client]\npaths = {}\n", "main.jac");
-    assert p.kind == "web-app";
-}
-
-# ---------------------------------------------------------------------------
-# Entry-point resolution
-# ---------------------------------------------------------------------------
-test "module entry resolves a Python implementation" {
-    # Module names are independent of the implementation language.
-    p = _plan("entry-point = \"main\"\n", "main.py", entry_body="print('ok')");
-    assert p.entry_path.endswith("main.py");
-}
-
-test "missing entry is a planning error for runnable kinds" {
-    d = _mk_project("kind = \"cli\"\nentry-point = \"nope\"\n", "");
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    raised = "";
-    try {
-        plan_app_run(cfg, d, cfg.resolve_app(""));
-    } except ValueError as e {
-        raised = str(e);
-    }
-    assert "no entry file" in raised , raised;
-    assert "nope.jac" in raised , raised;
-}
-
-# ---------------------------------------------------------------------------
-# Kind resolution (resolve_app_kind)
-# ---------------------------------------------------------------------------
-test "resolve_app_kind: an explicit kind wins for any app" {
-    d = _mk_project("kind = \"service\"\nentry-point = \"main\"\n", "main.jac");
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    app = cfg.resolve_app("");
-    assert app.implicit;
-    assert resolve_app_kind(cfg, app, resolve_entry(cfg, d, app)) == "service";
-    named = AppConfig(name="tool", kind="native-binary", entry_point="tool.main");
-    assert resolve_app_kind(cfg, named, "") == "native-binary";
-}
-
-test "resolve_app_kind: only the implicit app infers; an [apps] entry is cli" {
-    d = _mk_project(
-        "entry-point = \"main\"\n\n[dependencies.pypi]\njac-client = \"*\"\n",
-        "main.jac"
-    );
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    implicit = cfg.resolve_app("");
-    assert resolve_app_kind(cfg, implicit, resolve_entry(cfg, d, implicit))
-        == "web-app";
-    explicit = AppConfig(name="web", kind="", entry_point="web.main");
-    assert resolve_app_kind(cfg, explicit, "") == "cli";
-}
-
-test "plan_workspace on a plain project yields the implicit app's plan" {
-    d = _mk_project("kind = \"cli\"\nentry-point = \"main\"\n", "main.jac");
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    plans = plan_workspace(cfg, d);
-    assert len(plans) == 1;
-    assert plans[0].kind == "cli" and plans[0].app == "";
-    assert plans[0].command_line() == "jac run main.jac";
-}
-
-# ---------------------------------------------------------------------------
-# Validation helpers
-# ---------------------------------------------------------------------------
-test "is_valid_kind accepts known and rejects unknown kinds" {
-    assert is_valid_kind("cli");
-    assert is_valid_kind("service");
-    assert not is_valid_kind("banana");
-    assert len(VALID_KINDS) == 12;
-}
-
-test "KIND_SPECS is the single source of truth for every kind" {
-    assert kind_spec("banana") is None;
-    for kname in VALID_KINDS {
-        spec = kind_spec(kname);
-        assert spec is not None , f"no spec for {kname}";
-        # The table key and the spec's own name can never drift apart.
-        assert spec.name == kname;
-        assert spec.action in ["execute", "build", "serve"];
-        assert spec.verb in ["run", "build", "native"];
-        assert spec.description;
-        assert spec.`entry;
-        # kind_entry() reads the table rather than a second hardcoded list.
-        assert kind_entry(kname) == spec.`entry;
-    }
-}
-
-test "a plan carries the spec it was planned from" {
-    p = _plan("kind = \"cli\"\n", "main.jac");
-    assert p.spec is KIND_SPECS["cli"];
-    assert p.kind == "cli" and p.kind == p.spec.name;
-    assert p.action == p.spec.action and p.verb == p.spec.verb;
-}
-
-test "planning never mutates the shared spec's flags" {
-    p = _plan("kind = \"native-binary\"\nentry-point = \"main\"\n", "main.jac");
-    assert "output" in p.flags;
-    # The output landed on the plan, not on the table entry every project shares.
-    assert "output" not in KIND_SPECS["native-binary"].flags;
-}
-
-# ---------------------------------------------------------------------------
-# CLI integration: --show plan + real execution of cheap kinds
-# ---------------------------------------------------------------------------
-test "jac run --show prints the plan without executing" {
-    d = _mk_project(
-        "kind = \"cli\"\n", "main.jac", "with entry { print(\"SHOULD_NOT_RUN\"); }"
-    );
-    old = os.getcwd();
-    os.chdir(d);
-    captured = io.StringIO();
-    sys.stdout = captured;
-    try {
-        rc = execution.run(target="", show=True);
-    } finally {
-        sys.stdout = sys.__stdout__;
-        os.chdir(old);
-    }
-    out = captured.getvalue();
-    assert rc == 0;
-    assert "kind         : cli" in out;
-    assert "action       : execute" in out;
-    # A plain project is its own implicit app: no app row is printed.
-    assert "app          :" not in out;
-    assert "SHOULD_NOT_RUN" not in out;
-}
-
-test "jac run with no file executes a cli project from cwd" {
-    d = _mk_project(
-        "kind = \"cli\"\n", "main.jac", "with entry { print(\"RAN_CLI_OK\"); }"
-    );
-    old = os.getcwd();
-    os.chdir(d);
-    captured = io.StringIO();
-    sys.stdout = captured;
-    try {
-        rc = execution.run(target="");
-    } finally {
-        sys.stdout = sys.__stdout__;
-        os.chdir(old);
-    }
-    out = captured.getvalue();
-    assert rc == 0 , f"expected success, got rc={rc}, out={out}";
-    assert "RAN_CLI_OK" in out;
-}
-
-test "jac run with no file executes a cli-native project from cwd" {
-    # cli-native prints via the JIT'd binary, which writes to fd 1 directly
-    # (C printf) -- so we capture at the file-descriptor level, not sys.stdout.
-    d = _mk_project(
-        "kind = \"cli-native\"\nentry-point = \"main\"\n",
-        "main.jac",
-        "with entry { print(\"RAN_NA_OK\"); }"
-    );
-    old = os.getcwd();
-    os.chdir(d);
-    cap = tempfile.TemporaryFile(mode="w+");
-    saved_fd = os.dup(1);
-    os.dup2(cap.fileno(), 1);
-    try {
-        rc = execution.run(target="");
-    } finally {
-        sys.stdout.flush();
-        os.dup2(saved_fd, 1);
-        os.close(saved_fd);
-        os.chdir(old);
-    }
-    cap.seek(0);
-    out = cap.read();
-    cap.close();
-    assert rc == 0 , f"expected success, got rc={rc}";
-    assert "RAN_NA_OK" in out , f"expected native output, got: {out}";
-    _cleanup();
-}
-
-test "jac run executes a native-binary project and builds nothing" {
-    d = _mk_project(
-        "kind = \"native-binary\"\nentry-point = \"app\"\n",
-        "app.jac",
-        "with entry { print(\"RAN_NB_OK\"); }"
-    );
-    old = os.getcwd();
-    os.chdir(d);
-    cap = tempfile.TemporaryFile(mode="w+");
-    saved_fd = os.dup(1);
-    os.dup2(cap.fileno(), 1);
-    try {
-        rc = execution.run(target="");
-    } finally {
-        sys.stdout.flush();
-        os.dup2(saved_fd, 1);
-        os.close(saved_fd);
-        os.chdir(old);
-    }
-    cap.seek(0);
-    out = cap.read();
-    cap.close();
-    assert rc == 0 , f"expected success, got rc={rc}";
-    assert "RAN_NB_OK" in out , f"expected native output, got: {out}";
-    assert not os.path.exists(os.path.join(d, "dist")) , "jac run must not build";
-    _cleanup();
-}
-
-test "jac run refuses a build-only kind with the jac build line" {
-    for (kind, line) in [("py-package", "jac build"), ("native-lib", "jac build"), ] {
-        d = _mk_project(f"kind = \"{kind}\"\nentry-point = \"lib\"\n", "lib.jac");
-        old = os.getcwd();
-        os.chdir(d);
-        captured = io.StringIO();
-        sys.stderr = captured;
-        try {
-            rc = execution.run(target="");
-        } finally {
-            sys.stderr = sys.__stderr__;
-            os.chdir(old);
-        }
-        err = captured.getvalue();
-        assert rc == 1 , f"{kind}: rc={rc}, err={err}";
-        assert "never builds" in err and line in err , f"{kind}: {err}";
-        assert not os.path.exists(os.path.join(d, "dist")) , f"{kind}: built";
-    }
-    _cleanup();
-}
-
-# ---------------------------------------------------------------------------
-# Unknown explicit kind is rejected by the CLI with a clear message
-# ---------------------------------------------------------------------------
-test "unknown explicit kind is reported by jac run" {
-    d = _mk_project("kind = \"banana\"\n", "main.jac");
-    old = os.getcwd();
-    os.chdir(d);
-    captured = io.StringIO();
-    sys.stderr = captured;
-    try {
-        rc = execution.run(target="");
-    } finally {
-        sys.stderr = sys.__stderr__;
-        os.chdir(old);
-    }
-    err = captured.getvalue();
-    assert rc == 2 , f"rc={rc}, err={err}";
-    assert "unknown kind" in err and "banana" in err , err;
-    _cleanup();
-}
-
-# ---------------------------------------------------------------------------
-# The merged `jac run`: explicit-file kind resolution and flag gating
-# ---------------------------------------------------------------------------
-test "an explicitly named file resolves the project kind, not a bare execute" {
-    d = _mk_project(
-        "kind = \"service\"\nentry-point = \"main\"\n",
-        "main.jac",
-        entry_body="with entry { }"
-    );
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    plan = plan_app_run(
-        cfg, d, cfg.resolve_app(""), entry_override=os.path.join(d, "main.jac")
-    );
-    assert plan is not None;
-    # `jac run main.jac` in a service project serves, exactly as bare `jac run`
-    # does -- the pre-merge asymmetry (file => execute) is gone.
-    assert plan.action == "serve";
-    assert plan.entry_path == os.path.join(d, "main.jac");
-}
-
-test "a named file executes in a build-only kind; only a bare run refuses" {
-    d = _mk_project("kind = \"py-package\"\n", "main.jac", entry_body="with entry { }");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        # A bare `jac run` refuses the wheel kind; naming the file runs it.
-        rc = execution.run(target="main.jac", show=True);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 0;
-    _cleanup();
-}
-
-test "entry_override keeps a named file for kinds that plan without one" {
-    d = _mk_project("kind = \"py-package\"\n", "lib.jac");
-    cfg = JacConfig.discover(start_path=Path(d));
-    assert cfg is not None;
-    app = cfg.resolve_app("");
-    bare = plan_app_run(cfg, d, app);
-    assert bare is not None and bare.entry_path == "";
-    named = plan_app_run(cfg, d, app, entry_override=os.path.join(d, "lib.jac"));
-    assert named is not None;
-    assert named.entry_path == os.path.join(d, "lib.jac");
-}
-
-test "serve flags are recognised only when they were actually typed" {
-    # (port, dev, api_port, no_client, faux, host, platform, fleet, workers): the
-    # old `client` slot is gone with the --client flag.
-    over = execution._serve_overrides(
-        None, None, None, None, None, None, None, False, None
-    );
-    assert over == {};
-    over = execution._serve_overrides(
-        None, True, None, None, None, None, None, False, None
-    );
-    assert over == {"dev": True};
-    # --no-client is a real choice, not an absence: False must survive.
-    over = execution._serve_overrides(
-        None, None, None, False, None, None, None, False, None
-    );
-    assert over == {"no_client": False};
-    # --platform is the only client-side choice that survives.
-    over = execution._serve_overrides(
-        None, None, None, None, None, None, "ios", False, None
-    );
-    assert over == {"platform": "ios"};
-    # --fleet is a plain switch: only True is an override.
-    over = execution._serve_overrides(
-        None, None, None, None, None, None, None, True, None
-    );
-    assert over == {"fleet": True};
-    # --tunnel is a plain switch too.
-    over = execution._serve_overrides(
-        None, None, None, None, None, None, None, False, None, True
-    );
-    assert over == {"tunnel": True};
-}
-
-test "--tunnel is a serve flag: an executing kind refuses it" {
-    d = _mk_project("kind = \"cli\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="main.jac", show=True, tunnel=True);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 1;
-    _cleanup();
-}
-
 test "--tunnel serves only a mobile app bound for a device" {
     d = _mk_project(
         '\n[apps.phone]\nkind = "mobile"\nentry-point = "main"\n'
@@ -684,87 +720,6 @@ test "entry-only flags are reported by their CLI spelling" {
         == ["--entry", "--node", "--root", "--debug"];
 }
 
-test "--port on a cli-kind project is a hard error, not a silent no-op" {
-    d = _mk_project("kind = \"cli\"\nentry-point = \"main\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="main.jac", show=True, port=3000);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 1;
-}
-
-test "--serve overrides a non-serving kind instead of erroring" {
-    d = _mk_project("kind = \"cli\"\nentry-point = \"main\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="main.jac", show=True, serve_mode=True, port=3000);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 0;
-}
-
-test "--entry against a serving kind is a hard error" {
-    d = _mk_project("kind = \"service\"\nentry-point = \"main\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="main.jac", show=True, entry_name="walk");
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 1;
-}
-
-test "--no-serve forces execution of a serving kind" {
-    d = _mk_project("kind = \"service\"\nentry-point = \"main\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="main.jac", show=True, serve_mode=False);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 0;
-}
-
-test "temp projects from the merged-dispatch cases are removed" {
-    _cleanup();
-    assert _tmp_dirs == [];
-}
-
-test "a mobile app accepts serve flags (its dev server)" {
-    d = _mk_project("kind = \"mobile\"\nentry-point = \"main\"\n", "main.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        # `mobile` serves its dev server by default; an explicit --dev must
-        # reach it rather than be refused as a serve-only flag.
-        rc = execution.run(target="main.jac", show=True, dev=True);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 0;
-    _cleanup();
-}
-
-test "a library build kind refuses serve flags" {
-    d = _mk_project("kind = \"py-package\"\n", "lib.jac");
-    saved = os.getcwd();
-    try {
-        os.chdir(d);
-        rc = execution.run(target="lib.jac", show=True, port=3000);
-    } finally {
-        os.chdir(saved);
-    }
-    assert rc == 1;
-    _cleanup();
-}
-
 test "--serve is a plain serve: the kind's dev default does not ride along" {
     d = _mk_project("kind = \"web-app\"\nentry-point = \"main\"\n", "main.jac");
     cfg = JacConfig.discover(start_path=Path(d));
@@ -778,27 +733,6 @@ test "--serve is a plain serve: the kind's dev default does not ride along" {
     # Kind properties other than the dev default still ride along.
     svc = _plan("kind = \"service\"\nentry-point = \"api\"\n", "api.jac");
     assert execution._kind_serve_flags(svc, True, True).get("no_client") == True;
-    _cleanup();
-}
-
-test "python backend overrides a native project and restores compiler context" {
-    import from jaclang.compiler.frontend.codeinfo {
-        get_effective_default_codespace_override
-    }
-    d = _mk_project("kind = \"cli-native\"\n", "main.jac");
-    previous = get_effective_default_codespace_override();
-    captured = io.StringIO();
-    saved = sys.stdout;
-    try {
-        sys.stdout = captured;
-        rc = execution.run(target=os.path.join(d, "main.jac"), backend="python");
-    } finally {
-        sys.stdout = saved;
-    }
-    # Native printf bypasses StringIO: this proves Python executed the entry.
-    assert rc == 0;
-    assert captured.getvalue().strip() == "ok";
-    assert get_effective_default_codespace_override() == previous;
     _cleanup();
 }
 
@@ -824,17 +758,6 @@ test "backend flag selects either executor and forwards program arguments" {
         assert result.returncode == 0 , result.stderr;
         assert result.stdout.strip() == "forwarded" , result.stdout;
     }
-    _cleanup();
-}
-
-test "backend override rejects unsupported execution modes" {
-    d = _mk_project("kind = \"service\"\n", "main.jac");
-    source = os.path.join(d, "main.jac");
-    assert execution.run(target=source, backend="invalid") == 1;
-    assert execution.run(target=source, backend="python", show=True) == 1;
-    assert execution.run(target=source, backend="native", debug_mode=True) == 1;
-    assert execution.run(target=source, backend="python", entry_name="f") == 1;
-    assert execution.run(target="bundle.jab", backend="python") == 1;
     _cleanup();
 }
 
@@ -908,15 +831,4 @@ test "a served bundle takes --port after it and refuses other program arguments"
         }
         _cleanup();
     }
-}
-
-test "python backend restores compiler context when compilation fails" {
-    import from jaclang.compiler.frontend.codeinfo {
-        get_effective_default_codespace_override
-    }
-    d = _mk_project("kind = \"cli\"\n", "broken.jac", "with entry { print(");
-    previous = get_effective_default_codespace_override();
-    assert execution.run(target=os.path.join(d, "broken.jac"), backend="python") == 1;
-    assert get_effective_default_codespace_override() == previous;
-    _cleanup();
 }
