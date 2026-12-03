@@ -93,6 +93,11 @@ test "the checker makes a name a Jac module does not define E1145 and keeps W110
             {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ValueError")}
         ),
         (
+            "try/except empty tuple",
+            "E1145",
+            {"lib.jac": lib, "main.jac": guarded.replace("EXC", "()")}
+        ),
+        (
             "try/except ModuleNotFoundError",
             "E1145",
             {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ModuleNotFoundError")}

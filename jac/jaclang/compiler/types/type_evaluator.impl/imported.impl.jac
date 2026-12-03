@@ -790,7 +790,7 @@ impl TypeEvaluator._import_error_is_handled(
                 );
                 if any(
                     not isinstance(t, ClassType) or t.is_builtin(caught)
-                    for t in (alts or [None])
+                    for t in ([None] if alts is None else alts)
                 ) {
                     return True;
                 }
