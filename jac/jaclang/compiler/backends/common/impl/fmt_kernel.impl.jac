@@ -593,6 +593,36 @@ impl jac_int_parse(text: str, base: int) -> int {
     return -value if neg else value;
 }
 
+impl jac_bytes_maketrans(src: bytes, dst: bytes) -> bytes {
+    if len(src) != len(dst) {
+        raise ValueError("maketrans arguments must have same length");
+    }
+    table = bytearray(256);
+    for i in range(256) {
+        table[i] = i;
+    }
+    for i in range(len(src)) {
+        table[src[i]] = dst[i];
+    }
+    return bytes(table);
+}
+
+impl jac_bytes_translate(
+    data: bytes, table: bytes, has_table: bool, delete: bytes, has_delete: bool
+) -> bytes {
+    if has_table and len(table) != 256 {
+        raise ValueError("translation table must be 256 characters long");
+    }
+    out = bytearray();
+    for v in data {
+        if has_delete and v in delete {
+            continue;
+        }
+        out.append(table[v] if has_table else v);
+    }
+    return bytes(out);
+}
+
 impl jac_bytes_hex(data: bytes) -> str {
     digits = "0123456789abcdef";
     out = "";
