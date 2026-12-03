@@ -88,6 +88,11 @@ test "the checker makes a name a Jac module does not define E1145 and keeps W110
             }
         ),
         (
+            "try/except ValueError",
+            "E1145",
+            {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ValueError")}
+        ),
+        (
             "try/except ModuleNotFoundError",
             "E1145",
             {"lib.jac": lib, "main.jac": guarded.replace("EXC", "ModuleNotFoundError")}
