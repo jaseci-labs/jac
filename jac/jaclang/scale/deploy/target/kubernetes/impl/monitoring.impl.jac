@@ -2210,20 +2210,14 @@ impl MonitoringDeployer.destroy(
     cluster_role_binding_name = f"{namespace}-{ksm_name}";
     prometheus_cluster_role_name = f"{namespace}-{prometheus_name}";
 
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, prometheus_name, namespace, 'Deployment'
-    );
+    delete_if_exists(apps_v1.delete_namespaced_deployment, prometheus_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{prometheus_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service,
-        f"{prometheus_name}-service",
-        namespace,
-        'Service'
+        core_v1.delete_namespaced_service, f"{prometheus_name}-service", namespace
     );
     try {
         core_v1.delete_namespaced_config_map(
@@ -2245,11 +2239,9 @@ impl MonitoringDeployer.destroy(
         }
     }
 
+    delete_if_exists(apps_v1.delete_namespaced_deployment, ksm_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_deployment, ksm_name, namespace, 'Deployment'
-    );
-    delete_if_exists(
-        core_v1.delete_namespaced_service, f"{ksm_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{ksm_name}-service", namespace
     );
     try {
         core_v1.delete_namespaced_service_account(
@@ -2300,20 +2292,17 @@ impl MonitoringDeployer.destroy(
         }
     }
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{ne_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{ne_name}-service", namespace
     );
 
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, loki_name, namespace, 'Deployment'
-    );
+    delete_if_exists(apps_v1.delete_namespaced_deployment, loki_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{loki_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{loki_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{loki_name}-service", namespace
     );
     try {
         core_v1.delete_namespaced_config_map(
@@ -2361,7 +2350,7 @@ impl MonitoringDeployer.destroy(
     }
 
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{alloy_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{alloy_name}-service", namespace
     );
     alloy_cr_name = f"{namespace}-{alloy_name}";
     try {
@@ -2380,17 +2369,14 @@ impl MonitoringDeployer.destroy(
     }
 
     tempo_name = f"{app_name}-tempo";
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, tempo_name, namespace, 'Deployment'
-    );
+    delete_if_exists(apps_v1.delete_namespaced_deployment, tempo_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{tempo_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{tempo_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{tempo_name}-service", namespace
     );
     try {
         core_v1.delete_namespaced_config_map(
@@ -2411,14 +2397,9 @@ impl MonitoringDeployer.destroy(
         }
     }
 
+    delete_if_exists(apps_v1.delete_namespaced_deployment, grafana_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_deployment, grafana_name, namespace, 'Deployment'
-    );
-    delete_if_exists(
-        core_v1.delete_namespaced_service,
-        f"{grafana_name}-service",
-        namespace,
-        'Service'
+        core_v1.delete_namespaced_service, f"{grafana_name}-service", namespace
     );
     for cm_name in [
         f"{grafana_name}-datasources",
@@ -2435,16 +2416,10 @@ impl MonitoringDeployer.destroy(
     }
     delete_k8s_secret(core_v1, namespace, f"{grafana_name}-secret");
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{prometheus_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{prometheus_name}-sa", namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{grafana_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{grafana_name}-sa", namespace
     );
 
     if self.logger {
@@ -2934,8 +2909,7 @@ impl MonitoringDeployer._ensure_data_pvc(
         delete_if_exists(
             apps_v1.delete_namespaced_deployment,
             manifest['metadata']['labels']['app'],
-            namespace,
-            'Deployment'
+            namespace
         );
         wait_until_deleted(
             lambda { core_v1.read_namespaced_persistent_volume_claim(

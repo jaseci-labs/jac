@@ -1476,9 +1476,7 @@ impl KubernetesTarget.reap_superseded_deployments(
         if current is None or current == name {
             continue;
         }
-        delete_if_exists(
-            apps_v1.delete_namespaced_deployment, name, namespace, "Deployment"
-        );
+        delete_if_exists(apps_v1.delete_namespaced_deployment, name, namespace);
         self._emit(
             "apply",
             "ok",
@@ -1854,8 +1852,7 @@ impl KubernetesTarget._apply_or_replace_pvc(
             delete_if_exists(
                 core_v1.delete_namespaced_pod,
                 bundle_loader_pod_name(k8s_safe_name(self.k8s_config.app_name)),
-                namespace,
-                'Pod'
+                namespace
             );
             wait_until_deleted(
                 lambda { core_v1.read_namespaced_persistent_volume_claim(
@@ -2039,10 +2036,7 @@ impl KubernetesTarget._destroy_pvcs(
 ) {
     for pvc_name in pvc_names {
         delete_if_exists(
-            core_v1.delete_namespaced_persistent_volume_claim,
-            pvc_name,
-            namespace,
-            'PersistentVolumeClaim'
+            core_v1.delete_namespaced_persistent_volume_claim, pvc_name, namespace
         );
     }
 }
@@ -2051,8 +2045,7 @@ impl KubernetesTarget._destroy_app_pvcs(app_name: str, namespace: str, core_v1: 
     delete_if_exists(
         core_v1.delete_namespaced_pod,
         bundle_loader_pod_name(k8s_safe_name(app_name)),
-        namespace,
-        'Pod'
+        namespace
     );
     self._destroy_pvcs(self._app_pvc_names(app_name), namespace, core_v1);
 }
@@ -2271,19 +2264,14 @@ impl KubernetesTarget._destroy_app_database(
     app_name: str, namespace: str, apps_v1: any, core_v1: any
 ) {
     pg_name: str = f"{app_name}-postgres";
+    delete_if_exists(apps_v1.delete_namespaced_stateful_set, pg_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_stateful_set, pg_name, namespace, 'StatefulSet'
-    );
-    delete_if_exists(
-        core_v1.delete_namespaced_service, f"{pg_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{pg_name}-service", namespace
     );
     delete_k8s_secret(core_v1, namespace, f"{pg_name}-secret");
     delete_k8s_secret(core_v1, namespace, f"{app_name}-external-db");
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{pg_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{pg_name}-sa", namespace
     );
 }
 

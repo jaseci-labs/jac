@@ -497,9 +497,7 @@ impl namespace_is_owned(core_v1: client.CoreV1Api, namespace: str, owner: str) -
 }
 
 
-impl delete_if_exists(
-    delete_func: Callable, name: str, namespace: str, kind: str
-) -> None {
+impl delete_if_exists(delete_func: Callable, name: str, namespace: str) -> None {
     try {
         delete_func(name, namespace);
     } except ApiException as e {

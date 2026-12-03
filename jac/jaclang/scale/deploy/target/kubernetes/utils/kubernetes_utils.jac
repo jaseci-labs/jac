@@ -54,9 +54,7 @@ def delete_k8s_secret(
     core_v1: client.CoreV1Api, namespace: str, secret_name: str
 ) -> None;
 
-def delete_if_exists(
-    delete_func: Callable, name: str, namespace: str, kind: str
-) -> None;
+def delete_if_exists(delete_func: Callable, name: str, namespace: str) -> None;
 
 def ensure_namespace_exists(namespace: str, owner: str) -> None;
 
