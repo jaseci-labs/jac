@@ -52,7 +52,7 @@ impl KubernetesPostgresProvider._qualify_external_url(url: str) -> str {
             f"and this deploy targets namespace '{target_ns or 'default'}'. "
             "The deployed pod would fail DNS resolution on startup. Either "
             "write the fully qualified host (for example "
-            f"'{host}.<namespace>.{CLUSTER_DNS_SUFFIX}'), or set "
+            f"'{host}.<namespace>.{K8S_CLUSTER_DNS_SUFFIX}'), or set "
             "[scale.kubernetes] database_namespace to the namespace that "
             f"runs '{host}'."
         );
@@ -69,7 +69,7 @@ impl KubernetesPostgresProvider._qualify_external_url(url: str) -> str {
         userinfo = f"{userinfo}@";
     }
     port = f":{parts.port}" if parts.port else '';
-    netloc = f"{userinfo}{host}.{source_ns}.{CLUSTER_DNS_SUFFIX}{port}";
+    netloc = f"{userinfo}{host}.{source_ns}.{K8S_CLUSTER_DNS_SUFFIX}{port}";
     return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment));
 }
 

@@ -3,8 +3,7 @@ import secrets as _pysecrets;
 
 glob PG_PORT = 5432,
      PG_IMAGE = 'postgres:18',
-     POD_NAMESPACE_FILE = '/var/run/secrets/kubernetes.io/serviceaccount/namespace',
-     CLUSTER_DNS_SUFFIX = 'svc.cluster.local';
+     POD_NAMESPACE_FILE = '/var/run/secrets/kubernetes.io/serviceaccount/namespace';
 
 
 obj KubernetesPostgresProvider {

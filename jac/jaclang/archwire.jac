@@ -14187,6 +14187,7 @@ graph import scale {
             | deploy.target.kubernetes.runtime_resolver.build_k8s_registry_routes {
             in_cluster_namespace
         },
+        deploy.database.kubernetes_postgres { K8S_CLUSTER_DNS_SUFFIX },
         deploy.target.kubernetes.database_provisioner
             | deploy.target.kubernetes.monitoring
             | deploy.target.kubernetes.ops_rbac
