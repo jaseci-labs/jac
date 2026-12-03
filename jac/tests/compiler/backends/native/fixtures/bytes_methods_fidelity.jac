@@ -4,6 +4,23 @@ def hexed(data: bytes) -> str {
     return data.hex();
 }
 
+def checks(data: bytes) -> str {
+    out = "";
+    for flag in [
+        data.isalnum(),
+        data.isalpha(),
+        data.isdigit(),
+        data.isspace(),
+        data.isascii(),
+        data.islower(),
+        data.isupper(),
+        data.istitle()
+    ] {
+        out += "1" if flag else "0";
+    }
+    return out;
+}
+
 def unhexed(text: str) -> bytes {
     return bytes.fromhex(text);
 }
@@ -42,6 +59,9 @@ with entry {
     print(len(hexed(b"")));
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
+    print(checks(b""), checks(b"a1"), checks(b"abc"), checks(b"ABC"), checks(b"123"));
+    print(checks(b" \t\x0b"), checks(b"Hi Yo"), checks(b"HEllo"), checks(b"A1B"));
+    print(checks(b"They'Re"), checks(b"a\x80"), checks(b"abc1"), checks(b"a b"));
     print(unhex_error("0g"));
     print(unhex_error("abc"));
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
@@ -52,6 +72,7 @@ with entry {
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

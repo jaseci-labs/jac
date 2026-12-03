@@ -555,6 +555,14 @@ class NativeBytesEmitter(BytesEmitter[(ir.Value, NativeEmitCtx)]) {
         self: NativeBytesEmitter, ctx: NativeEmitCtx, name: str, values: list[ir.Value]
     ) -> (ir.Value | None);
 
+    def _emit_check(
+        self: NativeBytesEmitter,
+        ctx: NativeEmitCtx,
+        target: ir.Value,
+        args: list[ir.Value],
+        kind: int
+    ) -> (ir.Value | None);
+
     def _optional_bytes(
         self: NativeBytesEmitter, ctx: NativeEmitCtx, arg: ir.Value, target: ir.Value
     ) -> (tuple[ir.Value, ir.Value] | None);

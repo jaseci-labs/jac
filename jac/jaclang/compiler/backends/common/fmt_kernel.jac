@@ -57,6 +57,10 @@ def jac_bytes_fromhex(text: str) -> bytes;
 
 def _jac_bytes_is_space(v: int) -> bool;
 
+def _jac_bytes_in_class(v: int, kind: int) -> bool;
+
+def jac_bytes_check(data: bytes, kind: int) -> bool;
+
 def jac_bytes_upper(data: bytes) -> bytes;
 
 def jac_bytes_lower(data: bytes) -> bytes;
