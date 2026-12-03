@@ -1,7 +1,24 @@
-"""bytes methods natively and in Python: hex, fromhex, case, strip, split,
-replace and join, including the optional-argument shapes."""
+"""bytes methods natively and in Python: hex, fromhex, case, strip, affix removal,
+split, rsplit, splitlines, replace and join, including the optional-argument shapes."""
 def hexed(data: bytes) -> str {
     return data.hex();
+}
+
+def checks(data: bytes) -> str {
+    out = "";
+    for flag in [
+        data.isalnum(),
+        data.isalpha(),
+        data.isdigit(),
+        data.isspace(),
+        data.isascii(),
+        data.islower(),
+        data.isupper(),
+        data.istitle()
+    ] {
+        out += "1" if flag else "0";
+    }
+    return out;
 }
 
 def unhexed(text: str) -> bytes {
@@ -33,6 +50,18 @@ def stripped(data: bytes, chars: (bytes | None)) -> str {
         + data.rstrip(chars).hex();
 }
 
+def padded(data: bytes, width: int, fill: bytes) -> str {
+    try {
+        return data.ljust(width, fill).hex()
+            + " "
+            + data.rjust(width, fill).hex()
+            + " "
+            + data.center(width, fill).hex();
+    } except TypeError as err {
+        return str(err);
+    }
+}
+
 def split_by(data: bytes, sep: (bytes | None), maxsplit: int) -> str {
     return shown(data.split(sep, maxsplit));
 }
@@ -42,16 +71,49 @@ with entry {
     print(len(hexed(b"")));
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
+    print(checks(b""), checks(b"a1"), checks(b"abc"), checks(b"ABC"), checks(b"123"));
+    print(checks(b" \t\x0b"), checks(b"Hi Yo"), checks(b"HEllo"), checks(b"A1B"));
+    print(checks(b"They'Re"), checks(b"a\x80"), checks(b"abc1"), checks(b"a b"));
     print(unhex_error("0g"));
     print(unhex_error("abc"));
+    print(
+        b"hELLO wORLD\xe9".capitalize().hex(),
+        b"".capitalize().hex(),
+        b"1aB".capitalize().hex()
+    );
+    print(b"they're bill's a1b\xe9x".title().hex(), b"Hi wORLD\xc9".swapcase().hex());
     print(b"abZ\xe9".upper().hex(), b"ABz\xc9".lower().hex());
+    print(
+        b"hello".removeprefix(b"he").hex(),
+        b"hello".removeprefix(b"lo").hex(),
+        b"hello".removesuffix(b"lo").hex(),
+        b"hello".removesuffix(b"").hex()
+    );
     print(stripped(b"  a b \n", None), stripped(b"xxaxx", b"x"));
+    print(padded(b"ab", 5, b"*"), padded(b"abc", 6, b"*"), padded(b"abc", 2, b"*"));
+    print(
+        padded(b"ab", -9223372036854775807 - 1, b"*"),
+        b"-4".zfill(-9223372036854775807 - 1).hex()
+    );
+    print(padded(b"ab", 5, b"**"), b"ab".center(5).hex(), b"ab".ljust(4).hex());
+    print(
+        b"-42".zfill(6).hex(),
+        b"+x".zfill(4).hex(),
+        b"42".zfill(1).hex(),
+        b"".zfill(3).hex()
+    );
     print(shown(b"  a  b c  ".split()), split_by(b"  a  b c  ", None, 1));
     print(split_by(b"a,b,,c", b",", -1), split_by(b"a,b,,c", b",", 2));
     print(b"aXbXc".replace(b"X", b"--").hex(), b"ab".replace(b"", b"-", 2).hex());
+    print(
+        shown(b"a\nb\r\nc\rd\n\n".splitlines()),
+        shown(b"a\r\nb".splitlines(True)),
+        shown(b"x\ny".splitlines(keepends=True))
+    );
 }
 
 glob empty: list[bytes] = [];
+
 with entry {
     print(b", ".join([b"a", b"b"]).hex(), len(b"x".join(empty)));
 }

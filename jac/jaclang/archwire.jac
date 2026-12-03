@@ -730,15 +730,14 @@ graph import {
     ]
     type compiler.driver.ifacecache ++> project.compiler_host { IfaceRegistry }
     compiler.driver.jir ++> [
-        client.client_bundle.ClientBundleBuilder._signature { ct_dep_digest },
+        client.client_bundle.ClientBundleBuilder._signature
+            | client.jac_client_compiler.JacClientCompiler.emit_dependencies {
+            ct_dep_digest
+        },
         client.compiler.ViteCompiler._compile_wasm_module { ct_dep_text_fresh },
         client.compiler.ViteCompiler._wasm_input_key {
             ct_dep_digest,
             running_compiler_digest
-        },
-        client.jac_client_compiler.JacClientCompiler.emit_dependencies {
-            compute_content_sha256,
-            ct_dep_digest
         },
         client.targets.desktop._dev_launch._dev_roots_from_env { dev_source },
         dist.precompile_bytecode {
@@ -13564,7 +13563,6 @@ graph import scale {
             | tests.deploy.test_client_build_stage
             | tests.deploy.test_crash_scan_fleet_guard
             | tests.deploy.test_database_intent
-            | tests.deploy.test_deploy_k8s
             | tests.deploy.test_deployment_overlay
             | tests.deploy.test_destroy_reclaim
             | tests.deploy.test_dry_run_purity

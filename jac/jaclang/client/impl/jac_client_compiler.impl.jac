@@ -260,9 +260,11 @@ impl JacClientCompiler.emit_dependencies(
     }
 
     for asset in closure.assets {
-        self.input_files[str(asset)] = compute_content_sha256(str(asset))
-            if asset.is_file()
-            else "";
+        digest = ct_dep_digest(str(asset));
+        if not digest and asset.is_file() {
+            raise OSError(f"Cannot read client import {asset}");
+        }
+        self.input_files[str(asset)] = digest;
         if asset.suffix == '.js' {
             self._copy_js_file(asset, source_root);
         } elif asset.suffix in {'.ts', '.tsx'} {
