@@ -1,7 +1,6 @@
 import os;
 import shutil;
 import asyncio;
-import json;
 import unittest.mock;
 import from tempfile { mkdtemp }
 
@@ -103,13 +102,6 @@ def _teardown_user_manager(test_dir: str) {
     if os.path.exists(test_dir) {
         shutil.rmtree(test_dir);
     }
-}
-
-
-def _make_request(body: dict[str, any]) -> Request {
-    mock_request: any = unittest.mock.Mock(spec=Request);
-    mock_request.body = _as_any(json.dumps(body).encode('utf-8'));
-    return mock_request;
 }
 
 
@@ -299,7 +291,7 @@ test 'firebase provider missing id token fails' {
         provider = FirebaseSSOProvider(project_id='test-project');
         raised = False;
         try {
-            cb: any = provider.handle_callback(_make_request({'nope': 'x'}));
+            cb: any = provider.handle_id_token('');
             asyncio.run(cb);
         } except ValueError as e {
             raised = True;

@@ -617,7 +617,16 @@ test "watcher can be instantiated" {
         assert watcher.watch_paths == [str(temp_dir)];
         assert watcher.pattern == "*.jac";
         assert watcher.additional_patterns
-            == ["*.tsx", "*.js", "*.css", "*.scss", "*.png", "*.jpg", "*.jpeg"];
+            == [
+                "*.tsx",
+                "*.js",
+                "*.css",
+                "*.scss",
+                "*.png",
+                "*.jpg",
+                "*.jpeg",
+                "jac.toml"
+            ];
         assert watcher._running is False;
     }
 }
@@ -637,6 +646,7 @@ test "pattern matches jac files" {
         assert watcher._matches_pattern("image.png") is True;
         assert watcher._matches_pattern("photo.jpg") is True;
         assert watcher._matches_pattern("photo.jpeg") is True;
+        assert watcher._matches_pattern("jac.toml") is True;
         # Test non-matching patterns
         assert watcher._matches_pattern("config.json") is False;
         assert watcher._matches_pattern("script.py") is False;
@@ -736,6 +746,12 @@ test "start and stop reloader" {
         assert reloader._running is False;
         reloader.start();
         assert reloader._running is True;
+        calls: list[str] = [];
+        reloader.on_config_change = lambda (p: str) { calls.append(p); };
+        reloader._process_change = lambda (p, d) { calls.append("rebuild"); };
+        toml = str(temp_dir / "jac.toml");
+        reloader.on_file_change(FileChangeEvent(toml, ChangeType.MODIFIED, 0.0));
+        assert calls == [toml] , "a jac.toml change must restart, not rebuild";
         reloader.stop();
         assert reloader._running is False;
     }

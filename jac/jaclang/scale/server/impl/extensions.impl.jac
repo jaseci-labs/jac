@@ -17,7 +17,6 @@ impl fleet_provisions_unknown_users(sv_name: str, own_store: bool = False) -> bo
 }
 
 impl FleetIdentityExtension.register(server: JacAPIServer) {
-    import os;
     server.user_manager.provision_unknown_users = fleet_provisions_unknown_users(
         os.environ.get('JAC_SV_NAME', '').strip(),
         own_store=os.environ.get(OWN_STORE_ENV) == '1'
