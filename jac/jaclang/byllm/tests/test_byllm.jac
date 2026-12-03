@@ -1324,6 +1324,7 @@ test "recover_tool_calls recovers a reply that is a tool call, not one that name
     for (content, is_call) in [
         ("Not look(page=\"b\").\n<tool_call>" + call_json + "</tool_call>", True),
         (call_json, True),
+        ("Use {.\n<tool_call>" + call_json + "</tool_call>", True),
         ("look(page=\"a\")</tool_call>", True),
         ("```json\n" + call_json + "\n```", True),
         ("look(page=\"a\")", True),

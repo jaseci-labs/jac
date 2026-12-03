@@ -480,7 +480,7 @@ impl recover_tool_calls(
         return msg;
     }
     call = _extract_first_tool_call(content, names);
-    if marker and call and int(call["pos"]) + len(str(call["raw"])) < start {
+    if marker and (not call or int(call["pos"]) + len(str(call["raw"])) < start) {
         call = _extract_first_tool_call(content[start:], names);
     }
     if call is None {
