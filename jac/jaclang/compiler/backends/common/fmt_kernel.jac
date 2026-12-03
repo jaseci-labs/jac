@@ -55,13 +55,31 @@ def jac_bytes_hex(data: bytes) -> str;
 
 def jac_bytes_fromhex(text: str) -> bytes;
 
+def jac_bytes_pad(
+    data: bytes, width: int, fill: bytes, has_fill: bool, which: int
+) -> bytes;
+
+def jac_bytes_zfill(data: bytes, width: int) -> bytes;
+
 def _jac_bytes_is_space(v: int) -> bool;
+
+def _jac_bytes_in_class(v: int, kind: int) -> bool;
+
+def jac_bytes_check(data: bytes, kind: int) -> bool;
 
 def jac_bytes_upper(data: bytes) -> bytes;
 
 def jac_bytes_lower(data: bytes) -> bytes;
 
+def jac_bytes_capitalize(data: bytes) -> bytes;
+
+def jac_bytes_title(data: bytes) -> bytes;
+
+def jac_bytes_swapcase(data: bytes) -> bytes;
+
 def jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> bytes;
+
+def jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes;
 
 def _jac_bytes_split_ws(data: bytes, maxsplit: int) -> list[bytes];
 
@@ -70,6 +88,8 @@ def jac_bytes_split(
 ) -> list[bytes];
 
 def jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes;
+
+def jac_bytes_splitlines(data: bytes, keepends: bool) -> list[bytes];
 
 def jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes;
 
