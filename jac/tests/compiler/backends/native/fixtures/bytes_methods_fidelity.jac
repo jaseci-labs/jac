@@ -34,6 +34,22 @@ def unhex_error(text: str) -> str {
     return "no error";
 }
 
+def expanded(data: bytes) -> str {
+    return data.expandtabs(4).hex()
+        + " "
+        + data.expandtabs().hex()
+        + " "
+        + data.expandtabs(0).hex();
+}
+
+def big_tabs(data: bytes, size: int) -> str {
+    try {
+        return data.expandtabs(size).hex();
+    } except OverflowError as err {
+        return str(err);
+    }
+}
+
 def shown(parts: list[bytes]) -> str {
     out = "";
     for part in parts {
@@ -126,6 +142,10 @@ def parted(data: bytes, sep: bytes) -> str {
 with entry {
     print(hexed(b"\x00\x7f\xffabc"));
     print(len(hexed(b"")));
+    print(expanded(b"a\tbc\td\n\tx\r\ty"), b"a\tb".expandtabs(tabsize=3).hex());
+    print(b"a\tb".expandtabs(-1).hex());
+    print(big_tabs(b"", 2147483648), big_tabs(b"a\tb", -2147483649));
+    print(big_tabs(b"a\tb", -2147483648), big_tabs(b"", 2147483647));
     back = unhexed("00 7f FF\t61");
     print(len(back), back[0], back[1], back[2], back[3]);
     print(checks(b""), checks(b"a1"), checks(b"abc"), checks(b"ABC"), checks(b"123"));

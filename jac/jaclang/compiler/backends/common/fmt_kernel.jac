@@ -59,6 +59,8 @@ def jac_bytes_translate(
 
 def jac_bytes_hex(data: bytes) -> str;
 
+def jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes;
+
 def jac_bytes_fromhex(text: str) -> bytes;
 
 def jac_bytes_pad(

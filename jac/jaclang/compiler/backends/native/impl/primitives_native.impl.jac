@@ -2747,7 +2747,24 @@ impl NativeBytesEmitter.emit_zfill(
 impl NativeBytesEmitter.emit_expandtabs(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "tabsize" for k in kwargs)
+        or (args and "tabsize" in kwargs) {
+        return None;
+    }
+    tabsize: ir.Value = args[0] if args else ir.Constant(ir.IntType(64), 8);
+    if "tabsize" in kwargs {
+        given = ctx.pass_ref._codegen_expr(kwargs["tabsize"]);
+        if given is None {
+            return None;
+        }
+        tabsize = given;
+    }
+    if not isinstance(tabsize.type, ir.IntType) {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_expandtabs", [target, tabsize]);
 }
 
 impl NativeBytesEmitter.emit_translate(

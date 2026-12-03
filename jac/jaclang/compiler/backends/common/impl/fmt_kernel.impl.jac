@@ -633,6 +633,27 @@ impl jac_bytes_hex(data: bytes) -> str {
     return out;
 }
 
+impl jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes {
+    if tabsize < -2147483648 or tabsize > 2147483647 {
+        raise OverflowError("Python int too large to convert to C int");
+    }
+    out = bytearray();
+    col = 0;
+    for v in data {
+        if v == 9 {
+            if tabsize > 0 {
+                spaces = tabsize - col % tabsize;
+                out.extend(b" " * spaces);
+                col += spaces;
+            }
+        } else {
+            out.append(v);
+            col = 0 if v == 10 or v == 13 else col + 1;
+        }
+    }
+    return bytes(out);
+}
+
 impl jac_bytes_fromhex(text: str) -> bytes {
     out = bytearray();
     n = len(text);
