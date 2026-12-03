@@ -1548,7 +1548,7 @@ impl BoundaryAnalysisPass.finish with exit {
         }
     }
 
-    import from jaclang.compiler.frontend.codeinfo { endpoint_key }
+    import from jaclang.compiler.frontend.codeinfo { endpoint_key, endpoint_route_name }
     for binding in self.module.gen.interop_manifest.bindings.values() {
         if binding.ast_node is None or binding.kind == 'type' {
             continue;
@@ -1557,8 +1557,15 @@ impl BoundaryAnalysisPass.finish with exit {
         if source is None {
             continue;
         }
+        target = binding.ast_node;
+        name = target.sym_name
+            if isinstance(target, (Ability, Archetype)) and target.sym_name
+            else binding.name;
         kind = "func" if binding.kind == "function" else binding.kind;
-        binding.endpoint_id = endpoint_key(source, kind, binding.name);
+        binding.endpoint_id = endpoint_key(source, kind, name);
+        if binding.kind == "function" {
+            binding.route = endpoint_route_name(source, name);
+        }
     }
 
     self._record_surface(manifest);

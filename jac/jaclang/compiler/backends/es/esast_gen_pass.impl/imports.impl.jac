@@ -380,12 +380,8 @@ impl EsastGenPass._generate_sv_import_stubs(
                 if binding.ast_node is not None
                 else None;
             if _src_mod is not None {
-                import from jaclang.compiler.frontend.codeinfo {
-                    endpoint_key,
-                    endpoint_route_name
-                }
-                effect_key = endpoint_key(_src_mod, "func", func_name);
-                route_name = endpoint_route_name(_src_mod, func_name);
+                effect_key = binding.endpoint_id;
+                route_name = binding.route or route_name;
                 src_effect = _src_mod.gen.interop_manifest.endpoint_effects.get(
                     effect_key
                 );

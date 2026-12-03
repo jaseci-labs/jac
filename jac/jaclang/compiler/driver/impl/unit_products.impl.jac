@@ -109,6 +109,7 @@ impl interop_record(module: uni.Module) -> dict[str, any] {
             'provider_app': binding.provider_app,
             'native_contract': binding.native_contract,
             'endpoint_id': binding.endpoint_id,
+            'route': binding.route,
             'symbol': binding.symbol
         };
     }
@@ -146,6 +147,7 @@ impl interop_manifest_of(record: dict[str, any]) -> InteropManifest {
             provider_app=data['provider_app'],
             native_contract=data['native_contract'],
             endpoint_id=data['endpoint_id'],
+            route=data.get('route', ''),
             symbol=data.get('symbol', '')
         );
     }

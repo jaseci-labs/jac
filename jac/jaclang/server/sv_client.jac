@@ -117,7 +117,8 @@ async def call(
     fn: str,
     kwargs: dict[str, any],
     effects: (list[str] | None) = None,
-    contract: str = ""
+    contract: str = "",
+    route: str = ""
 ) -> any;
 
 async def spawn_walker(

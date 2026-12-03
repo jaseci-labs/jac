@@ -366,6 +366,7 @@ obj InteropBinding {
         provider_app: str = '',
         native_contract: dict[str, any] = {},
         endpoint_id: str = '',
+        route: str = '',
         symbol: str = '';
 
     has native_callable: bool { getter; }

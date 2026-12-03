@@ -2715,10 +2715,11 @@ graph import {
         compiler.driver.unit_products | server.server.ModuleIntrospector._load_surface {
             SurfaceEntry
         },
-        compiler.frontend.codeinfo { SurfaceEntry, qualified_name },
+        compiler.frontend.codeinfo { SurfaceEntry, module_source, qualified_name },
+        server.endpoint_contract.check_endpoint_contract { module_source },
     ]
     runtime.surface --> [
-        compiler.driver.application.build_manifest { qualified_name },
+        compiler.driver.application.build_manifest { module_source, qualified_name },
         compiler.passes.boundary_analysis_pass.BoundaryAnalysisPass._record_surface {
             SurfaceEntry
         },
@@ -5792,10 +5793,6 @@ graph import compiler {
         backends.es.esast_gen_pass.EsastGenPass._build_server_forwarder {
             endpoint_route_name
         },
-        backends.es.esast_gen_pass.EsastGenPass._generate_sv_import_stubs {
-            endpoint_key,
-            endpoint_route_name
-        },
         backends.es.esast_gen_pass.EsastGenPass._try_lower_server_rpc_call {
             endpoint_route_name
         },
@@ -5834,10 +5831,7 @@ graph import compiler {
             | passes.boundary_analysis_pass.BoundaryAnalysisPass._collect_boundary_type {
             endpoint_key
         },
-        backends.py.jcir_gen_pass.JcirGenPass.exit_archetype
-            | passes.boundary_analysis_pass.BoundaryAnalysisPass.finish {
-            endpoint_key
-        },
+        backends.py.jcir_gen_pass.JcirGenPass.exit_archetype { endpoint_key },
         driver.application.prepare_application {
             get_effective_default_codespace_override,
             set_effective_default_codespace
@@ -5875,6 +5869,10 @@ graph import compiler {
         },
         passes.boundary_analysis_pass.BoundaryAnalysisPass._register_na_client_import {
             native_wasm_stem
+        },
+        passes.boundary_analysis_pass.BoundaryAnalysisPass.finish {
+            endpoint_key,
+            endpoint_route_name
         },
         passes.capability_check_pass.native_capability_violations {
             bundled_native_module_names,

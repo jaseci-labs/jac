@@ -18,4 +18,6 @@ obj SurfaceEntry {
     static def from_dict(name: str, rec: dict[str, any]) -> SurfaceEntry;
 }
 
+def module_source(path: str, `root: str) -> str;
+
 def qualified_name(src: str, name: str) -> str;

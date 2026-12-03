@@ -41,6 +41,13 @@ impl SurfaceEntry.from_dict(name: str, rec: dict[str, any]) -> SurfaceEntry {
     );
 }
 
+impl module_source(path: str, `root: str) -> str {
+    import os;
+    return os.path.relpath(os.path.realpath(path), os.path.realpath(`root)).replace(
+        os.sep, "/"
+    );
+}
+
 impl qualified_name(src: str, name: str) -> str {
     module = src[:-len(".jac")] if src.endswith(".jac") else src;
     parts = [

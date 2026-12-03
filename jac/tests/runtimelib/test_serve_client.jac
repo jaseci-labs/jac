@@ -3042,6 +3042,10 @@ test "sv_client: call is awaitable and routes through the app-keyed test client"
         assert got == 41 , f"unexpected result {got}";
         assert stub.calls[0][0] == "/function/score";
         assert stub.calls[0][1] == {"x": 1};
+        asyncio.run(sv_client.call("scoring", "score", {}, route="maths.score"));
+        assert stub.calls[1][0] == "/function/maths.score" , (
+            "a compiled stub's route is the URL it calls"
+        );
     } finally {
         _reset_bridge_state();
     }
@@ -3071,8 +3075,10 @@ test "sv_client: register_local short-circuits function calls in-process" {
     sv_client.register_local("social", module);
     try {
         assert sv_client.is_local("social");
-        got = asyncio.run(sv_client.call("social", "greet", {"name": "ada"}));
-        assert got == "hi ada";
+        got = asyncio.run(
+            sv_client.call("social", "greet", {"name": "ada"}, route="people.greet")
+        );
+        assert got == "hi ada" , "an in-process call finds the function by name";
         assert module.seen == ["ada"];
         got_async = asyncio.run(
             sv_client.call("social", "greet_async", {"name": "bob"})

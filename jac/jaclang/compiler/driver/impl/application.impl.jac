@@ -192,7 +192,7 @@ impl build_manifest(
             }
         }
     }
-    import from jaclang.runtime.surface { qualified_name }
+    import from jaclang.runtime.surface { module_source, qualified_name }
     surface: dict[str, dict[str, any]] = {};
     functions: dict[str, list[dict[str, any]]] = {};
     private_declarations: set[str] = set();
@@ -216,7 +216,7 @@ impl build_manifest(
         if not src_path {
             continue;
         }
-        rel = os.path.relpath(os.path.realpath(src_path), `root).replace(os.sep, '/');
+        rel = module_source(src_path, `root);
         for (name, rec) in manifest.surface.items() {
             if (
                 not rec.explicit_access
