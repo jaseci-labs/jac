@@ -2421,6 +2421,7 @@ impl NaIRGenPass._primitive_method_takes_kwargs(
             ("list", "sort"),
             ("str", "splitlines"),
             ("bytes", "decode"),
+            ("bytes", "splitlines"),
             ("bytes", "translate")
         };
 }

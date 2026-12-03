@@ -147,16 +147,16 @@ impl _system(major: int) -> (str | None) {
 }
 
 impl _read_url(url: str) -> str {
-    for attempt in range(3) {
+    for attempt in range(5) {
         try {
             with urllib.request.urlopen(url, timeout=30) as response {
                 return response.read().decode('utf-8', errors='replace');
             }
         } except OSError {
-            if attempt == 2 {
+            if attempt == 4 {
                 raise;
             }
-            time.sleep(2 ** attempt);
+            time.sleep(2 ** (attempt + 1));
         }
     }
     raise OSError(f"could not read {url}");
