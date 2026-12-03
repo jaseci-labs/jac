@@ -258,8 +258,8 @@ def add_into_fresh_project(components: list[str], check: Callable[[Path], any]) 
 
 """What is off in an installed project: each file of `want` that is missing or
 lacks one of its snippets (a file mapped to None must not exist), plus any
-installed component whose file name or relative import has a hyphen, which
-no Jac module name can."""
+installed component whose file name or relative import (quoted or not) has a
+hyphen, which no Jac module name can."""
 def install_problems(
     project_dir: Path, want: dict[str, list[str] | None]
 ) -> list[str] {
@@ -288,7 +288,7 @@ def install_problems(
         if "-" in installed.name {
             problems.append(f"hyphenated file {installed.name}");
         }
-        for spec in re.findall(r'import from "(\.[^"]*)"', installed.read_text()) {
+        for spec in re.findall(r'import from "?(\.[^"\s{]*)', installed.read_text()) {
             if "-" in spec {
                 problems.append(f"{installed.name} imports {spec}");
             }
