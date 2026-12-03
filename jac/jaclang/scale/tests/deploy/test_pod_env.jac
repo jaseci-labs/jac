@@ -543,7 +543,7 @@ test "the injector seals against the config the deploy emits pods for" {
 }
 
 
-def _jab(files: dict[str, bytes]) -> bytes {
+def _jab(files: dict[str, bytes], links: dict[str, str]) -> bytes {
     buf = io.BytesIO();
     with tarfile.open(fileobj=buf, mode="w:gz") as tar {
         for (name, data) in files.items() {
@@ -551,13 +551,21 @@ def _jab(files: dict[str, bytes]) -> bytes {
             info.size = len(data);
             tar.addfile(info, io.BytesIO(data));
         }
+        for (name, target) in links.items() {
+            info = tarfile.TarInfo(name=name);
+            info.type = tarfile.SYMTYPE;
+            info.linkname = target;
+            tar.addfile(info);
+        }
     }
     return buf.getvalue();
 }
 
 
-def _deployed_templates(project: str, files: dict[str, bytes]) -> dict[str, any] {
-    raw = _jab(files);
+def _deployed_templates(
+    project: str, files: dict[str, bytes], links: dict[str, str]
+) -> dict[str, any] {
+    raw = _jab(files, links);
     injector = BinaryInjector();
     injector._object_key = f"bundles/jac-shop/{hashlib.sha256(raw).hexdigest()}.jab";
     injector._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
@@ -590,7 +598,12 @@ test "the gateway pod rolls only when a file the gateway reads changes" {
     };
     with tempfile.TemporaryDirectory() as tmp {
         project = _routed_project(tmp, ["svc.jac", "main.jac"]);
-        before = _deployed_templates(project, shipped);
+        before = _deployed_templates(project, shipped, {});
+        fingerprints = {
+            name: template["metadata"]["annotations"]["jac-scale.gateway-template"]
+            for (name, template) in before.items()
+        };
+        assert set(fingerprints.values()) == {fingerprints[GATEWAY_NAME]} , f"every pod names the same gateway template: {fingerprints}";
         for (member, gateway_rolls) in [
             ("main.jac", False),
             ("svc.jac", False),
@@ -604,11 +617,16 @@ test "the gateway pod rolls only when a file the gateway reads changes" {
         ] {
             edited = dict(shipped);
             edited[member] = shipped[member] + b"\n#";
-            after = _deployed_templates(project, edited);
+            after = _deployed_templates(project, edited, {});
             rolled = after[GATEWAY_NAME] != before[GATEWAY_NAME];
             assert rolled == gateway_rolls , f"{member}: gateway rolled={rolled}";
             assert after["svc"] != before["svc"] , f"{member}: app pod kept old code";
         }
+        linked = _deployed_templates(project, shipped, {"public/now.svg": "logo.svg"});
+        relinked = _deployed_templates(
+            project, shipped, {"public/now.svg": "install.py"}
+        );
+        assert relinked[GATEWAY_NAME] != linked[GATEWAY_NAME] , "a retargeted frontend link left the gateway on the old files";
     }
 }
 

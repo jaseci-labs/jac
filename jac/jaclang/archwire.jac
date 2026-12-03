@@ -14813,7 +14813,7 @@ graph import scale.deploy.target.kubernetes {
     kubernetes_target ++> target { KubernetesTargetBase }
     manifest_builder ++> target {
         CONFIG_REVISION_ANNOTATION,
-        GATEWAY_BUNDLE_ANNOTATION,
+        GATEWAY_TEMPLATE_ANNOTATION,
         ManifestBuilder,
         ScalingMode,
         with_config_revision

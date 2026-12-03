@@ -1481,17 +1481,17 @@ impl gateway_input_digest(raw: bytes) -> str {
     files: dict[str, any] = {};
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:gz") as sealed {
         for member in sealed.getmembers() {
-            if member.isfile() and not _app_only_member(member.name) {
+            if not member.isdir() and not _app_only_member(member.name) {
                 files[member.name] = member;
             }
         }
         digest = hashlib.sha256();
         for name in sorted(files) {
-            handle = sealed.extractfile(files[name]);
-            if handle is not None {
-                digest.update(name.encode("utf-8") + b"\0");
-                digest.update(hashlib.sha256(handle.read()).digest());
-            }
+            member = files[name];
+            handle = sealed.extractfile(member) if member.isfile() else None;
+            body = handle.read() if handle else member.linkname.encode("utf-8");
+            digest.update(name.encode("utf-8") + b"\0" + member.type);
+            digest.update(hashlib.sha256(body).digest());
         }
     }
     return digest.hexdigest();

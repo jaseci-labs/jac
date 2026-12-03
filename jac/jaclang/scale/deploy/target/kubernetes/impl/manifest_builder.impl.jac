@@ -745,11 +745,6 @@ impl ManifestBuilder.generate_manifests(
 
     for (svc_name, pod_spec) in pod_specs.items() {
         deployments[svc_name] = self._build_deployment_manifest(svc_name, pod_spec);
-        if self._gateway_object_key {
-            deployments[svc_name]["spec"]["template"]["metadata"].setdefault(
-                "annotations", {}
-            )[GATEWAY_BUNDLE_ANNOTATION] = self._gateway_object_key;
-        }
         services[svc_name] = self._build_service_manifest(svc_name);
         scaling[svc_name] = self._resolve_scaling(
             svc_name, deployments[svc_name], services[svc_name]
@@ -760,6 +755,19 @@ impl ManifestBuilder.generate_manifests(
         pdb = self._build_pdb_manifest(svc_name, scaling[svc_name].get("mode"));
         if pdb is not None {
             pdbs[svc_name] = pdb;
+        }
+    }
+    if self._gateway_object_key {
+        import hashlib;
+        import json;
+        gateway_template = deployments[GATEWAY_NAME]["spec"]["template"];
+        fingerprint = hashlib.sha256(
+            json.dumps(gateway_template, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest();
+        for deployment in deployments.values() {
+            deployment["spec"]["template"]["metadata"].setdefault("annotations", {})[
+                GATEWAY_TEMPLATE_ANNOTATION
+            ] = fingerprint;
         }
     }
     self._validate_http_activation_rules(scaling);

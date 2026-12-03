@@ -995,7 +995,7 @@ obj _BrokenFleetApps {
 
 obj _RollbackApps {
     has revisions: dict[str, any],
-        gateway_bundle: str = "",
+        gateway_templates: dict[int, str] = {},
         fail_on: str = "",
         patched: list[any] = [],
         bodies: list[any] = [],
@@ -1014,7 +1014,7 @@ obj _RollbackApps {
         items: list[any] = [];
         for (dep, revs) in self.revisions.items() {
             for rev in revs {
-                items.append(_rs_for(dep, rev, self.gateway_bundle));
+                items.append(_rs_for(dep, rev, self.gateway_templates));
             }
         }
         return SimpleNamespace(items=items);
@@ -1052,14 +1052,16 @@ obj _RollbackApps {
 }
 
 
-def _rs_for(deployment: str, revision: int, gateway_bundle: str = "") -> any {
+def _rs_for(
+    deployment: str, revision: int, gateway_templates: dict[int, str] = {}
+) -> any {
     digest = "old" if revision == 1 else "new";
     key = f"bundles/app/{digest}.jab";
     annotations: dict[str, str] = {};
-    if gateway_bundle {
-        annotations["jac-scale.gateway-bundle"] = gateway_bundle;
+    if gateway_templates {
+        annotations["jac-scale.gateway-template"] = gateway_templates[revision];
         if deployment == "gateway-deployment" {
-            key = gateway_bundle;
+            key = "gateway/app/ggg.jab";
         }
     }
     return SimpleNamespace(
@@ -1147,9 +1149,10 @@ def _rollback_with(api: any) -> any {
 # microservice app rolls its ENTIRE fleet back, in an order that never fronts
 # restored services with a stale gateway.
 test "a rollback reverts the whole microservice fleet, gateway last" {
-    for (gateway_bundle, gateway_revisions) in [
-        ("", [1, 2]),
-        ("gateway/app/ggg.jab", [1])
+    for (gateway_templates, gateway_revisions) in [
+        ({}, [1, 2]),
+        ({1: "gw-a", 2: "gw-a"}, [1]),
+        ({1: "gw-a", 2: "gw-b"}, [1, 2])
     ] {
         api = _RollbackApps(
             revisions={
@@ -1157,14 +1160,19 @@ test "a rollback reverts the whole microservice fleet, gateway last" {
                 "cart-app-deployment": [1, 2],
                 "gateway-deployment": gateway_revisions
             },
-            gateway_bundle=gateway_bundle
+            gateway_templates=gateway_templates
         );
 
         res = _rollback_with(api);
 
-        assert res.success , f"{gateway_bundle!r}: {res.message}";
+        assert res.success , f"{gateway_templates}: {res.message}";
         assert api.patched
             == ["cart-app-deployment", "orders-app-deployment", "gateway-deployment"] , f"the fleet reverts services first and the gateway last: {api.patched}";
+        restored = dict(api.bodies)["gateway-deployment"];
+        wanted = _rs_for("gateway-deployment", 1, gateway_templates).spec.template;
+        assert restored["spec"] == wanted.spec , f"{gateway_templates}: {restored}";
+        assert dict(restored["metadata"]).get("annotations", {})
+            == wanted.metadata["annotations"] , f"{gateway_templates}: the gateway came back with another release's settings";
     }
 }
 

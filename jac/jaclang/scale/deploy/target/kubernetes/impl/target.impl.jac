@@ -31,12 +31,12 @@ impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, an
     gateways: dict[str, dict[str, int]] = {};
     for item in entries {
         digest = str(item.get("bundle_digest", "") or "");
-        gateway_bundle = str(item.get("gateway_bundle", "") or "");
+        gateway_template = str(item.get("gateway_template", "") or "");
         name = str(item.get("deployment", "") or "");
         revision = int(item.get("revision", 0) or 0);
         if not digest {
-            if gateway_bundle {
-                held = gateways.setdefault(gateway_bundle, {});
+            if gateway_template {
+                held = gateways.setdefault(gateway_template, {});
                 held[name] = max(revision, held.get(name, 0));
             }
             continue;
@@ -47,21 +47,21 @@ impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, an
                 "revision": revision,
                 "created": str(item.get("created", "") or ""),
                 "deployments": {},
-                "gateway_bundle": ""
+                "gateway_template": gateway_template
             };
         }
         release = by_digest[digest];
-        release["gateway_bundle"] = release["gateway_bundle"] or gateway_bundle;
         if revision > int(release["deployments"].get(name, 0) or 0) {
             release["deployments"][name] = revision;
         }
         if revision > int(release["revision"]) {
             release["revision"] = revision;
             release["created"] = str(item.get("created", "") or "");
+            release["gateway_template"] = gateway_template;
         }
     }
     for release in by_digest.values() {
-        pinned = gateways.get(release.pop("gateway_bundle"), {});
+        pinned = gateways.get(release.pop("gateway_template"), {});
         for (name, revision) in pinned.items() {
             release["deployments"].setdefault(name, revision);
         }
@@ -1623,8 +1623,8 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
                     "bundle_digest": app_bundle_digest(
                         bundle_keys_from_pod_spec(dict(pod_spec))
                     ),
-                    "gateway_bundle": str(
-                        template_annotations.get(GATEWAY_BUNDLE_ANNOTATION, "")
+                    "gateway_template": str(
+                        template_annotations.get(GATEWAY_TEMPLATE_ANNOTATION, "")
                     ),
                     "created": created.isoformat() if created else "",
                     "replicas": int(rs.spec.replicas or 0)
