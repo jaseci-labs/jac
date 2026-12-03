@@ -507,6 +507,16 @@ impl delete_if_exists(delete_func: Callable, name: str, namespace: str) -> None 
     }
 }
 
+impl delete_cluster_scoped_if_exists(delete_func: Callable, name: str) -> None {
+    try {
+        delete_func(name);
+    } except ApiException as e {
+        if e.status != 404 {
+            raise;
+        }
+    }
+}
+
 impl create_k8s_secret(
     core_v1: client.CoreV1Api,
     namespace: str,

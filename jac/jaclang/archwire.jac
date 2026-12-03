@@ -14839,6 +14839,7 @@ graph import scale.deploy.target.kubernetes {
         },
         monitoring {
             FLEET_SELECTOR,
+            delete_cluster_scoped_if_exists,
             delete_if_exists,
             delete_k8s_secret,
             parse_storage_quantity,
