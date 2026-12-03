@@ -1898,15 +1898,9 @@ impl KubernetesTarget._destroy_fleet_workloads(
         );
     }
 
-    try {
-        apps_v1.delete_collection_namespaced_deployment(
-            namespace=namespace, label_selector=FLEET_SELECTOR
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        apps_v1.delete_collection_namespaced_deployment, namespace, FLEET_SELECTOR
+    );
 
     try {
         AutoscalerFactory.create(
@@ -1937,42 +1931,27 @@ impl KubernetesTarget._destroy_fleet_workloads(
         }
     }
 
-    try {
-        networking_v1.delete_collection_namespaced_ingress(
-            namespace=namespace, label_selector=FLEET_SELECTOR
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        networking_v1.delete_collection_namespaced_ingress, namespace, FLEET_SELECTOR
+    );
 
     self._sweep_budgets_and_services(namespace, core_v1, policy_v1, FLEET_SELECTOR);
 
-    try {
-        core_v1.delete_collection_namespaced_config_map(
-            namespace=namespace,
-            label_selector="managed=jac-scale,jac-scale.role=source"
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        core_v1.delete_collection_namespaced_config_map,
+        namespace,
+        "managed=jac-scale,jac-scale.role=source"
+    );
 }
 
 impl KubernetesTarget._sweep_budgets_and_services(
     namespace: str, core_v1: any, policy_v1: any, selector: str
 ) {
-    try {
-        policy_v1.delete_collection_namespaced_pod_disruption_budget(
-            namespace=namespace, label_selector=selector
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        policy_v1.delete_collection_namespaced_pod_disruption_budget,
+        namespace,
+        selector
+    );
 
     try {
         services = core_v1.list_namespaced_service(
@@ -2085,15 +2064,11 @@ impl KubernetesTarget._destroy_shared_volume_pvcs(
         self._report_unowned_shared_volumes(namespace, core_v1);
     }
     for selector in selectors {
-        try {
-            core_v1.delete_collection_namespaced_persistent_volume_claim(
-                namespace=namespace, label_selector=selector
-            );
-        } except ApiException as e {
-            if e.status != 404 {
-                raise;
-            }
-        }
+        delete_collection_if_exists(
+            core_v1.delete_collection_namespaced_persistent_volume_claim,
+            namespace,
+            selector
+        );
     }
 }
 
@@ -2184,13 +2159,7 @@ impl KubernetesTarget._destroy_ops_rbac(app_name: str, namespace: str) {
         rbac_v1.delete_collection_namespaced_role_binding,
         rbac_v1.delete_collection_namespaced_role
     ] {
-        try {
-            delete_collection(namespace=namespace, label_selector=ms_selector);
-        } except ApiException as e {
-            if e.status != 404 {
-                raise;
-            }
-        }
+        delete_collection_if_exists(delete_collection, namespace, ms_selector);
     }
 
     core_v1 = client.CoreV1Api();

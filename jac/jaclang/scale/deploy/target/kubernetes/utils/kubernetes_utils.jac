@@ -58,6 +58,10 @@ def delete_if_exists(delete_func: Callable, name: str, namespace: str) -> None;
 
 def delete_cluster_scoped_if_exists(delete_func: Callable, name: str) -> None;
 
+def delete_collection_if_exists(
+    delete_collection: Callable, namespace: str, selector: str
+) -> None;
+
 def ensure_namespace_exists(namespace: str, owner: str) -> None;
 
 def namespace_is_owned(core_v1: client.CoreV1Api, namespace: str, owner: str) -> bool;
