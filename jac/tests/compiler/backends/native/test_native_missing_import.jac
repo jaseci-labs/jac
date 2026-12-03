@@ -38,7 +38,11 @@ test "the checker makes a name a Jac module does not define E1145 and keeps W110
     lib = "def present_fn(x: int) -> int {\n    return x + 1;\n}\n";
     guarded = "def load {\n    try {\n        import from lib { missing_fn }\n    } except EXC { }\n}\n";
     cases = [
-        ("package __init__.jac", "E1145", {"lib/__init__.jac": lib}),
+        (
+            "package __init__.jac",
+            "E1145",
+            {"lib/__init__.jac": lib, "lib/__init__.py": ""}
+        ),
         ("python module", "W1101", {"lib.py": "globals()['missing_fn'] = 1\n"}),
         (
             "module __getattr__",

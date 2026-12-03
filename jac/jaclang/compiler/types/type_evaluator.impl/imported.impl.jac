@@ -109,7 +109,7 @@ impl TypeEvaluator.get_type_of_module_item(node_: ModuleItem) -> TypeBase {
                                 node_, star_symbol
                             );
                         }
-                        searched_init = mod;
+                        searched_init = searched_init or mod;
                         continue;
                     }
                     mod_type = ModuleType(
