@@ -55,6 +55,12 @@ def jac_bytes_hex(data: bytes) -> str;
 
 def jac_bytes_fromhex(text: str) -> bytes;
 
+def jac_bytes_pad(
+    data: bytes, width: int, fill: bytes, has_fill: bool, which: int
+) -> bytes;
+
+def jac_bytes_zfill(data: bytes, width: int) -> bytes;
+
 def _jac_bytes_is_space(v: int) -> bool;
 
 def jac_bytes_upper(data: bytes) -> bytes;

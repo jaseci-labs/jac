@@ -2621,28 +2621,57 @@ impl NativeBytesEmitter.emit_isupper(
     return None;
 }
 
+impl NativeBytesEmitter._emit_pad(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    which: int
+) -> (ir.Value | None) {
+    if not args or len(args) > 2 or not isinstance(args[0].type, ir.IntType) {
+        return None;
+    }
+    fill = target;
+    has_fill: ir.Value = ir.Constant(ir.IntType(1), 0);
+    if len(args) == 2 {
+        if args[1].type != target.type {
+            return None;
+        }
+        fill = args[1];
+        has_fill = ir.Constant(ir.IntType(1), 1);
+    }
+    return self._kernel_call(
+        ctx,
+        "jac_bytes_pad",
+        [target, args[0], fill, has_fill, ir.Constant(ir.IntType(64), which)]
+    );
+}
+
 impl NativeBytesEmitter.emit_center(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 2);
 }
 
 impl NativeBytesEmitter.emit_ljust(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 0);
 }
 
 impl NativeBytesEmitter.emit_rjust(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 1);
 }
 
 impl NativeBytesEmitter.emit_zfill(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or not isinstance(args[0].type, ir.IntType) {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_zfill", [target, args[0]]);
 }
 
 impl NativeBytesEmitter.emit_expandtabs(

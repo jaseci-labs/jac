@@ -631,6 +631,50 @@ impl jac_bytes_fromhex(text: str) -> bytes {
     return bytes(out);
 }
 
+impl jac_bytes_pad(
+    data: bytes, width: int, fill: bytes, has_fill: bool, which: int
+) -> bytes {
+    if has_fill and len(fill) != 1 {
+        raise TypeError(
+            ["ljust", "rjust", "center"][which]
+                + "(): argument 2 must be a byte string of length 1, not a bytes object of length "
+                + str(len(fill))
+        );
+    }
+    if width <= len(data) {
+        return data;
+    }
+    pad = width - len(data);
+    byte = fill if has_fill else b" ";
+    left = 0;
+    if which == 1 {
+        left = pad;
+    } elif which == 2 {
+        left = pad // 2 + (pad & width & 1);
+    }
+    out = bytearray();
+    out.extend(byte * left);
+    out.extend(data);
+    out.extend(byte * (pad - left));
+    return bytes(out);
+}
+
+impl jac_bytes_zfill(data: bytes, width: int) -> bytes {
+    if width <= len(data) {
+        return data;
+    }
+    pad = width - len(data);
+    out = bytearray();
+    start = 0;
+    if len(data) > 0 and (data[0] == 43 or data[0] == 45) {
+        out.append(data[0]);
+        start = 1;
+    }
+    out.extend(b"0" * pad);
+    out.extend(data[start:]);
+    return bytes(out);
+}
+
 impl _jac_bytes_is_space(v: int) -> bool {
     return v == 32 or (v >= 9 and v <= 13);
 }
