@@ -188,6 +188,7 @@ impl build_manifest(
         }
     }
     surface: dict[str, dict[str, any]] = {};
+    clashes: dict[str, list[str]] = {};
     private_declarations: set[str] = set();
     effects: dict[str, dict[str, any]] = {};
     ordered = list(sources)
@@ -224,11 +225,25 @@ impl build_manifest(
             ) {
                 private_declarations.add(f'{rel}:{name}');
             }
-            if name in surface or not rec.is_served() {
+            if not rec.is_served() {
+                continue;
+            }
+            if name in surface {
+                clashes.setdefault(name, [surface[name]['src']]).append(rel);
                 continue;
             }
             surface[name] = {** rec.to_dict(), 'src': rel};
         }
+    }
+    if clashes {
+        raise BuildFailed(
+            '\n'.join(
+                f"'{name}' is served from {', '.join(sources)}; "
+                    + "an app serves one function or walker per name, so rename "
+                    + "one or mark it :priv"
+                for (name, sources) in sorted(clashes.items())
+            )
+        );
     }
     client = main.client;
     return `dict(

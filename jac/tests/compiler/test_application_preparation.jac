@@ -635,6 +635,36 @@ test "failed preparation does not replace the last working revision" {
 }
 
 
+test "two served declarations with one name fail the build" {
+    import from jaclang.runtime.preparation_lock { BuildFailed }
+    get = 'def:pub get -> int { return 1; }\n';
+    for (label, other, clash) in [
+        ('two functions', get, True),
+        ('function and walker', 'walker:pub get {}\n', True),
+        ('private and public', 'def:priv get -> int { return 2; }\n', False),
+        ('different names', 'def:pub get_users -> int { return 2; }\n', False)
+    ] {
+        with tempfile.TemporaryDirectory() as tmp {
+            base = Path(tmp);
+            path = base / 'main.jac';
+            path.write_text('import books;\nimport users;\n');
+            (base / 'books.jac').write_text(get);
+            (base / 'users.jac').write_text(other);
+            try {
+                prepare_application(str(path), JacProgram(), tmp);
+                assert not clash , label;
+            } except BuildFailed as error {
+                assert clash , f"{label}: {error}";
+                assert "'get' is served from books.jac, users.jac"
+                    in str(error) , label;
+            } finally {
+                forget(str(path));
+            }
+        }
+    }
+}
+
+
 test "preparation infrastructure compiles through the binary bootstrap" {
     import from jaclang.jac0 { compile_jac }
     package = Path(__file__).resolve().parents[2] / 'jaclang';
