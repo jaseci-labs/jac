@@ -3765,6 +3765,7 @@ graph import byllm {
     ]
     telemetry ++> [
         lib {
+            current_tool_call_id,
             register_agent_callback,
             register_llm_call_hook,
             unregister_llm_call_hook
@@ -3775,6 +3776,7 @@ graph import byllm {
             _emit_agent_telemetry,
             _notify_llm_call
         },
+        parallel { _current_tool_call_id },
     ]
     tool_protocol ++> llm {
         coerce_message_dict,

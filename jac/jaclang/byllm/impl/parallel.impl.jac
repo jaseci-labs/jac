@@ -64,6 +64,7 @@ impl _call_async(tc: any, timeout: any) -> any {
 impl _run_one(tc: any) -> tuple[any, ...] {
     t0 = time.time();
     timeout = tc.tool.timeout_sec;
+    token = _current_tool_call_id.set(tc.call_id);
     try {
         if _is_async(tc.tool.func) {
             msg = _call_async(tc, timeout);
@@ -80,6 +81,8 @@ impl _run_one(tc: any) -> tuple[any, ...] {
         msg = ToolCallResultMsg(
             content=f"Tool error: {e}", tool_call_id=tc.call_id, name=tc.tool.get_name()
         );
+    } finally {
+        _current_tool_call_id.reset(token);
     }
     ms = int((time.time() - t0) * 1000);
     return (tc, msg, ms);

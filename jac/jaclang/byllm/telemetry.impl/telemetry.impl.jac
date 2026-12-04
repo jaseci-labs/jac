@@ -16,6 +16,10 @@ impl unregister_llm_call_hook(hook: Callable[[dict[str, any]], None]) -> None {
     }
 }
 
+impl current_tool_call_id -> str {
+    return _current_tool_call_id.get();
+}
+
 def _plain_message(msg: any) -> dict[str, any];
 
 impl _notify_llm_call(mt_run: MTRuntime) -> None {
