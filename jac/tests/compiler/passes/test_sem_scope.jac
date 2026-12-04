@@ -160,19 +160,31 @@ test "annex sems: declarative at top level and in archetype impls, scoped in abi
     assert field(site_box, "weight").semstr == "Weight in kilograms";
 }
 
-glob WARM_SRC: str = """import from jaclang.byllm.lib { MockLLM }
+glob WARM_SRC: str = """obj Probe {
+    has seen: list[list[str]] = [],
+        call_params: dict[str, any] = {};
 
-glob mock = MockLLM(outputs=["a", "b"]);
+    def __call__(**params: any) -> Probe {
+        return self;
+    }
+
+    def invoke(mt_run: any) -> str {
+        self.seen.append([p.semstr for p in mt_run.mtir.ir_info.params]);
+        return "ok";
+    }
+}
+
+glob probe = Probe();
 
 obj Patient {
     has name: str;
 }
 
 obj Desk {
-    def greet(who: Patient) -> str by mock();
+    def greet(who: Patient) -> str by probe();
 }
 
-def admit(who: Patient) -> str by mock();
+def admit(who: Patient) -> str by probe();
 
 def at_er(d: Desk, p: Patient) -> str {
     sem Desk.greet.who = "Arrival brought in by ambulance";
@@ -182,7 +194,7 @@ def at_er(d: Desk, p: Patient) -> str {
 
 with entry {
     at_er(Desk(), Patient(name="Ada"));
-    print(mock.seen_prompts);
+    print(probe.seen);
 }
 """;
 
