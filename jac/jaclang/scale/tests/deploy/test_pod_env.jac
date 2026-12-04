@@ -566,7 +566,7 @@ def _deploy(project: str, state: dict[str, any]) -> tuple[str, dict[str, any]] {
     shipped = [sorted(state["files"].items()), sorted(state["links"].items())];
     digest = hashlib.sha256(repr(shipped).encode("utf-8")).hexdigest();
     raw = _jab(state["files"], state["links"]);
-    injector = BinaryInjector();
+    injector = BinaryInjector(storage_class="standard");
     injector._object_key = f"bundles/jac-shop/{digest}.jab";
     injector._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
     injector._bundle_bytes = b"" if state["legacy"] else raw;
