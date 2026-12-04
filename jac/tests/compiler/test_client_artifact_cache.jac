@@ -15,6 +15,8 @@ import time;
 import from jaclang.compiler.driver.jir { SEC_CLIENT, read_section_bytes }
 import from jaclang.compiler.driver.pass_driver { compile_progress }
 import from jaclang.compiler.driver.program { JacProgram }
+import from jaclang.compiler.driver.progstate { ModuleHub }
+import from unittest.mock { patch }
 
 
 glob _HELPER_SRC: str = (
@@ -118,12 +120,43 @@ test "the cache hit that serves bytecode also serves the client artifact" {
 
 
 test "editing the module invalidates its cached artifact" {
+    edited = _WIDGET_SRC.replace("<div>{out}</div>", "<section>{out}</section>");
     (_, widget) = _project();
-    assert _client_artifact(JacProgram(), widget) is not None;
-    _edit(widget, _WIDGET_SRC.replace("<div>{out}</div>", "<section>{out}</section>"));
+    builder = JacProgram();
+    assert _client_artifact(builder, widget) is not None;
+    _edit(widget, edited);
     (artifact, compiled) = _compiled_for(JacProgram(), widget);
     assert "widget.jac" in compiled , f"an edited module must recompile, saw {compiled}";
     assert artifact is not None;
+    again = _client_artifact(builder, widget);
+    assert again is not None and "section" in again.js , (
+        "the program that built the module served its pre-edit JS"
+    );
+    warm = JacProgram();
+    (_, compiled) = _compiled_for(warm, widget);
+    assert compiled == [] , f"expected a warm cache hit, compiled {compiled}";
+    _edit(widget, _WIDGET_SRC);
+    reverted = _client_artifact(warm, widget);
+    assert reverted is not None and "section" not in reverted.js , (
+        "a program that loaded the JS from the cache served it after an edit"
+    );
+    (_, widget) = _project();
+    edits: list[str] = [];
+    install = ModuleHub.install;
+    def edit_during_compile(hub: any, path: str, mod: any) -> any {
+        if path == widget and not edits {
+            edits.append(path);
+            _edit(widget, edited);
+        }
+        return install(hub, path, mod);
+    }
+    with patch.object(ModuleHub, "install", edit_during_compile) {
+        _client_artifact(JacProgram(), widget);
+    }
+    fresh = _client_artifact(JacProgram(), widget);
+    assert edits and fresh is not None and "section" in fresh.js , (
+        "JS built from the text read before an edit was cached as the edited file"
+    );
 }
 
 
@@ -151,11 +184,47 @@ test "an artifact built for another framework is not served" {
     held.framework = "solid";
     import from jaclang.compiler.driver.compilation_context { cache_scope }
     with cache_scope(other.options) {
-        other._get_compiler()._persist_client_artifact(widget, held);
+        other._get_compiler()._persist_client_artifact(widget, held, other);
     }
     (again, compiled) = _compiled_for(JacProgram(), widget);
     assert "widget.jac" in compiled , (
         f"an artifact lowered for another framework must recompile, saw {compiled}"
     );
     assert again is not None and again.framework == "react";
+}
+
+
+test "a module that does not compile is refused on every request until it is fixed" {
+    cases: list[tuple[str, str]] = [
+        (
+            "a syntax error",
+            _WIDGET_SRC.replace("<div>{out}</div>;\n}\n", "<div>{out}</div>\n")
+        ),
+        (
+            "a break outside a loop",
+            _WIDGET_SRC.replace("    return <div>", "    break;\n    return <div>")
+        )
+    ];
+    for (what, broken) in cases {
+        (_, widget) = _project();
+        _edit(widget, broken);
+        prog = JacProgram();
+        refused = [_client_artifact(prog, widget) is None for _ in range(2)];
+        assert refused == [True, True] , (
+            f"{what}: every request for the broken module must be refused, got {refused}"
+        );
+        _edit(widget, _WIDGET_SRC);
+        prog.invalidate_module(widget);
+        assert prog.diags.owned_errors(widget) , (
+            f"{what}: dropping the tree must leave its old errors recorded, or this "
+            "no longer shows that they do not keep the fixed module refused"
+        );
+        built = [
+            (a is not None and "label_of" in a.js)
+            for a in [_client_artifact(prog, widget) for _ in range(2)]
+        ];
+        assert built == [True, True] , (
+            f"{what}: the fixed module must build on every request, got {built}"
+        );
+    }
 }

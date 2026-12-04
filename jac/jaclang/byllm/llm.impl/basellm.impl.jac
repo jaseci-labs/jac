@@ -48,6 +48,29 @@ def _close_stream(stream: any);
 async def _aclose_stream(stream: any);
 
 
+obj _WatchedEvents {
+    has events: any,
+        deadline: CallDeadline,
+        read: float,
+        until: float = 0.0;
+
+    def __next__ -> object;
+    def arm;
+    def close;
+}
+
+
+def _stalled(deadline: CallDeadline, read: float) -> LLMTimeout;
+
+
+def _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None];
+
+
+async def _awatched(
+    stream: any, deadline: CallDeadline
+) -> AsyncGenerator[object, None];
+
+
 def _is_prompt_caching_eligible(model_name: str) -> bool;
 
 
@@ -798,6 +821,7 @@ impl BaseLLM._invoke_react_loop(mt_run: MTRuntime) -> object {
     last_result = "";
     total_tokens = 0;
     just_compacted = False;
+    nudged = False;
     while True {
         iter_count += 1;
         if on_iteration and iter_count > 1 {
@@ -842,6 +866,7 @@ impl BaseLLM._invoke_react_loop(mt_run: MTRuntime) -> object {
 
         just_compacted = self._maybe_compact(mt_run, usage, just_compacted, _cp);
         if resp.tool_calls {
+            nudged = False;
             (non_finish_calls, finish_tc, skipped_calls) = _split_at_finish(
                 resp.tool_calls
             );
@@ -889,6 +914,10 @@ impl BaseLLM._invoke_react_loop(mt_run: MTRuntime) -> object {
         } else {
             recovery_resp = self._attempt_recovery(mt_run);
             if recovery_resp is None {
+                if _nudge_after_empty_reply(mt_run, resp, nudged) {
+                    nudged = True;
+                    continue;
+                }
                 break;
             }
             return _recovered_answer(mt_run, recovery_resp);
@@ -1096,6 +1125,14 @@ def _sanitize_tool_calls(message: dict[str, any]) -> set[str];
 def _raise_if_empty_truncation(finish_reason: str, content: any, tool_calls: any);
 
 
+def _nudge_after_empty_reply(
+    mt_run: MTRuntime, resp: CompletionResult, nudged: bool
+) -> bool;
+
+
+def _raise_if_no_answer(mt_run: MTRuntime, output: object);
+
+
 def _truncated_call_ids(message: dict[str, any], finish_reason: str) -> set[str];
 
 
@@ -1210,7 +1247,7 @@ impl BaseLLM.dispatch_streaming(
         response: any = None;
         try {
             response = self.model_call_with_stream(params);
-            for chunk in response {
+            for chunk in _watched(response, deadline) {
                 deadline.check();
                 if mt_run._call_kind == "final_answer_restream" {
                     mt_run._last_stream_chunks.append(chunk);
@@ -1320,7 +1357,7 @@ impl BaseLLM.dispatch_streaming_with_tools(
         _stream_resp: any = None;
         try {
             _stream_resp = self.model_call_with_stream(params);
-            for chunk in _stream_resp {
+            for chunk in _watched(_stream_resp, deadline) {
                 deadline.check();
                 chunks.append(chunk);
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -1556,7 +1593,7 @@ impl BaseLLM.adispatch_streaming(mt_run: MTRuntime) -> AsyncIterator[str] {
         response: any = None;
         try {
             response = await self.model_call_with_stream_async(params);
-            async for chunk in response {
+            async for chunk in _awatched(response, deadline) {
                 deadline.check();
                 stream_model = chunk?.model or stream_model;
                 if chunk?.choices and chunk?.choices?[0]?.finish_reason {
@@ -1722,6 +1759,9 @@ impl BaseLLM._force_final_answer(mt_run: MTRuntime) -> object {
     mt_run._call_kind = "final_answer_restream";
     try {
         output = _recovered_answer(mt_run, self.dispatch_no_streaming(mt_run));
+        if not mt_run._has_final_output and mt_run.resp_type in (None, str) {
+            _raise_if_no_answer(mt_run, output);
+        }
         return output if mt_run._has_final_output else str(output or "");
     } finally {
         mt_run._call_kind = original_call_kind;
@@ -1758,6 +1798,7 @@ impl BaseLLM._stream_final_answer(
             }
             yield token;
         }
+        _raise_if_no_answer(mt_run, accumulated);
     } except Exception {
         accumulated = "";
         raise;
@@ -1829,6 +1870,9 @@ impl BaseLLM._yield_recovery_result(
     recovery_resp: CompletionResult, iter_count: int, mt_run: MTRuntime, usage_base: int
 ) -> Generator[StreamEvent, None, None] {
     output = _recovered_answer(mt_run, recovery_resp);
+    if not mt_run._has_final_output {
+        _raise_if_no_answer(mt_run, output);
+    }
     yield StreamEvent(event_type="steps_done", data={"iterations": iter_count});
     if not mt_run._has_final_output and output {
         yield StreamEvent(event_type="chunk", data={"content": str(output)});
@@ -1872,6 +1916,7 @@ impl BaseLLM._stream_steps(
         just_compacted = False;
         shown = "";
         done_sent = False;
+        nudged = False;
         while True {
             if shown {
                 yield from _drop_answer(retractable);
@@ -2059,9 +2104,14 @@ impl BaseLLM._stream_steps(
             _usage_base = len(mt_run._usage_history);
 
             if resp.tool_calls {
+                nudged = False;
                 (non_finish_calls, finish_tc, skipped_calls) = _split_at_finish(
                     resp.tool_calls
                 );
+                if shown and finish_tc is None {
+                    yield from _drop_answer(retractable);
+                    shown = "";
+                }
 
                 if non_finish_calls {
                     max_result_len = int(
@@ -2168,6 +2218,10 @@ impl BaseLLM._stream_steps(
                 );
                 recovery_resp = self._attempt_recovery(mt_run);
                 if recovery_resp is None {
+                    if _nudge_after_empty_reply(mt_run, resp, nudged) {
+                        nudged = True;
+                        continue;
+                    }
                     yield StreamEvent(
                         event_type="steps_done", data={"iterations": iter_count}
                     );
@@ -3069,6 +3123,41 @@ impl _raise_if_empty_truncation(finish_reason: str, content: any, tool_calls: an
 }
 
 
+impl _nudge_after_empty_reply(
+    mt_run: MTRuntime, resp: CompletionResult, nudged: bool
+) -> bool {
+    if not mt_run.tools or str(resp.output or "").strip() {
+        return False;
+    }
+    if nudged or resp.finish_reason == "content_filter" {
+        _raise_if_no_answer(mt_run, resp.output);
+    }
+    logger.warning(
+        "byLLM: the model replied with nothing (finish_reason "
+        f"'{resp.finish_reason}'); asking it to continue"
+    );
+    mt_run.add_scaffolding_message(
+        Message(
+            role=MessageRole.USER,
+            content="Your last reply was empty. Call the next tool, or finish_tool with your answer.",
+        )
+    );
+    return True;
+}
+
+
+impl _raise_if_no_answer(mt_run: MTRuntime, output: object) {
+    if not str(output or "").strip() {
+        last = mt_run._usage_history[-1] if mt_run._usage_history else {};
+        raise EmptyReplyError(
+            f"The model gave no answer (finish_reason '{last.get(
+                'finish_reason', ''
+            )}')."
+        );
+    }
+}
+
+
 impl _truncated_call_ids(message: dict[str, any], finish_reason: str) -> set[str] {
     if finish_reason != "length" {
         return set();
@@ -3145,11 +3234,76 @@ impl _images_from_response(response: dict[str, any]) -> list[Image] {
 
 impl _close_stream(stream: any) {
     source = stream?.completion_stream or stream;
-    close = source?.close;
+    close = source?.close or source?.streaming_response?.close;
     if callable(close) {
         try {
             close();
         } except Exception {}
+    }
+}
+
+impl _WatchedEvents.__next__ -> object {
+    event = next(self.events);
+    if time.monotonic() >= self.until {
+        self.deadline.check();
+        raise _stalled(self.deadline, self.read);
+    }
+    return event;
+}
+
+impl _WatchedEvents.arm {
+    self.until = time.monotonic() + self.deadline.bound(self.read);
+}
+
+impl _WatchedEvents.close {
+    _close_stream(self.events);
+}
+
+impl _stalled(deadline: CallDeadline, read: float) -> LLMTimeout {
+    return LLMTimeout(
+        message=(
+            f"by llm() call to {deadline.model} received no chunk for {read:g}s "
+            "([byllm.streaming] read_timeout)"
+        ),
+        model=deadline.model
+    );
+}
+
+impl _watched(stream: any, deadline: CallDeadline) -> Generator[object, None, None] {
+    guard = _WatchedEvents(
+        events=stream?.completion_stream,
+        deadline=deadline,
+        read=_streaming_config.get("read_timeout", 90.0)
+    );
+    if isinstance(guard.events, Iterator) {
+        stream.completion_stream = guard;
+    }
+    guard.arm();
+    for chunk in stream {
+        yield chunk;
+        guard.arm();
+    }
+}
+
+impl _awatched(stream: any, deadline: CallDeadline) -> AsyncGenerator[object, None] {
+    import asyncio;
+    read = _streaming_config.get("read_timeout", 90.0);
+    chunks = aiter(stream);
+    while True {
+        try {
+            async with asyncio.timeout(deadline.bound(read)) as limit {
+                chunk = await anext(chunks);
+            }
+        } except StopAsyncIteration {
+            break;
+        } except TimeoutError as e {
+            if not limit.expired() {
+                raise;
+            }
+            deadline.check();
+            raise _stalled(deadline, read) from e;
+        }
+        yield chunk;
     }
 }
 

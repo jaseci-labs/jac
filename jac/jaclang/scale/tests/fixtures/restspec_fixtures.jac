@@ -8,6 +8,9 @@ import from jaclang.server.serving.datatypes {
     Response
 }
 import from http { HTTPMethod }
+import base64;
+import hashlib;
+import hmac;
 
 # ============================================================================
 # RestSpec Decorator Tests
@@ -89,6 +92,33 @@ walker:pub GetWalkerWithParams {
 @restspec(method=HTTPMethod.GET)
 def:protect get_func_with_params(name: str, age: int) -> dict[str, any] {
     return {"message": "get_func_with_params executed", "name": name, "age": age};
+}
+
+"""Walker whose request keys are not Jac names: a reserved word in the path and
+the query, and a dotted query key."""
+@restspec(
+    method=HTTPMethod.GET,
+    path="/reports/{from}",
+    params={"from_date": "from", "class_name": "class", "hub_mode": "hub.mode"}
+)
+walker:pub ReportWalker {
+    has from_date: str,
+        class_name: str = "",
+        hub_mode: str = "";
+
+    can get_data with Root entry {
+        report {
+            "from_date": self.from_date,
+            "class_name": self.class_name,
+            "hub_mode": self.hub_mode
+        };
+    }
+}
+
+"""Function whose JSON body keys are Python reserved words."""
+@restspec(method=HTTPMethod.POST, params={"kind": "class", "run_async": "async"})
+def:pub reserved_keys_func(kind: str, run_async: bool = False) -> dict[str, any] {
+    return {"kind": kind, "run_async": run_async};
 }
 
 # ============================================================================
@@ -642,6 +672,23 @@ def:pub raw_origin -> str {
         return "none";
     }
     return seen.origin;
+}
+
+"""A webhook-style raw function verifies a provider's base64 HMAC over the exact
+bytes it was sent, the way Shopify signs X-Shopify-Hmac-Sha256."""
+@restspec(method=HTTPMethod.POST, path="/raw/signed", envelope=False)
+def:pub raw_signed -> str {
+    seen = current_request();
+    if seen is None {
+        return "none";
+    }
+    expected = base64.b64encode(
+        hmac.new(b"shpss_test", seen.body, hashlib.sha256).digest()
+    ).decode();
+    provided = seen.header("X-Shopify-Hmac-Sha256") or "";
+    return "verified"
+        if hmac.compare_digest(provided.encode(), expected.encode())
+        else "refused";
 }
 
 """A raw-body function shapes its own status and headers with respond()."""

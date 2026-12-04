@@ -230,9 +230,8 @@ test "preparation does not execute modules and warm restoration does not compile
         assert first.manifests[str(path)]['surface']['hello']['exposure'] == 'public';
         assert first.manifests[str(path)]['surface']['message']['exposure'] == 'public';
         forget(str(path));
-        with patch.object(
-            JacCompiler,
-            '_compile_pipeline',
+        with patch(
+            'jaclang.compiler.driver.compiler.compile_module',
             side_effect=AssertionError('warm preparation entered the compiler')
         ) {
             second = prepare_application(str(path), JacProgram(), tmp);
@@ -360,9 +359,8 @@ test "runtime logs and toolchain directories do not become application inputs" {
                 prepare_application(str(path), JacProgram(), tmp);
             }
             log.write_text('still running');
-            with patch.object(
-                JacCompiler,
-                '_compile_pipeline',
+            with patch(
+                'jaclang.compiler.driver.compiler.compile_module',
                 side_effect=AssertionError('log invalidated revision')
             ) {
                 prepare_application(str(path), JacProgram(), tmp);
@@ -523,9 +521,8 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                 for retained in [path, package_init, models, service] {
                     retained.write_text('retained source must never be analyzed');
                 }
-                with patch.object(
-                    JacCompiler,
-                    '_compile_pipeline',
+                with patch(
+                    'jaclang.compiler.driver.compiler.compile_module',
                     side_effect=AssertionError('sealed source was compiled')
                 ), patch.object(
                     JacCompiler,
@@ -752,9 +749,8 @@ test "unrelated source changes do not invalidate a prepared dependency closure" 
                 prepare_application(str(path), JacProgram(), tmp);
             }
             unrelated.write_text('def other -> int { return 3; }\n');
-            with patch.object(
-                JacCompiler,
-                '_compile_pipeline',
+            with patch(
+                'jaclang.compiler.driver.compiler.compile_module',
                 side_effect=AssertionError('unrelated source invalidated preparation')
             ) {
                 prepare_application(str(path), JacProgram(), tmp);
@@ -766,7 +762,7 @@ test "unrelated source changes do not invalidate a prepared dependency closure" 
 }
 
 
-test "changes to consumed sources still reject a torn prepared revision" {
+test "a torn prepared revision is rejected only for sources that changed" {
     import jaclang.compiler.driver.application as preparation;
     with tempfile.TemporaryDirectory() as tmp {
         path = Path(tmp) / 'main.jac';
@@ -789,6 +785,47 @@ test "changes to consumed sources still reject a torn prepared revision" {
             forget(str(path));
         }
         assert failed;
+    }
+    # A client file the last build read and this one does not (a removed CSS
+    # import) is not a change while its content is the same. One whose content
+    # differs from what the build read is.
+    import from jaclang.client.compiler { ViteCompiler }
+    import from jaclang.compiler.driver.jir { ct_dep_digest }
+    with tempfile.TemporaryDirectory() as tmp {
+        path = Path(tmp) / 'main.jac';
+        css = Path(tmp) / 'styles' / 'x.css';
+        css.parent.mkdir();
+        css.write_text('body { color: red; }\n');
+        reads = [{str(css): ct_dep_digest(str(css))}, {}, {str(css): 'stale'}];
+        def build(
+            self: any, module: any, module_path: any
+        ) -> tuple[list[str], list[str]] {
+            self.jac_client_compiler.input_files = reads.pop(0);
+            self.jac_client_compiler.client_modules = {};
+            return ([], []);
+        }
+        try {
+            with patch.object(ViteCompiler, 'compile', build) {
+                for body in ['return <div/>;', 'return <p/>;'] {
+                    path.write_text('def:pub app -> JsxElement { ' + body + ' }\n');
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                }
+                path.write_text('def:pub app -> JsxElement { return <b/>; }\n');
+                failed = False;
+                try {
+                    prepare_application(
+                        str(path), JacProgram(), tmp, client=True, dev=True
+                    );
+                } except RuntimeError as error {
+                    failed = type(error).__name__ == 'SourcesChanged';
+                }
+                assert failed , "an import that changed during the build was accepted";
+            }
+        } finally {
+            forget(str(path));
+        }
     }
 }
 

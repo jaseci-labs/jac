@@ -26,9 +26,11 @@ def _as_any(v: any) -> any {
     return v;
 }
 
-test "prepared namespaced modules reload through their source source_path" {
+test "prepared modules reload through their source path, retrying a mid-reload source change" {
     import sys;
+    import from jaclang.compiler.driver.progstate { ModuleHub }
     import from jaclang.runtime.runtime { JacRuntime as Jac }
+    import from jaclang.server.hmr { SOURCES_CHANGED_ATTEMPTS }
     import from jaclang.compiler.driver.application { prepare_application }
     import from jaclang.runtime.prepared {
         initialize_application,
@@ -48,12 +50,42 @@ test "prepared namespaced modules reload through their source source_path" {
                 entry_path=str(source_path),
                 watcher=JacFileWatcher(watch_paths=[tmp])
             );
-            source_path.write_text('def value -> int { return 2; }\n');
-            reloader._process_change(str(source_path));
-            assert not reloader.diagnostics();
-            updated: any = load_prepared_module(str(source_path));
-            assert updated.value() == 2;
-            assert updated is not module;
+            original_install = ModuleHub.install;
+            # (value, value written while main compiles, rewrite on every attempt)
+            rows = [(2, 0, False), (3, 60, False), (4, 70, True)];
+            for (value, late, every) in rows {
+                label = f"late={late} every={every}";
+                writes: list[int] = [];
+                def install(hub: any, path: str, mod: any) -> any {
+                    if late
+                        and path == os.path.realpath(source_path)
+                        and (every or not writes) {
+                        writes.append(1);
+                        source_path.write_text(
+                            f'def value -> int {{ return {late + len(writes)}; }}\n'
+                        );
+                    }
+                    return original_install(hub, path, mod);
+                }
+                source_path.write_text(
+                    'def value -> int { return ' + str(value) + '; }\n'
+                );
+                with patch.object(ModuleHub, 'install', install) {
+                    reloader._process_change(str(source_path));
+                }
+                updated: any = load_prepared_module(str(source_path));
+                if not every {
+                    assert not reloader.diagnostics() , label;
+                    assert updated.value() == (late + 1 if late else value) , label;
+                    assert updated is not module , label;
+                } else {
+                    status = reloader.build_status();
+                    assert status["status"] == "error" , label;
+                    assert "SourcesChanged"
+                        in status["diagnostics"][0]["message"] , label;
+                    assert len(writes) >= SOURCES_CHANGED_ATTEMPTS , label;
+                }
+            }
         } finally {
             forget(str(source_path));
             for name in list(sys.modules) {
@@ -585,7 +617,16 @@ test "watcher can be instantiated" {
         assert watcher.watch_paths == [str(temp_dir)];
         assert watcher.pattern == "*.jac";
         assert watcher.additional_patterns
-            == ["*.tsx", "*.js", "*.css", "*.scss", "*.png", "*.jpg", "*.jpeg"];
+            == [
+                "*.tsx",
+                "*.js",
+                "*.css",
+                "*.scss",
+                "*.png",
+                "*.jpg",
+                "*.jpeg",
+                "jac.toml"
+            ];
         assert watcher._running is False;
     }
 }
@@ -605,6 +646,7 @@ test "pattern matches jac files" {
         assert watcher._matches_pattern("image.png") is True;
         assert watcher._matches_pattern("photo.jpg") is True;
         assert watcher._matches_pattern("photo.jpeg") is True;
+        assert watcher._matches_pattern("jac.toml") is True;
         # Test non-matching patterns
         assert watcher._matches_pattern("config.json") is False;
         assert watcher._matches_pattern("script.py") is False;
@@ -704,6 +746,12 @@ test "start and stop reloader" {
         assert reloader._running is False;
         reloader.start();
         assert reloader._running is True;
+        calls: list[str] = [];
+        reloader.on_config_change = lambda (p: str) { calls.append(p); };
+        reloader._process_change = lambda (p, d) { calls.append("rebuild"); };
+        toml = str(temp_dir / "jac.toml");
+        reloader.on_file_change(FileChangeEvent(toml, ChangeType.MODIFIED, 0.0));
+        assert calls == [toml] , "a jac.toml change must restart, not rebuild";
         reloader.stop();
         assert reloader._running is False;
     }

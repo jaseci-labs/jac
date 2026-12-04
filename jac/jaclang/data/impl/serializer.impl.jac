@@ -512,118 +512,12 @@ impl Serializer.repair(
 }
 
 impl Serializer.coerce(val: object, target_type: object) -> tuple[object, bool] {
-    if type(val) is target_type {
-        return (val, True);
-    }
-    if target_type is None or isinstance(target_type, str) {
-        return (val, False);
-    }
-
-    (origin, args) = _type_shape(target_type);
-    if origin is Union or origin is UnionType {
-        non_none = [
-            a
-            for a in args
-            if a is not NoneType
-        ];
-        if val is None {
-            return (None, True);
-        }
-
-        for variant in non_none {
-            (coerced, ok) = Serializer.coerce(val, variant);
-            if ok {
-                return (coerced, True);
-            }
-        }
-        return (val, False);
-    }
-
-    base = origin if origin is not None else target_type;
-    if not isinstance(base, type) {
-        return (val, True);
-    }
-    if val is None {
-        return (None, False);
-    }
-    if isinstance(val, base) {
-        return (val, True);
-    }
-
     try {
-        sized_name = base?.__jac_sized__;
-        if isinstance(sized_name, str) {
-            import from jaclang.runtime.sized { json_wire_read }
-            if isinstance(val, (bool, int, float, str)) {
-                return (json_wire_read(sized_name, val), True);
-            }
-            return (val, False);
-        }
-        if base is bool {
-            if isinstance(val, (int, float)) {
-                return (bool(val), True);
-            }
-            if isinstance(val, str) {
-                lowered = val.strip().lower();
-                if lowered in ('true', '1', 'yes', 'y', 'on') {
-                    return (True, True);
-                }
-                if lowered in ('false', '0', 'no', 'n', 'off', '') {
-                    return (False, True);
-                }
-            }
-            return (val, False);
-        }
-        if base is int {
-            if isinstance(val, bool) {
-                return (int(val), True);
-            }
-            if isinstance(val, (str, float)) {
-                return (int(val), True);
-            }
-        }
-        if base is float {
-            if isinstance(val, (bool, int, str)) {
-                return (float(val), True);
-            }
-        }
-        if base is str {
-            return (str(val), True);
-        }
-        if base is UUID and isinstance(val, str) {
-            return (UUID(val), True);
-        }
-
-        if base is datetime and isinstance(val, str) {
-            return (getattr(datetime, 'fromisoformat')(val), True);
-        }
-        if base is date and isinstance(val, str) {
-            return (getattr(date, 'fromisoformat')(val), True);
-        }
-        if base is time and isinstance(val, str) {
-            return (getattr(time, 'fromisoformat')(val), True);
-        }
-        if isinstance(base, type) and issubclass(base, Enum) {
-            try {
-                return (base(val), True);
-            } except (ValueError, KeyError) {
-                members = getattr(base, '__members__', {});
-                if isinstance(val, str) and val in members {
-                    return (members[val], True);
-                }
-            }
-        }
-
-        if base is tuple and isinstance(val, list) {
-            return (tuple(val), True);
-        }
-        if base is list and isinstance(val, tuple) {
-            return (list(val), True);
-        }
+        return (convert(val, target_type, ConvertMode.LENIENT), True);
     } except Exception as e {
         logger.debug(
             f"Serializer.coerce fallback: {type(val).__name__} -> "
-            f"{getattr(base, '__name__', base)}: {e}"
+            f"{getattr(target_type, '__name__', target_type)}: {e}"
         );
     }
     return (val, False);
@@ -1036,9 +930,14 @@ impl Serializer._deserialize_anchor(data: dict[str, object]) -> (Anchor | None) 
             }
         }
 
-        anchor.hash = FROZEN_BASELINE
-            if frozen_fields(anchor)
-            else Serializer.stored_hash(anchor);
+        if frozen_fields(anchor) {
+            anchor.hash = FROZEN_BASELINE;
+        } elif (baseline := field_baseline(anchor)) is not None {
+            anchor.__dict__['_field_baseline'] = baseline;
+            anchor.hash = FIELD_BASELINE;
+        } else {
+            anchor.hash = Serializer.stored_hash(anchor);
+        }
         return anchor;
     } except TypeResolutionError {
         raise;
@@ -1139,7 +1038,7 @@ impl Serializer._deserialize_archetype(
             (coerced, ok) = Serializer.coerce(deser_v, target);
             if not ok {
                 field_key = f"{module_name}.{type_name}.{k}";
-                (origin, args) = _type_shape(target);
+                (origin, args) = type_shape(target);
                 is_optional = (
                     (origin is Union or origin is UnionType) and NoneType in args
                 );
@@ -1375,33 +1274,295 @@ impl frozen_fields(anchor: Anchor) -> bool {
 }
 
 
-impl _class_fields(cls: type) -> tuple[any, ...] {
-    hit = _CLASS_FIELDS.get(id(cls));
-    if hit is not None and hit[0] is cls {
-        return hit[1];
+impl runs_getters(arch: object) -> bool {
+    return _reaches_getters(arch, set());
+}
+
+
+impl _reaches_getters(value: object, seen: set[int]) -> bool {
+    kind = type(value);
+    if kind in _PLAIN_LEAVES or isinstance(value, Enum) {
+        return False;
     }
-    found = tuple(fields(cls));
-    if len(_CLASS_FIELDS) >= _TYPE_SHAPES_LIMIT {
-        _CLASS_FIELDS.clear();
+    if isinstance(value, (list, tuple, dict)) {
+        items = list(cast(dict, value).values())
+            if isinstance(value, dict)
+            else cast(list, value);
+        return not set(map(type, items)) <= _PLAIN_LEAVES
+            and any(_reaches_getters(item, seen) for item in items);
     }
-    _CLASS_FIELDS[id(cls)] = (cls, found);
+    if isinstance(value, Anchor) {
+        if not value.is_populated() {
+            return False;
+        }
+        value = value.archetype;
+    }
+    fields = value?.__dict__;
+    if not isinstance(fields, dict) or id(value) in seen {
+        return False;
+    }
+    seen.add(id(value));
+    if isinstance(value, Archetype) and _class_runs_getters(type(value)) {
+        return True;
+    }
+    return any(
+        _reaches_getters(item, seen)
+        for (name, item) in fields.items()
+        if not name.startswith('_') and not callable(item)
+    );
+}
+
+
+impl _class_runs_getters(cls: type) -> bool {
+    found = _GETTER_CLASSES.get(cls);
+    if found is None {
+        found = any(
+            isinstance(member, property)
+            for klass in cls.__mro__
+            if klass is not object and not klass.__module__.startswith('jaclang.')
+            for member in vars(klass).values()
+        );
+        _GETTER_CLASSES[cls] = found;
+    }
     return found;
 }
 
 
-impl _type_shape(target_type: object) -> tuple[object, tuple[object, ...]] {
-    hit = _TYPE_SHAPES.get(id(target_type));
-    if hit is not None and hit[0] is target_type {
-        return (hit[1], hit[2]);
+impl _instance_only(cls: type) -> bool {
+    cached = _INSTANCE_ONLY.get(cls);
+    if cached is not None {
+        return cached;
     }
-    origin = get_origin(target_type);
-    args = get_args(target_type);
-    if len(_TYPE_SHAPES) >= _TYPE_SHAPES_LIMIT {
-        _TYPE_SHAPES.clear();
+    found = True;
+    try {
+        declared = {f.name for f in _class_fields(cls)};
+        for name in dir(cls) {
+            if name.startswith('_') or name in declared {
+                continue;
+            }
+            if not callable(getattr(cls, name, None)) {
+                found = False;
+                break;
+            }
+        }
+    } except Exception {
+        found = False;
     }
-    _TYPE_SHAPES[id(target_type)] = (target_type, origin, args);
-    return (origin, args);
+    _INSTANCE_ONLY[cls] = found;
+    return found;
 }
+
+
+impl _plain_copy(value: object) -> tuple[bool, object] {
+    kind = type(value);
+    if kind in _PLAIN_LEAVES {
+        return (True, value);
+    }
+    if kind is list {
+        items = cast(list, value);
+        if set(map(type, items)) <= _PLAIN_LEAVES {
+            return (True, items.copy());
+        }
+        out: list[object] = [];
+        for item in items {
+            (ok, copied) = _plain_copy(item);
+            if not ok {
+                return (False, None);
+            }
+            out.append(copied);
+        }
+        return (True, out);
+    }
+    if kind is dict {
+        entries = cast(dict, value);
+        if not set(map(type, entries)) <= {str} {
+            return (False, None);
+        }
+        if set(map(type, entries.values())) <= _PLAIN_LEAVES {
+            return (True, entries.copy());
+        }
+        out_d: dict[str, object] = {};
+        for (key, item) in entries.items() {
+            (ok, copied) = _plain_copy(item);
+            if not ok {
+                return (False, None);
+            }
+            out_d[key] = copied;
+        }
+        return (True, out_d);
+    }
+    return (False, None);
+}
+
+
+impl _same_tree(live: object, snap: object) -> bool {
+    if live is snap {
+        return True;
+    }
+    kind = type(live);
+    if kind is not type(snap) {
+        return False;
+    }
+    if kind is list {
+        (a, b) = (cast(list, live), cast(list, snap));
+        if len(a) != len(b) {
+            return False;
+        }
+        if set(map(type, a)) <= _PLAIN_LEAVES {
+            return list(map(type, a)) == list(map(type, b)) and a == b;
+        }
+        return all(_same_tree(x, y) for (x, y) in zip(a, b));
+    }
+    if kind is dict {
+        (da, db) = (cast(dict, live), cast(dict, snap));
+        if da.keys() != db.keys() {
+            return False;
+        }
+        return all(_same_tree(v, db[k]) for (k, v) in da.items());
+    }
+    return kind in _PLAIN_LEAVES and live == snap;
+}
+
+
+impl _stored_field(name: str, value: object) -> bool {
+    if name == ATTIC_KEY {
+        return isinstance(value, dict) and bool(value);
+    }
+    return not name.startswith('_') and not callable(value);
+}
+
+
+impl _baseline_entry(arch: object, name: str, value: object) -> tuple[int, object] {
+    if frozen_value(value) {
+        return (_BASE_FROZEN, value);
+    }
+    (plain, copied) = _plain_copy(value);
+    if plain {
+        return (_BASE_PLAIN, copied);
+    }
+    stored = Serializer._serialize_value(
+        value, True, False, False, None, Serializer._declared_of(arch, name)
+    );
+    (detached, snapshot) = _plain_copy(stored);
+    if not detached {
+        raise TypeError(f"field {name} does not serialize to plain data");
+    }
+    return (_BASE_STORED, snapshot);
+}
+
+
+impl _stored_entry(value: object, row: object) -> tuple[int, object] {
+    if frozen_value(value) {
+        return (_BASE_FROZEN, value);
+    }
+    (detached, snapshot) = _plain_copy(row);
+    if not detached {
+        raise TypeError("the stored form is not plain data");
+    }
+    return (_BASE_PLAIN if _same_tree(value, snapshot) else _BASE_STORED, snapshot);
+}
+
+
+impl field_baseline(
+    anchor: Anchor,
+    stored: (dict[str, object] | None) = None,
+    getters: (bool | None) = None
+) -> (dict[str, tuple[int, object]] | None) {
+    if not anchor.is_populated() {
+        return None;
+    }
+    arch = anchor.archetype;
+    cls = type(arch);
+    if not cls.__dict__.get('__jac_tracked__', False)
+        or (runs_getters(arch) if getters is None else getters)
+        or not _instance_only(cls) {
+        return None;
+    }
+    fields = arch?.__dict__;
+    if not isinstance(fields, dict) {
+        return None;
+    }
+    baseline: dict[str, tuple[int, object]] = {};
+    try {
+        rows: any = None if stored is None else stored['archetype'];
+        for (name, value) in fields.items() {
+            if not _stored_field(name, value) {
+                continue;
+            }
+            baseline[name] = _baseline_entry(arch, name, value)
+                if rows is None
+                else _stored_entry(value, rows[name]);
+        }
+    } except Exception {
+        return None;
+    }
+    return baseline;
+}
+
+
+impl baseline_holds(anchor: Anchor) -> bool {
+    state = anchor.__dict__;
+    if state.get('_field_written') {
+        return False;
+    }
+    baseline = state.get('_field_baseline');
+    if not isinstance(baseline, dict) or not anchor.is_populated() {
+        return False;
+    }
+    arch = anchor.archetype;
+    fields = arch?.__dict__;
+    if not isinstance(fields, dict) {
+        return False;
+    }
+    seen = 0;
+    for (name, value) in fields.items() {
+        if not _stored_field(name, value) {
+            continue;
+        }
+        slot = baseline.get(name);
+        if slot is None {
+            return False;
+        }
+        seen += 1;
+        (kind, snap) = slot;
+        if kind == _BASE_FROZEN {
+            if value is snap {
+                continue;
+            }
+            if type(value) is not type(snap)
+                or isinstance(value, (tuple, frozenset))
+                or value != snap {
+                return False;
+            }
+        } elif kind == _BASE_PLAIN {
+            if not _same_tree(value, snap) {
+                return False;
+            }
+        } else {
+            try {
+                current = Serializer._serialize_value(
+                    value, True, False, False, None, Serializer._declared_of(arch, name)
+                );
+            } except Exception {
+                return False;
+            }
+            if not _same_tree(current, snap) {
+                return False;
+            }
+        }
+    }
+    return seen == len(baseline);
+}
+
+
+impl _class_fields(cls: type) -> tuple[any, ...] {
+    hit = cached_for(_CLASS_FIELDS, cls);
+    if hit is not None {
+        return hit;
+    }
+    return cache_for(_CLASS_FIELDS, cls, tuple(fields(cls)));
+}
+
 
 impl _import_retry_window(attempts: int) -> float {
     doublings = min(max(attempts - 1, 0), _IMPORT_RETRY_MAX_DOUBLINGS);

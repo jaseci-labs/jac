@@ -307,8 +307,8 @@ test "the bundle seed's kubectl reaches the cluster the client loaded" {
     def _loads(*args: any, **kwargs: any) {
         return;
     }
-    def _no_such_context(*args: any, **kwargs: any) {
-        raise ConfigException("context 'prod-eks' not found");
+    def _no_kubeconfig(*args: any, **kwargs: any) {
+        raise ConfigException("Invalid kube-config file. No configuration found.");
     }
     ambient = "/home/dev/.kube/config";
     to_prod = ["--context", "prod-eks"];
@@ -317,9 +317,9 @@ test "the bundle seed's kubectl reaches the cluster the client loaded" {
     # resolves relative paths against the deploy's cwd (the bundle cp runs
     # elsewhere), and merges a path list, whether the files come from the
     # config or the environment, so kubectl must be handed the same files.
-    # In the last row a builder pod's jac.toml names a laptop context: the
-    # client falls back to the in-cluster ServiceAccount, so kubectl must
-    # name no context and ignore the pod's own kubeconfig.
+    # In the last row a pod configures no cluster and its ambient kubeconfig
+    # does not load: the client falls back to the in-cluster ServiceAccount,
+    # so kubectl must name no context and ignore the pod's ambient KUBECONFIG.
     rows: list[tuple[str, str, any, list[str], str]] = [
         ("/etc/jac/kubeconfig", ambient, _loads, to_prod, "/etc/jac/kubeconfig"),
         ("", ambient, _loads, to_prod, ambient),
@@ -339,7 +339,7 @@ test "the bundle seed's kubectl reaches the cluster the client loaded" {
             to_prod,
             f"/etc/jac/a.yaml{os.pathsep}{os.path.abspath('kube/b.yaml')}"
         ),
-        ("/etc/jac/kubeconfig", ambient, _no_such_context, [], os.devnull),
+        ("", ambient, _no_kubeconfig, [], os.devnull),
 
     ];
     for (kubeconfig, ambient_kubeconfig, load_kube_config, flags, files) in rows {
@@ -350,7 +350,9 @@ test "the bundle seed's kubectl reaches the cluster the client loaded" {
             kubectl.write_text(_FAKE_KUBECTL);
             kubectl.chmod(0o755);
             target = KubernetesTargetBase(
-                config=KubernetesConfig(kube_context="prod-eks", kubeconfig=kubeconfig)
+                config=KubernetesConfig(
+                    kube_context=("prod-eks" if flags else ""), kubeconfig=kubeconfig
+                )
             );
             cluster = _OneClusterPods();
             injector = PvcInjector(_object_key="orders/abc.jab", _bundle_bytes=b"jab");
@@ -391,18 +393,20 @@ test "the bundle seed's kubectl reaches the cluster the client loaded" {
 """Stands in for the loader pod: kubectl runs against a local directory."""
 obj _LoaderVolume {
     has volume_dir: str,
-        fail_prune: bool = False;
+        fail_prune: bool = False,
+        copy_error: (BaseException | None) = None,
+        pods: set[str] = set();
 
     def CoreV1Api -> any {
         return self;
     }
 
-    def create_namespaced_pod(namespace: str, body: any) -> None {
-        return;
+    def create_namespaced_pod(namespace: str, body: any) {
+        self.pods.add(body["metadata"]["name"]);
     }
 
-    def delete_namespaced_pod(name: str, namespace: str) -> None {
-        return;
+    def delete_namespaced_pod(name: str, namespace: str) {
+        self.pods.discard(name);
     }
 
     def kubectl(args: list[str], kubectl: any = None, cwd: any = None) -> None {
@@ -411,6 +415,9 @@ obj _LoaderVolume {
                 BUNDLE_MOUNT_PATH, self.volume_dir
             );
             shutil.copy(Path(cwd) / args[-2], dest);
+            if self.copy_error is not None {
+                raise self.copy_error;
+            }
             return;
         }
         script = args[-1].replace(BUNDLE_MOUNT_PATH, self.volume_dir);
@@ -424,7 +431,7 @@ obj _LoaderVolume {
 }
 
 
-test "seeding prunes the bundles no retained revision references (#10095)" {
+test "seeding prunes unreferenced bundles, and a failed seed removes its loader and staging file (#10095, #10785)" {
     import from jaclang.scale.deploy.target.kubernetes.utils.kubernetes_utils {
         KubectlCluster
     }
@@ -435,44 +442,59 @@ test "seeding prunes the bundles no retained revision references (#10095)" {
         "bundles/orders/new.jab.41.part"
     ];
     untouched = live + [".cache/pip/wheel", "bundles/billing/old.jab"];
+    kept = untouched + stale;
     utils = "jaclang.scale.deploy.target.kubernetes.utils.kubernetes_utils";
-    for (label, retained, fail_prune, survivors) in [
-        ("retained revisions", set(live), False, untouched),
-        ("no retained revisions", set(), False, untouched + stale),
-        ("failed prune", set(live), True, untouched + stale)
+    for (label, retained, fail_prune, survivors, wait_error, copy_error) in [
+        ("retained revisions", set(live), False, untouched, None, None),
+        ("no retained revisions", set(), False, kept, None, None),
+        ("failed prune", set(live), True, kept, None, None),
+        ("loader timeout", set(), False, kept, TimeoutError("not Running"), None),
+        ("loader failed", set(), False, kept, RuntimeError("pod failed"), None),
+        ("Ctrl-C while waiting", set(), False, kept, KeyboardInterrupt(), None),
+        ("failed upload", set(), False, kept, None, RuntimeError("cp failed")),
+        ("Ctrl-C during upload", set(), False, kept, None, KeyboardInterrupt())
     ] {
         with tempfile.TemporaryDirectory() as volume_dir {
-            for key in untouched + stale {
+            for key in kept {
                 Path(volume_dir, key).parent.mkdir(parents=True, exist_ok=True);
                 Path(volume_dir, key).write_bytes(b"x");
             }
-            volume = _LoaderVolume(volume_dir=volume_dir, fail_prune=fail_prune);
+            volume = _LoaderVolume(
+                volume_dir=volume_dir, fail_prune=fail_prune, copy_error=copy_error
+            );
             injector = PvcInjector();
             injector._object_key = "bundles/orders/new.jab";
             injector._bundle_bytes = b"jab";
-            with unittest.mock.patch(
-                "jaclang.scale._optdeps.kubernetes.client", volume
-            ), unittest.mock.patch.multiple(
-                utils,
-                run_kubectl_command=volume.kubectl,
-                wait_for_pod_phase=unittest.mock.DEFAULT,
-                wait_for_pod_deletion=unittest.mock.DEFAULT
-            ) {
-                injector.seed(
-                    "orders",
-                    "prod",
-                    KubectlCluster(),
-                    lambda -> set[str] { return retained; }
-                );
+            raised = wait_error or copy_error;
+            surfaced: (BaseException | None) = None;
+            try {
+                with unittest.mock.patch(
+                    "jaclang.scale._optdeps.kubernetes.client", volume
+                ), unittest.mock.patch.multiple(
+                    utils,
+                    run_kubectl_command=volume.kubectl,
+                    wait_for_pod_phase=unittest.mock.Mock(side_effect=wait_error),
+                    wait_for_pod_deletion=unittest.mock.DEFAULT
+                ) {
+                    injector.seed(
+                        "orders",
+                        "prod",
+                        KubectlCluster(),
+                        lambda -> set[str] { return retained; }
+                    );
+                }
+            } except (TimeoutError, RuntimeError, KeyboardInterrupt) as err {
+                surfaced = err;
             }
+            assert surfaced is raised , f"{label}: {surfaced!r} reached the caller";
+            assert not volume.pods , f"{label}: {sorted(volume.pods)} left behind";
             on_volume = sorted(
                 str(p.relative_to(volume_dir))
                 for p in Path(volume_dir).rglob("*")
                 if p.is_file()
             );
-            assert on_volume == sorted(survivors + ["bundles/orders/new.jab"]) , (
-                f"{label}: {on_volume}"
-            );
+            written = [] if raised else ["bundles/orders/new.jab"];
+            assert on_volume == sorted(survivors + written) , f"{label}: {on_volume}";
         }
     }
 }

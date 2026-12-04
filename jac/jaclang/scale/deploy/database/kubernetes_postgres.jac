@@ -1,18 +1,15 @@
-import base64;
 import os;
 import secrets as _pysecrets;
 
 glob PG_PORT = 5432,
      PG_IMAGE = 'postgres:18',
-     POD_NAMESPACE_FILE = '/var/run/secrets/kubernetes.io/serviceaccount/namespace',
-     CLUSTER_DNS_SUFFIX = 'svc.cluster.local';
+     POD_NAMESPACE_FILE = '/var/run/secrets/kubernetes.io/serviceaccount/namespace';
 
 
 obj KubernetesPostgresProvider {
     has target: (DeploymentTarget | None) = None,
         config: dict[str, any] = {},
-        app_name: str postinit,
-        connection_string: str = '';
+        app_name: str postinit;
 
     def postinit;
     def _db_cfg -> dict[str, any];
@@ -23,7 +20,6 @@ obj KubernetesPostgresProvider {
     def _intent -> dict[str, str];
     def _mode -> str;
     def _names -> dict[str, str];
-    def get_connection_string -> str;
     def is_available -> bool;
     def deploy(config: dict[str, any] = {}) -> dict[str, any];
     def cleanup;

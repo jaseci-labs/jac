@@ -12,32 +12,40 @@ impl MonitoringDeployer.ensure_service(
     }
 }
 
-impl MonitoringDeployer._deploy_prometheus(
-    app_name: str,
-    namespace: str,
-    apps_v1: any,
-    core_v1: any,
-    provider: ClusterProvider,
-    scrape_target_service: str = ""
-) {
-    prometheus_name = f"{app_name}-prometheus";
+impl MonitoringDeployer._scrape_config(app_name: str, namespace: str) -> str {
     ksm_name = f"{app_name}-kube-state-metrics";
     ne_name = f"{app_name}-node-exporter";
-    service_port = provider.prometheus_scrape_port(self.k8s_config.container_port);
-    scrape_target = scrape_target_service or f"{app_name}-service";
-
     scrape_config = (
         "global:\n"
         "  scrape_interval: 15s\n"
         "  evaluation_interval: 15s\n"
         "scrape_configs:\n"
         f"  - job_name: '{app_name}'\n"
-        "    static_configs:\n"
-        f"      - targets: ['{scrape_target}:{service_port}']\n"
+        "    kubernetes_sd_configs:\n"
+        "      - role: pod\n"
+        "        namespaces:\n"
+        f"          names: ['{namespace}']\n"
+        "        selectors:\n"
+        "          - role: pod\n"
+        f"            label: '{FLEET_SELECTOR}'\n"
         "    metrics_path: '/metrics'\n"
         "    basic_auth:\n"
         f"      username: '{self.k8s_config.admin_username}'\n"
         "      password_file: /etc/prometheus/scrape-secret/password\n"
+        "    relabel_configs:\n"
+        "      - source_labels: [__meta_kubernetes_pod_container_port_number]\n"
+        f"        regex: '{self.k8s_config.container_port}'\n"
+        "        action: keep\n"
+        "      - source_labels: [__meta_kubernetes_pod_label_jac_scale_role]\n"
+        "        target_label: role\n"
+        "      - source_labels: [__meta_kubernetes_pod_label_jac_scale_role]\n"
+        "        regex: microservice\n"
+        "        target_label: __metrics_path__\n"
+        f"        replacement: '{self.k8s_config.metrics_endpoint}'\n"
+        "      - source_labels: [__meta_kubernetes_pod_label_app]\n"
+        "        target_label: app\n"
+        "      - source_labels: [__meta_kubernetes_pod_name]\n"
+        "        target_label: pod\n"
     );
     if self.k8s_config.k8s_metrics_enabled {
         scrape_config = scrape_config
@@ -73,8 +81,110 @@ impl MonitoringDeployer._deploy_prometheus(
                 "        replacement: /api/v1/nodes/${1}/proxy/metrics/cadvisor\n"
             );
     }
+    return scrape_config;
+}
 
-    config_hash = hashlib.md5(scrape_config.encode()).hexdigest()[:12];
+impl MonitoringDeployer._prometheus_deployment(
+    app_name: str, namespace: str, volume_size: str = ''
+) -> dict[str, any] {
+    prometheus_name = f"{app_name}-prometheus";
+    prometheus_sa_name = f"{prometheus_name}-sa";
+    scrape_secret_name = f"{prometheus_name}-scrape-secret";
+    config_hash = hashlib.md5(
+        self._scrape_config(app_name, namespace).encode()
+    ).hexdigest()[:12];
+    deployment: dict[str, any] = {
+        'apiVersion': 'apps/v1',
+        'kind': 'Deployment',
+        'metadata': {
+            'name': prometheus_name,
+            'namespace': namespace,
+            'labels': {'app': prometheus_name, 'managed': 'jac-scale'}
+        },
+        'spec': {
+            'replicas': 1,
+            'selector': {'matchLabels': {'app': prometheus_name}},
+            'template': {
+                'metadata': {
+                    'labels': {'app': prometheus_name},
+                    'annotations': {'checksum/config': config_hash}
+                },
+                'spec': {
+                    'automountServiceAccountToken': True,
+                    'serviceAccountName': prometheus_sa_name,
+                    'securityContext': {'seccompProfile': {'type': 'RuntimeDefault'}},
+                    'containers': [
+                        {
+                            'name': 'prometheus',
+                            'image': 'prom/prometheus:v3.14.0',
+                            'securityContext': {
+                                'runAsNonRoot': True,
+                                'runAsUser': 65534,
+                                'readOnlyRootFilesystem': True,
+                                'allowPrivilegeEscalation': False,
+                                'capabilities': {'drop': ['ALL']}
+                            },
+                            'args': [
+                                '--config.file=/etc/prometheus/prometheus.yml',
+                                '--storage.tsdb.path=/prometheus',
+                                '--web.console.libraries=/usr/share/prometheus/console_libraries',
+                                '--web.console.templates=/usr/share/prometheus/consoles',
+                                '--web.enable-lifecycle'
+                            ],
+                            'ports': [{'containerPort': 9090}],
+                            'volumeMounts': [
+                                {
+                                    'name': 'prometheus-config-vol',
+                                    'mountPath': '/etc/prometheus'
+                                },
+                                {
+                                    'name': 'prometheus-scrape-secret',
+                                    'mountPath': '/etc/prometheus/scrape-secret',
+                                    'readOnly': True
+                                },
+                                {'name': 'prometheus-data', 'mountPath': '/prometheus'},
+                                {'name': 'tmp', 'mountPath': '/tmp'}
+                            ]
+                        }
+                    ],
+                    'volumes': [
+                        {
+                            'name': 'prometheus-config-vol',
+                            'configMap': {'name': f"{prometheus_name}-config"}
+                        },
+                        {
+                            'name': 'prometheus-scrape-secret',
+                            'secret': {'secretName': scrape_secret_name}
+                        },
+                        {'name': 'prometheus-data', 'emptyDir': {}},
+                        {'name': 'tmp', 'emptyDir': {}}
+                    ]
+                }
+            }
+        }
+    };
+    if self.k8s_config.monitoring_storage_enabled {
+        cap: int = (
+            parse_storage_quantity(volume_size or self.k8s_config.prometheus_storage)
+                * 4
+            // 5
+        )
+            // (1024 ** 2);
+        deployment['spec']['template']['spec']['containers'][0]['args'] += [
+            '--storage.tsdb.retention.time=15d',
+            f"--storage.tsdb.retention.size={cap}MB"
+        ];
+    }
+    return self._apply_requests(
+        self._apply_storage(deployment, 'prometheus-data'), 'prometheus'
+    );
+}
+
+impl MonitoringDeployer._deploy_prometheus(
+    app_name: str, namespace: str, apps_v1: any, core_v1: any
+) {
+    prometheus_name = f"{app_name}-prometheus";
+    scrape_config = self._scrape_config(app_name, namespace);
 
     prometheus_configmap = {
         'apiVersion': 'v1',
@@ -226,76 +336,15 @@ impl MonitoringDeployer._deploy_prometheus(
         }
     }
 
-    prometheus_deployment = {
-        'apiVersion': 'apps/v1',
-        'kind': 'Deployment',
-        'metadata': {
-            'name': prometheus_name,
-            'namespace': namespace,
-            'labels': {'app': prometheus_name, 'managed': 'jac-scale'}
-        },
-        'spec': {
-            'replicas': 1,
-            'selector': {'matchLabels': {'app': prometheus_name}},
-            'template': {
-                'metadata': {
-                    'labels': {'app': prometheus_name},
-                    'annotations': {'checksum/config': config_hash}
-                },
-                'spec': {
-                    'automountServiceAccountToken': True,
-                    'serviceAccountName': prometheus_sa_name,
-                    'securityContext': {'seccompProfile': {'type': 'RuntimeDefault'}},
-                    'containers': [
-                        {
-                            'name': 'prometheus',
-                            'image': 'prom/prometheus:v3.14.0',
-                            'securityContext': {
-                                'runAsNonRoot': True,
-                                'runAsUser': 65534,
-                                'readOnlyRootFilesystem': True,
-                                'allowPrivilegeEscalation': False,
-                                'capabilities': {'drop': ['ALL']}
-                            },
-                            'args': [
-                                '--config.file=/etc/prometheus/prometheus.yml',
-                                '--storage.tsdb.path=/prometheus',
-                                '--web.console.libraries=/usr/share/prometheus/console_libraries',
-                                '--web.console.templates=/usr/share/prometheus/consoles',
-                                '--web.enable-lifecycle'
-                            ],
-                            'ports': [{'containerPort': 9090}],
-                            'volumeMounts': [
-                                {
-                                    'name': 'prometheus-config-vol',
-                                    'mountPath': '/etc/prometheus'
-                                },
-                                {
-                                    'name': 'prometheus-scrape-secret',
-                                    'mountPath': '/etc/prometheus/scrape-secret',
-                                    'readOnly': True
-                                },
-                                {'name': 'prometheus-data', 'mountPath': '/prometheus'},
-                                {'name': 'tmp', 'mountPath': '/tmp'}
-                            ]
-                        }
-                    ],
-                    'volumes': [
-                        {
-                            'name': 'prometheus-config-vol',
-                            'configMap': {'name': f"{prometheus_name}-config"}
-                        },
-                        {
-                            'name': 'prometheus-scrape-secret',
-                            'secret': {'secretName': scrape_secret_name}
-                        },
-                        {'name': 'prometheus-data', 'emptyDir': {}},
-                        {'name': 'tmp', 'emptyDir': {}}
-                    ]
-                }
-            }
-        }
-    };
+    volume_size: str = '';
+    if self.k8s_config.monitoring_storage_enabled {
+        volume_size = self._ensure_data_pvc(
+            apps_v1, core_v1, self._data_pvc(app_name, namespace, 'prometheus')
+        );
+    }
+    prometheus_deployment = self._prometheus_deployment(
+        app_name, namespace, volume_size
+    );
 
     try {
         apps_v1.patch_namespaced_deployment(
@@ -620,6 +669,112 @@ impl MonitoringDeployer._deploy_node_exporter(
     }
 }
 
+impl MonitoringDeployer._app_dashboard_json -> str {
+    pfx = self.k8s_config.metrics_namespace;
+    ds = '{"type":"prometheus","uid":"prometheus"}';
+    return (
+        '{"title":"Jac Scale - App Metrics","uid":"jac-scale-app",'
+        '"schemaVersion":36,"refresh":"10s","time":{"from":"now-1h","to":"now"},'
+        '"panels":['
+        '{"id":1,"type":"timeseries","title":"HTTP Request Rate (req/s)",'
+        '"gridPos":{"x":0,"y":0,"w":12,"h":8},'
+        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
+        f'"datasource":{ds},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (method,path)",'
+        '"legendFormat":"{{method}} {{path}}",'
+        f'"datasource":{ds}'
+        + '}]},'
+        '{"id":2,"type":"timeseries","title":"Error Rate (5xx req/s)",'
+        '"gridPos":{"x":12,"y":0,"w":12,"h":8},'
+        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
+        f'"datasource":{ds},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(rate({pfx}_http_requests_total'
+        + '{status_code=~\\"5..\\"}[1m]))",'
+        '"legendFormat":"5xx errors",'
+        f'"datasource":{ds}'
+        + '}]},'
+        '{"id":3,"type":"timeseries","title":"Request Latency p50/p95/p99",'
+        '"gridPos":{"x":0,"y":8,"w":12,"h":8},'
+        '"fieldConfig":{"defaults":{"unit":"s"}},'
+        f'"datasource":{ds},'
+        '"targets":['
+        f'{{"refId":"A","expr":"histogram_quantile(0.50,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
+        f'"legendFormat":"p50","datasource":{ds}'
+        + '},'
+        f'{{"refId":"B","expr":"histogram_quantile(0.95,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
+        f'"legendFormat":"p95","datasource":{ds}'
+        + '},'
+        f'{{"refId":"C","expr":"histogram_quantile(0.99,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
+        f'"legendFormat":"p99","datasource":{ds}'
+        + '}]},'
+        '{"id":4,"type":"stat","title":"Active Requests",'
+        '"gridPos":{"x":12,"y":8,"w":6,"h":8},'
+        f'"datasource":{ds},'
+        f'"targets":[{{"refId":"A","expr":"{pfx}_http_requests_in_progress",'
+        f'"legendFormat":"active","datasource":{ds}'
+        + '}]},'
+        '{"id":5,"type":"timeseries","title":"Requests by Status Code",'
+        '"gridPos":{"x":0,"y":16,"w":12,"h":8},'
+        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
+        f'"datasource":{ds},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (status_code)",'
+        f'"legendFormat":"{{{{status_code}}}}","datasource":{ds}'
+        + '}]},'
+        '{"id":6,"type":"timeseries","title":"Requests by Path",'
+        '"gridPos":{"x":12,"y":16,"w":12,"h":8},'
+        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
+        f'"datasource":{ds},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (path)",'
+        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
+        + '}]},'
+        '{"id":7,"type":"timeseries","title":"p95 Latency by Path",'
+        '"gridPos":{"x":0,"y":24,"w":12,"h":8},'
+        f'"datasource":{ds},'
+        '"fieldConfig":{"defaults":{"unit":"s"}},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"histogram_quantile(0.95,sum(rate({pfx}_http_request_duration_seconds_bucket[5m])) by (le,path))",'
+        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
+        + '}]},'
+        '{"id":8,"type":"timeseries","title":"p95 Latency by Method",'
+        '"gridPos":{"x":12,"y":24,"w":12,"h":8},'
+        f'"datasource":{ds},'
+        '"fieldConfig":{"defaults":{"unit":"s"}},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"histogram_quantile(0.95,sum(rate({pfx}_http_request_duration_seconds_bucket[5m])) by (le,method))",'
+        f'"legendFormat":"{{{{method}}}}","datasource":{ds}'
+        + '}]},'
+        '{"id":9,"type":"timeseries","title":"Average Request Duration",'
+        '"gridPos":{"x":0,"y":32,"w":12,"h":8},'
+        f'"datasource":{ds},'
+        '"fieldConfig":{"defaults":{"unit":"s"}},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"rate({pfx}_http_request_duration_seconds_sum[5m]) / rate({pfx}_http_request_duration_seconds_count[5m])",'
+        f'"legendFormat":"avg latency","datasource":{ds}'
+        + '}]},'
+        '{"id":10,"type":"timeseries","title":"Average Latency per Path",'
+        '"gridPos":{"x":12,"y":32,"w":12,"h":8},'
+        f'"datasource":{ds},'
+        '"fieldConfig":{"defaults":{"unit":"s"}},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(rate({pfx}_http_request_duration_seconds_sum[5m])) by (path) / sum(rate({pfx}_http_request_duration_seconds_count[5m])) by (path)",'
+        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
+        + '}]},'
+        '{"id":11,"type":"heatmap","title":"Request Duration Heatmap",'
+        '"gridPos":{"x":0,"y":40,"w":24,"h":8},'
+        f'"datasource":{ds},'
+        '"options":{"calculate":false,"yAxis":{"unit":"s"}},'
+        '"targets":[{"refId":"A",'
+        f'"expr":"sum(increase({pfx}_http_request_duration_seconds_bucket[1m])) by (le)",'
+        '"format":"heatmap",'
+        f'"legendFormat":"{{{{le}}}}","datasource":{ds}'
+        + '}]}' ']}'
+    );
+}
+
 impl MonitoringDeployer._deploy_grafana(
     app_name: str, namespace: str, apps_v1: any, core_v1: any
 ) {
@@ -773,114 +928,7 @@ impl MonitoringDeployer._deploy_grafana(
         }
     }
 
-    pfx = re.sub(r'[^a-zA-Z0-9]', '_', namespace);
-    pfx = re.sub(r'_+', '_', pfx).strip('_');
-    if pfx and pfx[0].isdigit() {
-        pfx = f"_{pfx}";
-    }
     ds = '{"type":"prometheus","uid":"prometheus"}';
-
-    app_dashboard_json = (
-        '{"title":"Jac Scale - App Metrics","uid":"jac-scale-app",'
-        '"schemaVersion":36,"refresh":"10s","time":{"from":"now-1h","to":"now"},'
-        '"panels":['
-        '{"id":1,"type":"timeseries","title":"HTTP Request Rate (req/s)",'
-        '"gridPos":{"x":0,"y":0,"w":12,"h":8},'
-        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
-        f'"datasource":{ds},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (method,path)",'
-        '"legendFormat":"{{method}} {{path}}",'
-        f'"datasource":{ds}'
-        + '}]},'
-        '{"id":2,"type":"timeseries","title":"Error Rate (5xx req/s)",'
-        '"gridPos":{"x":12,"y":0,"w":12,"h":8},'
-        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
-        f'"datasource":{ds},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(rate({pfx}_http_requests_total'
-        + '{status_code=~\\"5..\\"}[1m]))",'
-        '"legendFormat":"5xx errors",'
-        f'"datasource":{ds}'
-        + '}]},'
-        '{"id":3,"type":"timeseries","title":"Request Latency p50/p95/p99",'
-        '"gridPos":{"x":0,"y":8,"w":12,"h":8},'
-        '"fieldConfig":{"defaults":{"unit":"s"}},'
-        f'"datasource":{ds},'
-        '"targets":['
-        f'{{"refId":"A","expr":"histogram_quantile(0.50,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
-        f'"legendFormat":"p50","datasource":{ds}'
-        + '},'
-        f'{{"refId":"B","expr":"histogram_quantile(0.95,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
-        f'"legendFormat":"p95","datasource":{ds}'
-        + '},'
-        f'{{"refId":"C","expr":"histogram_quantile(0.99,rate({pfx}_http_request_duration_seconds_bucket[5m]))",'
-        f'"legendFormat":"p99","datasource":{ds}'
-        + '}]},'
-        '{"id":4,"type":"stat","title":"Active Requests",'
-        '"gridPos":{"x":12,"y":8,"w":6,"h":8},'
-        f'"datasource":{ds},'
-        f'"targets":[{{"refId":"A","expr":"{pfx}_http_requests_in_progress",'
-        f'"legendFormat":"active","datasource":{ds}'
-        + '}]},'
-        '{"id":5,"type":"timeseries","title":"Requests by Status Code",'
-        '"gridPos":{"x":0,"y":16,"w":12,"h":8},'
-        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
-        f'"datasource":{ds},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (status_code)",'
-        f'"legendFormat":"{{{{status_code}}}}","datasource":{ds}'
-        + '}]},'
-        '{"id":6,"type":"timeseries","title":"Requests by Path",'
-        '"gridPos":{"x":12,"y":16,"w":12,"h":8},'
-        '"fieldConfig":{"defaults":{"unit":"reqps"}},'
-        f'"datasource":{ds},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(rate({pfx}_http_requests_total[1m])) by (path)",'
-        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
-        + '}]},'
-        '{"id":7,"type":"timeseries","title":"p95 Latency by Path",'
-        '"gridPos":{"x":0,"y":24,"w":12,"h":8},'
-        f'"datasource":{ds},'
-        '"fieldConfig":{"defaults":{"unit":"s"}},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"histogram_quantile(0.95,sum(rate({pfx}_http_request_duration_seconds_bucket[5m])) by (le,path))",'
-        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
-        + '}]},'
-        '{"id":8,"type":"timeseries","title":"p95 Latency by Method",'
-        '"gridPos":{"x":12,"y":24,"w":12,"h":8},'
-        f'"datasource":{ds},'
-        '"fieldConfig":{"defaults":{"unit":"s"}},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"histogram_quantile(0.95,sum(rate({pfx}_http_request_duration_seconds_bucket[5m])) by (le,method))",'
-        f'"legendFormat":"{{{{method}}}}","datasource":{ds}'
-        + '}]},'
-        '{"id":9,"type":"timeseries","title":"Average Request Duration",'
-        '"gridPos":{"x":0,"y":32,"w":12,"h":8},'
-        f'"datasource":{ds},'
-        '"fieldConfig":{"defaults":{"unit":"s"}},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"rate({pfx}_http_request_duration_seconds_sum[5m]) / rate({pfx}_http_request_duration_seconds_count[5m])",'
-        f'"legendFormat":"avg latency","datasource":{ds}'
-        + '}]},'
-        '{"id":10,"type":"timeseries","title":"Average Latency per Path",'
-        '"gridPos":{"x":12,"y":32,"w":12,"h":8},'
-        f'"datasource":{ds},'
-        '"fieldConfig":{"defaults":{"unit":"s"}},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(rate({pfx}_http_request_duration_seconds_sum[5m])) by (path) / sum(rate({pfx}_http_request_duration_seconds_count[5m])) by (path)",'
-        f'"legendFormat":"{{{{path}}}}","datasource":{ds}'
-        + '}]},'
-        '{"id":11,"type":"heatmap","title":"Request Duration Heatmap",'
-        '"gridPos":{"x":0,"y":40,"w":24,"h":8},'
-        f'"datasource":{ds},'
-        '"options":{"calculate":false,"yAxis":{"unit":"s"}},'
-        '"targets":[{"refId":"A",'
-        f'"expr":"sum(increase({pfx}_http_request_duration_seconds_bucket[1m])) by (le)",'
-        '"format":"heatmap",'
-        f'"legendFormat":"{{{{le}}}}","datasource":{ds}'
-        + '}]}' ']}'
-    );
 
     k8s_dashboard_json = (
         '{"title":"Kubernetes Cluster Metrics","uid":"k8s-cluster",'
@@ -1082,7 +1130,7 @@ impl MonitoringDeployer._deploy_grafana(
         + '}]}]}'
     );
 
-    dashboard_data: dict[str, str] = {'jac-scale.json': app_dashboard_json};
+    dashboard_data: dict[str, str] = {'jac-scale.json': self._app_dashboard_json()};
     if self.k8s_config.k8s_metrics_enabled {
         dashboard_data['k8s-metrics.json'] = k8s_dashboard_json;
     }
@@ -1267,13 +1315,37 @@ impl MonitoringDeployer._deploy_grafana(
     }
 }
 
-impl MonitoringDeployer._deploy_tempo(
-    app_name: str, namespace: str, apps_v1: any, core_v1: any
-) {
-    tempo_name = f"{app_name}-tempo";
-    tempo_sa_name = f"{tempo_name}-sa";
-
-    tempo_config_yaml = (
+impl MonitoringDeployer._tempo_config -> str {
+    store: dict[str, str] = self._object_store();
+    blocks: list[str] = [
+        "    backend: local",
+        "    local:",
+        "      path: /var/tempo/blocks"
+    ];
+    if store {
+        url: str = store['object_store_endpoint_url'];
+        region: str = store['object_store_region'];
+        prefix: str = store['object_store_prefix']
+            or f"{self.k8s_config.namespace}/{self.k8s_config.app_name}";
+        host: str = url.split('://', 1)[-1] if url else f"s3.{region}.amazonaws.com";
+        blocks = [
+            "    backend: s3",
+            "    s3:",
+            '      bucket: "' + store['object_store_bucket'] + '"',
+            '      endpoint: "' + host + '"'
+        ];
+        if region {
+            blocks.append('      region: "' + region + '"');
+        }
+        blocks.append('      prefix: "' + prefix + '/tempo"');
+        if url.startswith('http://') {
+            blocks.append("      insecure: true");
+        }
+        if url {
+            blocks.append("      forcepathstyle: true");
+        }
+    }
+    return (
         "server:\n"
         "  http_listen_port: 3200\n"
         "distributor:\n"
@@ -1292,66 +1364,23 @@ impl MonitoringDeployer._deploy_tempo(
         "    block_retention: 48h\n"
         "storage:\n"
         "  trace:\n"
-        "    backend: local\n"
-        "    local:\n"
-        "      path: /var/tempo/blocks\n"
-        "    wal:\n"
-        "      path: /var/tempo/wal\n"
-        "usage_report:\n"
-        "  reporting_enabled: false\n"
-    );
-    tempo_configmap = {
-        'apiVersion': 'v1',
-        'kind': 'ConfigMap',
-        'metadata': {
-            'name': f"{tempo_name}-config",
-            'namespace': namespace,
-            'labels': {'app': tempo_name, 'managed': 'jac-scale'}
-        },
-        'data': {'tempo.yaml': tempo_config_yaml}
-    };
-    try {
-        core_v1.read_namespaced_config_map(
-            name=f"{tempo_name}-config", namespace=namespace
+    )
+        + "\n".join(blocks)
+        + (
+            "\n"
+            "    wal:\n"
+            "      path: /var/tempo/wal\n"
+            "usage_report:\n"
+            "  reporting_enabled: false\n"
         );
-        core_v1.replace_namespaced_config_map(
-            name=f"{tempo_name}-config", namespace=namespace, body=tempo_configmap
-        );
-    } except ApiException as e {
-        if e.status == 404 {
-            core_v1.create_namespaced_config_map(
-                namespace=namespace, body=tempo_configmap
-            );
-        } else {
-            raise;
-        }
-    }
+}
 
-    tempo_sa = {
-        'apiVersion': 'v1',
-        'kind': 'ServiceAccount',
-        'metadata': {
-            'name': tempo_sa_name,
-            'namespace': namespace,
-            'labels': {'app': tempo_name, 'managed': 'jac-scale'}
-        },
-        'automountServiceAccountToken': False
-    };
-    try {
-        core_v1.read_namespaced_service_account(
-            name=tempo_sa_name, namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status == 404 {
-            core_v1.create_namespaced_service_account(
-                namespace=namespace, body=tempo_sa
-            );
-        } else {
-            raise;
-        }
-    }
-
-    tempo_deployment = {
+impl MonitoringDeployer._tempo_deployment(
+    app_name: str, namespace: str, secret_version: str = ''
+) -> dict[str, any] {
+    tempo_name = f"{app_name}-tempo";
+    tempo_sa_name = f"{tempo_name}-sa";
+    deployment: dict[str, any] = {
         'apiVersion': 'apps/v1',
         'kind': 'Deployment',
         'metadata': {
@@ -1414,6 +1443,86 @@ impl MonitoringDeployer._deploy_tempo(
             }
         }
     };
+    secret: str = self._object_store().get('object_store_secret', '');
+    deployment['spec']['template']['spec']['containers'][0]['envFrom'] = (
+        [{'secretRef': {'name': secret}}] if secret else None
+    );
+    if self.k8s_config.monitoring_storage_enabled {
+        deployment['spec']['template']['metadata']['annotations'] = {
+            'checksum/config': hashlib.md5(
+                (self._tempo_config() + secret_version).encode()
+            ).hexdigest()[:12]
+        };
+    }
+    return self._apply_requests(self._apply_storage(deployment, 'tempo-data'), 'tempo');
+}
+
+impl MonitoringDeployer._deploy_tempo(
+    app_name: str, namespace: str, apps_v1: any, core_v1: any
+) {
+    tempo_name = f"{app_name}-tempo";
+    tempo_sa_name = f"{tempo_name}-sa";
+
+    tempo_config_yaml = self._tempo_config();
+    tempo_configmap = {
+        'apiVersion': 'v1',
+        'kind': 'ConfigMap',
+        'metadata': {
+            'name': f"{tempo_name}-config",
+            'namespace': namespace,
+            'labels': {'app': tempo_name, 'managed': 'jac-scale'}
+        },
+        'data': {'tempo.yaml': tempo_config_yaml}
+    };
+    try {
+        core_v1.read_namespaced_config_map(
+            name=f"{tempo_name}-config", namespace=namespace
+        );
+        core_v1.replace_namespaced_config_map(
+            name=f"{tempo_name}-config", namespace=namespace, body=tempo_configmap
+        );
+    } except ApiException as e {
+        if e.status == 404 {
+            core_v1.create_namespaced_config_map(
+                namespace=namespace, body=tempo_configmap
+            );
+        } else {
+            raise;
+        }
+    }
+
+    tempo_sa = {
+        'apiVersion': 'v1',
+        'kind': 'ServiceAccount',
+        'metadata': {
+            'name': tempo_sa_name,
+            'namespace': namespace,
+            'labels': {'app': tempo_name, 'managed': 'jac-scale'}
+        },
+        'automountServiceAccountToken': False
+    };
+    try {
+        core_v1.read_namespaced_service_account(
+            name=tempo_sa_name, namespace=namespace
+        );
+    } except ApiException as e {
+        if e.status == 404 {
+            core_v1.create_namespaced_service_account(
+                namespace=namespace, body=tempo_sa
+            );
+        } else {
+            raise;
+        }
+    }
+
+    if self.k8s_config.monitoring_storage_enabled {
+        self._ensure_data_pvc(
+            apps_v1, core_v1, self._data_pvc(app_name, namespace, 'tempo')
+        );
+    }
+    tempo_deployment = self._tempo_deployment(
+        app_name, namespace, self._object_store_secret_version(namespace, core_v1)
+    );
     try {
         apps_v1.patch_namespaced_deployment(
             name=tempo_name, namespace=namespace, body=tempo_deployment
@@ -1463,13 +1572,17 @@ impl MonitoringDeployer._deploy_tempo(
     }
 }
 
-impl MonitoringDeployer._deploy_loki(
-    app_name: str, namespace: str, apps_v1: any, core_v1: any
-) {
-    loki_name = f"{app_name}-loki";
-    loki_sa_name = f"{loki_name}-sa";
-
-    loki_config_yaml = (
+impl MonitoringDeployer._loki_config -> str {
+    retention: str = "";
+    if self.k8s_config.monitoring_storage_enabled {
+        retention = (
+            f"  retention_period: {self.k8s_config.loki_retention}\n"
+            "compactor:\n"
+            "  retention_enabled: true\n"
+            "  delete_request_store: filesystem\n"
+        );
+    }
+    return (
         "auth_enabled: false\n"
         "server:\n"
         "  http_listen_port: 3100\n"
@@ -1497,57 +1610,16 @@ impl MonitoringDeployer._deploy_loki(
         "limits_config:\n"
         "  reject_old_samples: true\n"
         "  reject_old_samples_max_age: 168h\n"
-    );
-    loki_configmap = {
-        'apiVersion': 'v1',
-        'kind': 'ConfigMap',
-        'metadata': {
-            'name': f"{loki_name}-config",
-            'namespace': namespace,
-            'labels': {'app': loki_name, 'managed': 'jac-scale'}
-        },
-        'data': {'loki.yaml': loki_config_yaml}
-    };
-    try {
-        core_v1.read_namespaced_config_map(
-            name=f"{loki_name}-config", namespace=namespace
-        );
-        core_v1.replace_namespaced_config_map(
-            name=f"{loki_name}-config", namespace=namespace, body=loki_configmap
-        );
-    } except ApiException as e {
-        if e.status == 404 {
-            core_v1.create_namespaced_config_map(
-                namespace=namespace, body=loki_configmap
-            );
-        } else {
-            raise;
-        }
-    }
+    )
+        + retention;
+}
 
-    loki_sa = {
-        'apiVersion': 'v1',
-        'kind': 'ServiceAccount',
-        'metadata': {
-            'name': loki_sa_name,
-            'namespace': namespace,
-            'labels': {'app': loki_name, 'managed': 'jac-scale'}
-        },
-        'automountServiceAccountToken': False
-    };
-    try {
-        core_v1.read_namespaced_service_account(name=loki_sa_name, namespace=namespace);
-    } except ApiException as e {
-        if e.status == 404 {
-            core_v1.create_namespaced_service_account(
-                namespace=namespace, body=loki_sa
-            );
-        } else {
-            raise;
-        }
-    }
-
-    loki_deployment = {
+impl MonitoringDeployer._loki_deployment(
+    app_name: str, namespace: str
+) -> dict[str, any] {
+    loki_name = f"{app_name}-loki";
+    loki_sa_name = f"{loki_name}-sa";
+    deployment: dict[str, any] = {
         'apiVersion': 'apps/v1',
         'kind': 'Deployment',
         'metadata': {
@@ -1606,6 +1678,76 @@ impl MonitoringDeployer._deploy_loki(
             }
         }
     };
+    if self.k8s_config.monitoring_storage_enabled {
+        deployment['spec']['template']['metadata']['annotations'] = {
+            'checksum/config': hashlib.md5(self._loki_config().encode()).hexdigest()[:12]
+        };
+    }
+    return self._apply_requests(self._apply_storage(deployment, 'loki-data'), 'loki');
+}
+
+impl MonitoringDeployer._deploy_loki(
+    app_name: str, namespace: str, apps_v1: any, core_v1: any
+) {
+    loki_name = f"{app_name}-loki";
+    loki_sa_name = f"{loki_name}-sa";
+
+    loki_config_yaml = self._loki_config();
+    loki_configmap = {
+        'apiVersion': 'v1',
+        'kind': 'ConfigMap',
+        'metadata': {
+            'name': f"{loki_name}-config",
+            'namespace': namespace,
+            'labels': {'app': loki_name, 'managed': 'jac-scale'}
+        },
+        'data': {'loki.yaml': loki_config_yaml}
+    };
+    try {
+        core_v1.read_namespaced_config_map(
+            name=f"{loki_name}-config", namespace=namespace
+        );
+        core_v1.replace_namespaced_config_map(
+            name=f"{loki_name}-config", namespace=namespace, body=loki_configmap
+        );
+    } except ApiException as e {
+        if e.status == 404 {
+            core_v1.create_namespaced_config_map(
+                namespace=namespace, body=loki_configmap
+            );
+        } else {
+            raise;
+        }
+    }
+
+    loki_sa = {
+        'apiVersion': 'v1',
+        'kind': 'ServiceAccount',
+        'metadata': {
+            'name': loki_sa_name,
+            'namespace': namespace,
+            'labels': {'app': loki_name, 'managed': 'jac-scale'}
+        },
+        'automountServiceAccountToken': False
+    };
+    try {
+        core_v1.read_namespaced_service_account(name=loki_sa_name, namespace=namespace);
+    } except ApiException as e {
+        if e.status == 404 {
+            core_v1.create_namespaced_service_account(
+                namespace=namespace, body=loki_sa
+            );
+        } else {
+            raise;
+        }
+    }
+
+    if self.k8s_config.monitoring_storage_enabled {
+        self._ensure_data_pvc(
+            apps_v1, core_v1, self._data_pvc(app_name, namespace, 'loki')
+        );
+    }
+    loki_deployment = self._loki_deployment(app_name, namespace);
     try {
         apps_v1.patch_namespaced_deployment(
             name=loki_name, namespace=namespace, body=loki_deployment
@@ -1641,15 +1783,8 @@ impl MonitoringDeployer._deploy_loki(
     }
 }
 
-impl MonitoringDeployer._deploy_alloy(
-    app_name: str, namespace: str, apps_v1: any, core_v1: any
-) {
+impl MonitoringDeployer._alloy_config(app_name: str, namespace: str) -> str {
     loki_name = f"{app_name}-loki";
-    alloy_name = f"{app_name}-alloy";
-    alloy_sa_name = f"{alloy_name}-sa";
-    cluster_role_name = f"{namespace}-{alloy_name}";
-    cluster_role_binding_name = f"{namespace}-{alloy_name}";
-    rbac_v1 = client.RbacAuthorizationV1Api();
     loki_push_url = f"http://{loki_name}-service:3100/loki/api/v1/push";
     tempo_name = f"{app_name}-tempo";
     tempo_otlp_endpoint = f"{tempo_name}-service:4317";
@@ -1661,6 +1796,9 @@ impl MonitoringDeployer._deploy_alloy(
     alloy_logs_lane = (
         "discovery.kubernetes \"pods\" {\n"
         "  role = \"pod\"\n"
+        "  namespaces {\n"
+        f"    names = [\"{namespace}\"]\n"
+        "  }\n"
         "}\n"
         "\n"
         "discovery.relabel \"pods\" {\n"
@@ -1788,7 +1926,19 @@ impl MonitoringDeployer._deploy_alloy(
         );
     }
 
-    alloy_config_river = alloy_header + alloy_logs_lane + alloy_otel_lane;
+    return alloy_header + alloy_logs_lane + alloy_otel_lane;
+}
+
+impl MonitoringDeployer._deploy_alloy(
+    app_name: str, namespace: str, apps_v1: any, core_v1: any
+) {
+    alloy_name = f"{app_name}-alloy";
+    alloy_sa_name = f"{alloy_name}-sa";
+    cluster_role_name = f"{namespace}-{alloy_name}";
+    cluster_role_binding_name = f"{namespace}-{alloy_name}";
+    rbac_v1 = client.RbacAuthorizationV1Api();
+    alloy_config_river = self._alloy_config(app_name, namespace);
+    config_hash = hashlib.md5(alloy_config_river.encode()).hexdigest()[:12];
     alloy_configmap = {
         'apiVersion': 'v1',
         'kind': 'ConfigMap',
@@ -1914,7 +2064,10 @@ impl MonitoringDeployer._deploy_alloy(
         'spec': {
             'selector': {'matchLabels': {'app': alloy_name}},
             'template': {
-                'metadata': {'labels': {'app': alloy_name, 'managed': 'jac-scale'}},
+                'metadata': {
+                    'labels': {'app': alloy_name, 'managed': 'jac-scale'},
+                    'annotations': {'checksum/config': config_hash}
+                },
                 'spec': {
                     'automountServiceAccountToken': True,
                     'serviceAccountName': alloy_sa_name,
@@ -1967,7 +2120,9 @@ impl MonitoringDeployer._deploy_alloy(
         }
     };
     try {
-        apps_v1.read_namespaced_daemon_set(name=alloy_name, namespace=namespace);
+        apps_v1.patch_namespaced_daemon_set(
+            name=alloy_name, namespace=namespace, body=alloy_daemonset
+        );
     } except ApiException as e {
         if e.status == 404 {
             apps_v1.create_namespaced_daemon_set(
@@ -2015,21 +2170,14 @@ impl MonitoringDeployer._deploy_alloy(
 }
 
 impl MonitoringDeployer.deploy(
-    app_name: str,
-    namespace: str,
-    apps_v1: any,
-    core_v1: any,
-    provider: ClusterProvider,
-    scrape_target_service: str = ""
+    app_name: str, namespace: str, apps_v1: any, core_v1: any
 ) {
     if self.k8s_config.monitoring_enabled {
         if self.k8s_config.k8s_metrics_enabled {
             self._deploy_kube_state_metrics(app_name, namespace, apps_v1, core_v1);
             self._deploy_node_exporter(app_name, namespace, apps_v1, core_v1);
         }
-        self._deploy_prometheus(
-            app_name, namespace, apps_v1, core_v1, provider, scrape_target_service
-        );
+        self._deploy_prometheus(app_name, namespace, apps_v1, core_v1);
     }
     if self.k8s_config.tracing_enabled {
         self._deploy_tempo(app_name, namespace, apps_v1, core_v1);
@@ -2063,6 +2211,12 @@ impl MonitoringDeployer.destroy(
 
     delete_if_exists(
         apps_v1.delete_namespaced_deployment, prometheus_name, namespace, 'Deployment'
+    );
+    delete_if_exists(
+        core_v1.delete_namespaced_persistent_volume_claim,
+        f"{prometheus_name}-data",
+        namespace,
+        'PersistentVolumeClaim'
     );
     delete_if_exists(
         core_v1.delete_namespaced_service,
@@ -2152,6 +2306,12 @@ impl MonitoringDeployer.destroy(
         apps_v1.delete_namespaced_deployment, loki_name, namespace, 'Deployment'
     );
     delete_if_exists(
+        core_v1.delete_namespaced_persistent_volume_claim,
+        f"{loki_name}-data",
+        namespace,
+        'PersistentVolumeClaim'
+    );
+    delete_if_exists(
         core_v1.delete_namespaced_service, f"{loki_name}-service", namespace, 'Service'
     );
     try {
@@ -2223,6 +2383,12 @@ impl MonitoringDeployer.destroy(
         apps_v1.delete_namespaced_deployment, tempo_name, namespace, 'Deployment'
     );
     delete_if_exists(
+        core_v1.delete_namespaced_persistent_volume_claim,
+        f"{tempo_name}-data",
+        namespace,
+        'PersistentVolumeClaim'
+    );
+    delete_if_exists(
         core_v1.delete_namespaced_service, f"{tempo_name}-service", namespace, 'Service'
     );
     try {
@@ -2283,4 +2449,519 @@ impl MonitoringDeployer.destroy(
     if self.logger {
         self.logger.info(f"Monitoring stack destroyed for '{app_name}'");
     }
+}
+
+impl MonitoringDeployer._data_parts -> list[str] {
+    cfg = self.k8s_config;
+    return [
+        part
+        for (part, deployed) in [
+            ('prometheus', cfg.monitoring_enabled),
+            ('loki', cfg.loki_enabled),
+            ('tempo', cfg.tracing_enabled)
+        ]
+        if deployed
+    ];
+}
+
+impl MonitoringDeployer._storage_problems -> list[str] {
+    cfg = self.k8s_config;
+    parts: list[str] = self._data_parts();
+    problems: list[str] = [];
+    for part in parts {
+        key: str = f"{part}_storage";
+        size: any = getattr(cfg, key);
+        if not isinstance(size, str)
+            or re.fullmatch(r'[0-9]+(Ki|Mi|Gi|Ti|Pi|Ei|k|M|G|T|P|E)?', size.strip())
+                is None {
+            problems.append(
+                f"[scale.monitoring] {key} = {size!r} is not a whole-number "
+                "Kubernetes quantity in quotes, such as \"10Gi\""
+            );
+        } elif parse_storage_quantity(size) < 1024 ** 3 {
+            problems.append(f"[scale.monitoring] {key} = '{size}' is below 1Gi");
+        }
+    }
+    if 'loki' in parts {
+        kept: any = cfg.loki_retention;
+        hours: int = 0;
+        if isinstance(kept, str) {
+            period = re.fullmatch(r'([0-9]{1,6})([hdw])', kept.strip());
+            if period {
+                hours = int(period.group(1))
+                    * {'h': 1, 'd': 24, 'w': 168}[period.group(2)];
+            }
+        }
+        if hours < 24 {
+            problems.append(
+                f"[scale.monitoring] loki_retention = {kept!r} must be hours, days "
+                "or weeks in quotes and at least 24h, such as \"168h\" or \"7d\""
+            );
+        }
+    }
+    return problems;
+}
+
+impl MonitoringDeployer._storage_class_problem(classes: dict[str, bool]) -> str {
+    wanted: str = self.k8s_config.monitoring_storage_class;
+    if wanted and wanted not in classes {
+        return (
+            f"[scale.monitoring] storage_class = '{wanted}' is not a StorageClass "
+            "on this cluster"
+        );
+    }
+    if not wanted and not any(classes.values()) {
+        return (
+            "[scale.monitoring] storage_enabled needs a default StorageClass on "
+            "this cluster, or storage_class set to one that exists"
+        );
+    }
+    return "";
+}
+
+impl MonitoringDeployer._claims_to_make(
+    app_name: str, existing: set[str]
+) -> list[str] {
+    return [
+        f"{app_name}-{part}-data"
+        for part in self._data_parts()
+        if f"{app_name}-{part}-data" not in existing
+    ];
+}
+
+impl MonitoringDeployer._storage_unchecked(reason: any) -> None {
+    if self.logger {
+        self.logger.warn(
+            "Could not check the monitoring storage class before deploying "
+            f"({reason}). A claim on a class the cluster does not have stays Pending."
+        );
+    }
+}
+
+impl MonitoringDeployer._existing_data_claims(
+    core_v1: any, app_name: str, namespace: str
+) -> (set[str] | None) {
+    found: set[str] = set();
+    try {
+        for part in self._data_parts() {
+            name: str = f"{app_name}-{part}-data";
+            try {
+                core_v1.read_namespaced_persistent_volume_claim(
+                    name=name, namespace=namespace
+                );
+                found.add(name);
+            } except ApiException as e {
+                if e.status != 404 {
+                    raise;
+                }
+            }
+        }
+    } except ApiException as e {
+        self._storage_unchecked(e.reason);
+        return None;
+    } except HTTPError as e {
+        self._storage_unchecked(e);
+        return None;
+    }
+    return found;
+}
+
+impl MonitoringDeployer._storage_classes(storage_v1: any) -> (dict[str, bool] | None) {
+    classes: dict[str, bool] = {};
+    try {
+        for sc in storage_v1.list_storage_class().items {
+            notes: dict[str, str] = sc.metadata.annotations or {};
+            classes[sc.metadata.name] = 'true'
+                in [
+                    notes.get('storageclass.kubernetes.io/is-default-class'),
+                    notes.get('storageclass.beta.kubernetes.io/is-default-class')
+                ];
+        }
+    } except ApiException as e {
+        self._storage_unchecked(e.reason);
+        return None;
+    } except HTTPError as e {
+        self._storage_unchecked(e);
+        return None;
+    }
+    return classes;
+}
+
+impl MonitoringDeployer._cluster_storage_problem(
+    app_name: str, namespace: str, core_v1: any, storage_v1: any
+) -> str {
+    existing = self._existing_data_claims(core_v1, app_name, namespace);
+    if existing is None or not self._claims_to_make(app_name, existing) {
+        return "";
+    }
+    classes = self._storage_classes(storage_v1);
+    return "" if classes is None else self._storage_class_problem(classes);
+}
+
+impl MonitoringDeployer._claim_size(
+    capacity: (str | None), requested: (str | None), asked: str
+) -> str {
+    readable: dict[str, int] = {};
+    for size in [capacity, requested, asked] {
+        try {
+            readable[str(size)] = parse_storage_quantity(str(size));
+        } except ValueError {
+            continue;
+        }
+    }
+    if str(capacity) in readable {
+        return str(capacity);
+    }
+    smallest: str = asked;
+    for size in [str(requested), asked] {
+        if size in readable
+            and (smallest not in readable or readable[size] < readable[smallest]) {
+            smallest = size;
+        }
+    }
+    return smallest;
+}
+
+impl MonitoringDeployer._object_store_written -> dict[str, str] {
+    found: dict[str, str] = {};
+    for key in [
+        'object_store',
+        'object_store_bucket',
+        'object_store_region',
+        'object_store_endpoint_url',
+        'object_store_prefix',
+        'object_store_secret'
+    ] {
+        value: any = getattr(self.k8s_config, f"monitoring_{key}");
+        found[key] = '' if value is None else str(value).strip();
+    }
+    return found;
+}
+
+impl MonitoringDeployer._object_store -> dict[str, str] {
+    found: dict[str, str] = self._object_store_written();
+    return found if found['object_store'] else {};
+}
+
+impl MonitoringDeployer._warn_object_store_unused -> None {
+    written: dict[str, str] = self._object_store_written();
+    unused: list[str] = [
+        key
+        for (key, value) in written.items()
+        if value
+    ];
+    if written['object_store']
+        or not unused
+        or 'tempo' not in self._data_parts()
+        or not self.logger {
+        return;
+    }
+    self.logger.warn(
+        f"[scale.monitoring] {', '.join(unused)} set while object_store is empty, so "
+        "nothing is written to a bucket: Tempo keeps its trace blocks on its own "
+        "disk. Set object_store = \"s3\" to turn the bucket on."
+    );
+}
+
+impl MonitoringDeployer._object_store_problems -> list[str] {
+    store: dict[str, str] = self._object_store();
+    if not store or 'tempo' not in self._data_parts() {
+        return [];
+    }
+    if store['object_store'] != 's3' {
+        return [
+            f"[scale.monitoring] object_store = {store['object_store']!r} must be "
+            "\"s3\" or left empty"
+        ];
+    }
+    forms: dict[str, tuple[str, str]] = {
+        'object_store_bucket': (
+            r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]',
+            'the name of a bucket, such as "acme-observability"'
+        ),
+        'object_store_region': (r'[a-z0-9-]+', 'a region, such as "us-east-2"'),
+        'object_store_endpoint_url': (
+            r'https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?',
+            'a URL with its scheme and no path, such as "http://store.svc:9000"'
+        ),
+        'object_store_prefix': (
+            r'[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*',
+            'a folder with no slash at either end, such as "team/dev"'
+        ),
+        'object_store_secret': (
+            r'[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?',
+            'the name of a Secret, such as "observability-s3"'
+        )
+    };
+    problems: list[str] = [];
+    for (key, (form, wanted)) in forms.items() {
+        text: str = store[key];
+        if (text or key == 'object_store_bucket')
+            and re.fullmatch(form, text) is None {
+            problems.append(f"[scale.monitoring] {key} = {text!r} must be {wanted}");
+        }
+    }
+    if not store['object_store_region'] and not store['object_store_endpoint_url'] {
+        problems.append(
+            "[scale.monitoring] object_store_region is needed to find the bucket, "
+            "unless object_store_endpoint_url names a store that is not AWS"
+        );
+    }
+    if not self.k8s_config.monitoring_storage_enabled {
+        problems.append(
+            "[scale.monitoring] object_store needs storage_enabled = true: what is "
+            "not yet written to the bucket is kept on the volume"
+        );
+    }
+    return problems;
+}
+
+impl MonitoringDeployer._object_store_secret_problem(
+    namespace: str, core_v1: any
+) -> str {
+    name: str = self._object_store().get('object_store_secret', '');
+    if not name or 'tempo' not in self._data_parts() {
+        return "";
+    }
+    try {
+        found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
+    } except ApiException as e {
+        if e.status != 404 {
+            self._object_store_secret_unread(
+                name, e.reason, "checked before deploying"
+            );
+            return "";
+        }
+        return (
+            f"[scale.monitoring] object_store_secret names the Secret {name!r}, "
+            f"which is not in the namespace {namespace!r}. Create it first, with "
+            "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in it"
+        );
+    } except HTTPError as e {
+        self._object_store_secret_unread(name, e, "checked before deploying");
+        return "";
+    }
+    missing: list[str] = [
+        key
+        for key in ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY']
+        if key not in (found.data or {})
+    ];
+    if not missing {
+        return "";
+    }
+    return (
+        f"[scale.monitoring] object_store_secret names the Secret {name!r}, "
+        f"which has no {' or '.join(missing)}"
+    );
+}
+
+impl MonitoringDeployer._object_store_secret_version(
+    namespace: str, core_v1: any
+) -> str {
+    name: str = self._object_store().get('object_store_secret', '');
+    if not name {
+        return "";
+    }
+    try {
+        found = core_v1.read_namespaced_secret(name=name, namespace=namespace);
+    } except ApiException as e {
+        if e.status != 403 {
+            raise;
+        }
+        self._object_store_secret_unread(
+            name, e.reason, "read, so keys rotated in it will not restart Tempo"
+        );
+        return "";
+    }
+    return str(found.metadata.resource_version or "");
+}
+
+impl MonitoringDeployer._object_store_secret_unread(
+    name: str, reason: any, what: str
+) -> None {
+    if self.logger {
+        self.logger.warn(
+            f"The Secret {name!r} that [scale.monitoring] object_store_secret names "
+            f"could not be {what} ({reason}). If it is missing or lacks a key, "
+            "Tempo's new pod cannot start."
+        );
+    }
+}
+
+impl MonitoringDeployer._requests(part: str) -> dict[str, str] {
+    found: dict[str, str] = {};
+    for resource in ['cpu', 'memory'] {
+        value: any = getattr(self.k8s_config, f"{part}_{resource}_request");
+        text: str = '' if value is None else str(value).strip();
+        if text {
+            found[resource] = text;
+        }
+    }
+    return found;
+}
+
+impl MonitoringDeployer._request_problems -> list[str] {
+    forms: dict[str, tuple[str, str]] = {
+        'cpu': (
+            r'[0-9]+m|[0-9]+(\.[0-9]{1,3})?',
+            'cores or millicores, such as "100m" or "0.5"'
+        ),
+        'memory': (
+            r'[0-9]+(Ki|Mi|Gi|Ti|k|M|G|T)',
+            'a whole number with a unit in quotes, such as "768Mi"'
+        )
+    };
+    problems: list[str] = [];
+    for part in self._data_parts() {
+        for (resource, text) in self._requests(part).items() {
+            (form, wanted) = forms[resource];
+            if re.fullmatch(form, text) is None {
+                problems.append(
+                    f"[scale.monitoring] {part}_{resource}_request = {text!r} "
+                    f"must be {wanted}"
+                );
+            }
+        }
+    }
+    return problems;
+}
+
+impl MonitoringDeployer._apply_requests(
+    deployment: dict[str, any], part: str
+) -> dict[str, any] {
+    requests: dict[str, str] = self._requests(part);
+    if requests {
+        deployment['spec']['template']['spec']['containers'][0]['resources'] = {
+            'requests': requests
+        };
+    }
+    return deployment;
+}
+
+impl MonitoringDeployer._apply_storage(
+    deployment: dict[str, any], volume: str
+) -> dict[str, any] {
+    on: bool = self.k8s_config.monitoring_storage_enabled;
+    pod: dict[str, any] = deployment['spec']['template']['spec'];
+    container: dict[str, any] = pod['containers'][0];
+    deployment['spec']['strategy'] = (
+        {'type': 'Recreate', 'rollingUpdate': None} if on else {'type': 'RollingUpdate'}
+    );
+    pod['securityContext']['fsGroup'] = (
+        container['securityContext']['runAsUser'] if on else None
+    );
+    pod['securityContext']['fsGroupChangePolicy'] = 'OnRootMismatch' if on else None;
+    if 'livenessProbe' in container {
+        container['startupProbe'] = (
+            {
+                'httpGet': container['livenessProbe']['httpGet'],
+                'periodSeconds': 10,
+                'failureThreshold': 60
+            }
+                if on
+                else None
+        );
+    }
+    for vol in pod['volumes'] {
+        if vol['name'] == volume {
+            vol['emptyDir'] = None if on else {};
+            vol['persistentVolumeClaim'] = (
+                {'claimName': f"{deployment['metadata']['name']}-data"} if on else None
+            );
+        }
+    }
+    return deployment;
+}
+
+impl MonitoringDeployer._data_pvc(
+    app_name: str, namespace: str, component: str
+) -> dict[str, any] {
+    cfg = self.k8s_config;
+    holder: str = f"{app_name}-{component}";
+    spec: dict[str, any] = {
+        'accessModes': ['ReadWriteOnce'],
+        'resources': {
+            'requests': {
+                'storage': {
+                    'prometheus': cfg.prometheus_storage,
+                    'loki': cfg.loki_storage,
+                    'tempo': cfg.tempo_storage
+                }[component].strip()
+            }
+        }
+    };
+    if cfg.monitoring_storage_class {
+        spec['storageClassName'] = cfg.monitoring_storage_class;
+    }
+    return {
+        'apiVersion': 'v1',
+        'kind': 'PersistentVolumeClaim',
+        'metadata': {
+            'name': f"{holder}-data",
+            'namespace': namespace,
+            'labels': {
+                'app': holder,
+                'managed': 'jac-scale',
+                'jac-scale.role': 'monitoring-data',
+                'jac-scale.owner': k8s_safe_name(app_name)
+            }
+        },
+        'spec': spec
+    };
+}
+
+impl MonitoringDeployer._ensure_data_pvc(
+    apps_v1: any, core_v1: any, manifest: dict[str, any]
+) -> str {
+    name: str = manifest['metadata']['name'];
+    namespace: str = manifest['metadata']['namespace'];
+    asked: str = manifest['spec']['resources']['requests']['storage'];
+    try {
+        claim = core_v1.read_namespaced_persistent_volume_claim(
+            name=name, namespace=namespace
+        );
+    } except ApiException as e {
+        if e.status != 404 {
+            raise;
+        }
+        core_v1.create_namespaced_persistent_volume_claim(
+            namespace=namespace, body=manifest
+        );
+        return asked;
+    }
+    if claim.metadata.deletion_timestamp is not None {
+        delete_if_exists(
+            apps_v1.delete_namespaced_deployment,
+            manifest['metadata']['labels']['app'],
+            namespace,
+            'Deployment'
+        );
+        wait_until_deleted(
+            lambda { core_v1.read_namespaced_persistent_volume_claim(
+                name, namespace
+            ); },
+            f"PVC '{name}'"
+        );
+        core_v1.create_namespaced_persistent_volume_claim(
+            namespace=namespace, body=manifest
+        );
+        return asked;
+    }
+    refused: str = "";
+    try {
+        resize_pvc_if_needed(core_v1, namespace, name, asked);
+    } except ValueError as e {
+        refused = str(e);
+    } except ApiException as e {
+        refused = f"{e.reason} {str(e.body or '')[:300]}".strip();
+    }
+    if refused and self.logger {
+        self.logger.warn(
+            f"Monitoring data claim '{name}' was not resized to {asked}: {refused}"
+        );
+    }
+    capacity: dict[str, str] = (claim.status.capacity if claim.status else None) or {};
+    return self._claim_size(
+        capacity.get('storage'), claim.spec.resources.requests.get('storage'), asked
+    );
 }

@@ -26,7 +26,8 @@ obj JacFileWatcher {
             "*.scss",
             "*.png",
             "*.jpg",
-            "*.jpeg"
+            "*.jpeg",
+            "jac.toml"
         ],
         _observer: any = None,
         _callbacks: list[Callable[[FileChangeEvent], None]] = [],

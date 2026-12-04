@@ -11,6 +11,8 @@
 | **Deploy** | `jac scale deploy app.jac` | Ship the project source into the cluster and deploy |
 | **Preview** | `jac scale deploy app.jac --dry-run` | Print the manifests that would be applied; change nothing |
 | **Enable HTTPS** | `jac scale deploy app.jac --enable-tls` | Enable TLS on a live deployment (no redeploy, run after CNAME propagates) |
+| **Build only** | `jac scale build app.jac --out build --arch amd64` | Seal the app into `build/` without contacting the cluster |
+| **Deploy a build** | `jac scale deploy app.jac --from-build build` | Apply a build without building anything |
 
 There is no image-build step. `jac-scale` does not build, tag, or push a Docker
 image, and it needs no registry and no registry credentials: pods run a stock
@@ -92,53 +94,66 @@ namespace = "production"
 
 Controls how the application is exposed inside the cluster and externally.
 
-By default, jac-scale deploys a **dedicated NGINX Ingress controller per app**. The controller listens on one NodePort and routes requests to the correct ClusterIP service based on path. Individual services (app, Grafana, dashboards) are all ClusterIP and not directly reachable from outside the cluster.
+Every deploy puts a gateway in front of the app. It is reached through the `gateway-service` Service, a ClusterIP Service on `container_port`. Like every other Service jac-scale creates (Grafana, Prometheus, the database), it has no address outside the cluster.
 
-To use a pre-existing shared controller instead, see [Shared Ingress](#shared-ingress) below.
+jac-scale does not install an ingress controller. With no ingress configured, the deploy prints a port-forward command instead of a URL:
+
+```bash
+kubectl -n default port-forward svc/gateway-service 8080:8000
+# then open http://localhost:8080
+```
+
+To give the app an external address, run an ingress controller in the cluster (for example ingress-nginx installed with Helm, the MicroK8s or minikube `ingress` addon, or the AWS Load Balancer Controller), then point an Ingress at the gateway in one of two ways:
+
+- [Shared Ingress](#shared-ingress): set `shared_ingress = true` and `domain` under `[scale.kubernetes]`.
+- `[scale.gateway.ingress]`: emit an Ingress for the gateway with your own host, class and annotations.
+
+Either way the deploy creates one Ingress, `gateway-ingress`, in the app's namespace, routing `/` to `gateway-service`.
 
 **Defaults:**
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
 | `container_port`| `8000` | Port your app listens on inside the pod |
-| `ingress_node_port` | `30080` | NodePort for the NGINX Ingress controller (all external traffic enters here) |
+| `ingress_node_port` | `30080` | Port in the URL jac-scale reports and checks after deploying to a local cluster with an Ingress. It does not open a port: set it to the port your ingress controller listens on |
 
-**Access URLs (local cluster):**
+**`[scale.gateway.ingress]` keys:**
 
-| Path | Destination |
-|------|-------------|
-| `http://localhost:30080/` | Jaseci application |
-| `http://localhost:30080/grafana` | Grafana dashboard (if monitoring enabled) |
-
-**To change in `jac.toml`:**
+| TOML Key | Default | Description |
+|----------|---------|-------------|
+| `enabled` | `false` | Emit the `gateway-ingress` Ingress |
+| `host` | none | Host rule. Leave it unset to match any host |
+| `ingress_class_name` | none | IngressClass of your controller, e.g. `nginx`, `alb`, `gce` |
+| `annotations` | `{}` | Controller-specific annotations |
 
 ```toml
-[scale.kubernetes]
-container_port = 8000
-ingress_node_port = 30080
+[scale.gateway.ingress]
+enabled = true
+host = "myapp.local"
+ingress_class_name = "nginx"
 ```
 
 ---
 
 ### Shared Ingress
 
-By default each app deploys its own NGINX controller (one Deployment, one NodePort/NLB, one IngressClass). Set `shared_ingress = true` to skip that and attach the app's routing rules to a pre-existing shared NGINX controller in your cluster instead.
+Set `shared_ingress = true` to attach the app's routing rules to an ingress controller that already runs in your cluster, with the app's `domain` as the host.
 
 **When to use shared ingress:**
 
-- You already run a cluster-wide `ingress-nginx` controller (e.g. installed via Helm) and don't want a separate controller per app
-- You are deploying multiple apps to the same cluster and want to reduce resource overhead
+- You run a cluster-wide controller (for example `ingress-nginx` installed with Helm, or the AWS Load Balancer Controller) and want the app reachable at its own domain
+- You deploy several apps to the same cluster and want them behind one controller, told apart by host
 
 **Requirements:**
 
-- An `IngressClass` named `shared_ingress_class` must already exist in the cluster (jac-scale validates the class at deploy time; it does not check that the controller behind it is running, and the controller does not have to be NGINX -- see below)
+- An `IngressClass` named `shared_ingress_class` must already exist in the cluster. jac-scale does not check that it exists or that a controller is running behind it, so a wrong class leaves the app unreachable. The controller does not have to be NGINX (see below)
 - `domain` **must** be set. The shared controller sees Ingress resources from all namespaces, so host-based routing is the only way to differentiate two apps. jac-scale raises an error at deploy time if `domain` is empty when `shared_ingress = true`
 
 **Configuration:**
 
 | TOML Key | Default | Description |
 |----------|---------|-------------|
-| `shared_ingress` | `false` | Use a pre-existing shared controller instead of deploying a dedicated one |
+| `shared_ingress` | `false` | Attach the app's Ingress to an existing controller, with `domain` as the host |
 | `shared_ingress_class` | `"nginx"` | IngressClass name of the shared controller |
 | `shared_ingress_annotations` | `{}` | Extra annotations merged onto the Ingress. Required to drive non-nginx controllers (AWS ALB, Traefik, GKE). Caller-supplied values take precedence |
 | `shared_ingress_tls` | `false` | Set when the controller terminates TLS out-of-band (e.g. ALB via an ACM cert) so the reported URL uses `https`. nginx+cert-manager (`spec.tls`) is detected automatically. When cert-manager issuer annotations and `domain` are present, this also emits a `spec.tls` block on the shared Ingress |
@@ -153,7 +168,7 @@ domain = "myapp.example.com"          # required: used as the Ingress host field
 # shared_ingress_class = "nginx"
 ```
 
-**Non-nginx controllers (e.g. AWS ALB).** `shared_ingress_class` may name any controller; nginx-specific tuning is emitted only when the class is `nginx`. Supply controller-specific settings via `shared_ingress_annotations` so jac-scale stays cloud-agnostic:
+**Non-nginx controllers (e.g. AWS ALB).** `shared_ingress_class` may name any controller. jac-scale adds no controller-specific settings of its own, so supply them via `shared_ingress_annotations`:
 
 ```toml
 [scale.kubernetes]
@@ -171,15 +186,15 @@ domain = "linkedin.jaseci.app"
 "alb.ingress.kubernetes.io/ssl-redirect" = "443"
 ```
 
-**What changes in shared mode:**
+**What the deploy creates in shared mode:**
 
-| Behaviour | Dedicated (default) | Shared |
-|-----------|---------------------|--------|
-| Controller deployed | Yes (one per app) | No (uses existing controller) |
-| IngressClass | `{namespace}-{app_name}-nginx` | Value of `shared_ingress_class` |
-| Routing rules | Wildcard, plus a host rule for `domain` when it is set | Host set immediately to `domain` |
-| On destroy | Removes controller, RBAC, IngressClass, Ingress rules, and TLS material (TLS secret, cert-manager Certificate and Issuer) | Removes Ingress rules and TLS material only; controller is untouched |
-| TLS (`--enable-tls`) | Works (cert-manager Issuer uses app-specific class) | Works (cert-manager Issuer uses shared class) |
+| Behaviour | Shared |
+|-----------|--------|
+| Controller | None; the existing controller is used and never modified |
+| Ingress | `gateway-ingress` in the app's namespace, routing `/` to `gateway-service` |
+| IngressClass | Value of `shared_ingress_class` |
+| Routing rules | Host set to `domain` |
+| On destroy | Removes the app's Ingress; the controller is untouched |
 
 !!! note
     Because the shared controller routes by the `Host:` header, each app in the cluster must have a unique domain. Two apps named `jaseci` in `dev` and `prod` namespaces are fully isolated as long as they have different domains (`dev.example.com` vs `prod.example.com`).
@@ -413,10 +428,10 @@ cpu_utilization_target = 70   # Scale out when average CPU exceeds 70%
 The `"keda"` engine creates a `ScaledObject` custom resource instead of an HPA. It supports the full [KEDA trigger catalogue](https://keda.sh/docs/latest/scalers/) (Prometheus, Redis, RabbitMQ, Kafka, HTTP, and more) and enables scale-to-zero.
 
 !!! note
-    KEDA must be installed on the cluster before using this engine. If KEDA CRDs are absent at deploy time, jac-scale emits an install warning with a link to the [KEDA installation docs](https://keda.sh/docs/latest/deploy/) and the deploy continues with the Deployment's static replica count -- 1 for single-app deploys, each app's configured `[apps.<name>.scale] replicas` for a workspace fleet (no autoscaler is created).
+    KEDA must be installed on the cluster before using this engine. If KEDA CRDs are absent at deploy time, jac-scale emits an install warning with a link to the [KEDA installation docs](https://keda.sh/docs/latest/deploy/) and the deploy continues with the Deployment's static replica count -- 1 for single-app deploys, each app's configured `[apps.<name>.scale] replicas` for a workspace fleet (no autoscaler is created). If the deploying identity is not allowed to list ScaledObjects in the deploy namespace, the deploy fails with an error naming that namespace instead.
 
 !!! note "HTTP-activated workloads also require the KEDA HTTP Add-on"
-    Workloads scaled via `apply_http_activation` (HTTP request-driven scale-to-zero) require the [KEDA HTTP Add-on](https://keda.sh/docs/latest/deploy/#http-add-on) in addition to core KEDA. Call `KEDAAutoscaler.discover_capabilities()` to check both together: it returns a `KEDACapabilities` object that distinguishes a missing core install from a missing or outdated HTTP Add-on, an RBAC-denied check from a genuinely absent API, and a missing external-scaler or interceptor-proxy Service, each with its own diagnostic. Results are cached per cluster; pass `refresh=True` or call `invalidate_capabilities()` to force a recheck. `apply_http_activation` calls `discover_capabilities()` automatically and raises when the Add-on is installed but broken, instead of deploying a workload that will never receive traffic. If the Add-on is simply absent, it logs a warning and skips activation rather than failing the deploy.
+    Workloads scaled via `apply_http_activation` (HTTP request-driven scale-to-zero) require the [KEDA HTTP Add-on](https://keda.sh/docs/latest/deploy/#http-add-on) in addition to core KEDA. Call `KEDAAutoscaler.discover_capabilities("<your namespace>")` to check both together in the namespace you deploy to: it returns a `KEDACapabilities` object that distinguishes a missing core install from a missing or outdated HTTP Add-on, an RBAC-denied check from a genuinely absent API, and a missing external-scaler or interceptor-proxy Service, each with its own diagnostic. Results are cached per cluster and namespace; pass `refresh=True` or call `invalidate_capabilities()` to force a recheck. `apply_http_activation` calls `discover_capabilities` automatically with its own namespace and raises when the Add-on is installed but broken, instead of deploying a workload that will never receive traffic. If the Add-on is simply absent, it logs a warning and skips activation rather than failing the deploy.
 
     Install both with Helm:
     ```bash
@@ -431,7 +446,7 @@ The `"keda"` engine creates a `ScaledObject` custom resource instead of an HPA. 
     helm upgrade http-add-on kedacore/keda-add-ons-http -n keda --wait
     ```
 
-    Chart names, flags, and required values can change over time, so every install/upgrade command surfaced by `discover_capabilities()` also links to the current getting-started guide as the authoritative fallback: [https://keda.sh/http-add-on/0.15/getting-started/](https://keda.sh/http-add-on/0.15/getting-started/).
+    Chart names, flags, and required values can change over time, so every install/upgrade command surfaced by `discover_capabilities` also links to the current getting-started guide as the authoritative fallback: [https://keda.sh/http-add-on/0.15/getting-started/](https://keda.sh/http-add-on/0.15/getting-started/).
 
 **Switching between engines is safe.** Each engine removes the other engine's resource (`ScaledObject` or `HPA`) on apply, so two autoscalers never compete for `spec.replicas` on the same Deployment.
 
@@ -619,6 +634,11 @@ postgres_storage = "10Gi"  # under [scale.database]
 - **Decrease**: Attempting to set a smaller value than the current PVC size raises an explicit error and aborts the deploy. Shrinking a PVC is not supported by Kubernetes.
 - **No change**: If the value matches the current size, no action is taken.
 
+**Postgres disk usage:**
+
+- `jac scale status` shows how much of the Postgres data PVC is in use and warns once it passes 80%. Raise `postgres_storage` and redeploy before it fills: a full volume stops every write.
+- Not all of `postgres_storage` holds your data. Postgres keeps its write-ahead log on the same volume and lets it grow toward 2GB between checkpoints, plus some space for the empty database itself. On the `2Gi` default, your data gets much less than 2Gi.
+
 > **Note:** Postgres PVC resize requires the cluster's StorageClass to have `allowVolumeExpansion: true`. Most cloud providers (AWS EBS, GCE PD, Azure Disk) and MicroK8s enable this by default. Verify with `kubectl get storageclass`.
 > **Note:** The application bundle PVC has a fixed size (1Gi) and is created once, never resized. Bundle contents are content-addressed, so an unchanged app is not re-uploaded on redeploy.
 
@@ -632,7 +652,7 @@ Controls the base images used for the application pod and init containers. Overr
 
 | TOML Key  | Default | Description |
 |----------|---------|-------------|
-| `python_image` | `""` (auto) | Base image for the application pod. When empty, the deploy resolves the official image matching the runtime channel -- `jaseci/jaclang:latest` (stable), `:dev`, `:experimental-<PR#>`, or `:<x.y.z>` for a `jac-version` pin -- and pins it to an immutable `@sha256:` digest when Docker Hub is reachable (experimental builds are deliberately not digest-pinned). Falls back to `python:3.12-slim` when the registry is unreachable and always on the local-binary channel |
+| `python_image` | `""` (auto) | Base image for the application pod. When empty, the deploy resolves the official image matching the runtime channel -- `jaseci/jaclang:latest` (stable), `:dev`, `:experimental-<PR#>`, or `:<x.y.z>` for a `jac-version` pin -- and pins it to an immutable `@sha256:` digest when Docker Hub is reachable (experimental builds are deliberately not digest-pinned). When Docker Hub cannot be reached, the image is used unpinned. When Docker Hub reports the tag unpublished, pods fall back to `python:3.12-slim`, except on the experimental channel, where the deploy stops. Always `python:3.12-slim` on the local-binary channel |
 | `wait_image` | `busybox:1.36` | Init container image used for dependency wait checks (Postgres readiness) |
 
 **To change in `jac.toml`:**
@@ -698,10 +718,10 @@ Scale can deploy a full observability stack (Prometheus + Grafana + kube-state-m
 | Component | Purpose |
 |-----------|---------|
 | **Prometheus** | Collects and stores metrics (ClusterIP - internal only; Grafana queries it as a datasource) |
-| **Grafana** | Dashboard UI - served via NGINX Ingress at `/grafana` (NodePort locally, NLB on AWS) |
+| **Grafana** | Dashboard UI, served at `/grafana` (ClusterIP - reach it with `kubectl port-forward`) |
 | **kube-state-metrics** | K8s object state: pod counts, replica health, restart counts |
 | **node-exporter** | Host-level metrics: CPU, memory, disk, network per node |
-| **Loki** *(optional)* | Log store - receives logs from Alloy (ClusterIP, ephemeral storage) |
+| **Loki** *(optional)* | Log store - receives logs from Alloy (ClusterIP; data is ephemeral unless `storage_enabled` is set) |
 | **Tempo** *(optional)* | Trace store - receives OTLP traces from Alloy, added to Grafana as a datasource |
 | **Grafana Alloy** *(optional)* | DaemonSet that tails `/var/log/pods` on every node and ships to Loki, with an OTLP lane to Tempo when tracing is on (replaces Promtail, which went EOL on 2026-03-02). Deployed when `loki_enabled` or `tracing_enabled` is set |
 
@@ -712,6 +732,20 @@ Scale can deploy a full observability stack (Prometheus + Grafana + kube-state-m
 | `enabled` | `false` | Deploy the monitoring stack and expose the app's `/metrics` endpoint |
 | `k8s_metrics_enabled` | `true` | Include kube-state-metrics and node-exporter exporters |
 | `prometheus_admin_password` | `Adminpassword123` | Grafana `admin` login password |
+| `storage_enabled` | `false` | Keep Prometheus, Loki and Tempo data on PersistentVolumeClaims. See [Monitoring data storage](#monitoring-data-storage) |
+| `storage_class` | `""` | StorageClass for those claims. Empty uses the cluster's default class |
+| `prometheus_storage` | `10Gi` | Size of the Prometheus claim |
+| `loki_storage` | `10Gi` | Size of the Loki claim |
+| `tempo_storage` | `5Gi` | Size of the Tempo claim |
+| `loki_retention` | `168h` | How long Loki keeps logs when `storage_enabled` is set |
+| `prometheus_cpu_request`, `prometheus_memory_request` | unset | CPU and memory requests for the Prometheus container. See [Monitoring resource requests](#monitoring-resource-requests) |
+| `loki_cpu_request`, `loki_memory_request` | unset | CPU and memory requests for the Loki container |
+| `tempo_cpu_request`, `tempo_memory_request` | unset | CPU and memory requests for the Tempo container |
+| `object_store` | `""` | Where Tempo keeps its trace blocks: empty for its volume, `"s3"` for a bucket. See [Monitoring object storage](#monitoring-object-storage) |
+| `object_store_bucket`, `object_store_region` | `""` | The bucket and its region |
+| `object_store_endpoint_url` | `""` | URL of an S3-compatible store that is not AWS |
+| `object_store_prefix` | `<namespace>/<app>` | Folder in the bucket to write under |
+| `object_store_secret` | `""` | Name of an existing Secret that holds the access keys |
 
 **Defaults (`[scale.kubernetes]`):**
 
@@ -737,11 +771,98 @@ loki_enabled = true
 tracing_enabled = true
 ```
 
-After deployment, access:
+After deployment, reach Grafana through a port-forward:
 
-- **Grafana:** `http://localhost:<ingress_node_port>/grafana` - log in with `admin` / `<prometheus_admin_password>`
+```bash
+kubectl -n <namespace> port-forward svc/<app_name>-grafana-service 3000:3000
+```
 
-On AWS clusters, the NGINX Ingress controller is exposed via a Network Load Balancer (NLB). Grafana is accessible at `<nlb-url>/grafana`.
+Then open `http://localhost:3000/grafana` and log in with `admin` / `<prometheus_admin_password>`. The app's Ingress routes only to the gateway, so Grafana is not exposed outside the cluster.
+
+#### Monitoring data storage
+
+By default Prometheus, Loki and Tempo each keep their data on an `emptyDir`, which lives only as long as the pod. A node drain, a lost node or a rollout replaces the pod, and the new one starts with no history.
+
+Set `storage_enabled` to keep the data on PersistentVolumeClaims instead:
+
+```toml
+[scale.monitoring]
+enabled = true
+storage_enabled = true
+storage_class = ""           # empty: the cluster's default StorageClass
+prometheus_storage = "30Gi"
+loki_storage = "20Gi"
+tempo_storage = "5Gi"
+loki_retention = "168h"
+```
+
+With it on, each of the three components gets:
+
+- a `ReadWriteOnce` claim named `<app>-prometheus-data`, `<app>-loki-data` or `<app>-tempo-data`
+- a `Recreate` rollout, because the volume attaches to one node at a time. Every later rollout of that component has a few seconds with no pod
+- a limit that fits the volume: Prometheus is capped at 80% of the size its claim really has and keeps 15 days at most, Loki keeps `loki_retention`, Tempo keeps 48 hours
+
+Things to know before turning it on:
+
+- **The switch itself replaces each pod once.** Whatever is on the `emptyDir` at that moment is lost one last time.
+- **Use a block-storage class.** Leave `storage_class` empty for the cluster default, or name a `ReadWriteOnce` class such as `gp3`. Do not reuse the `ReadWriteMany` class set as `bundle_storage_class`: Prometheus does not support NFS-style file systems.
+- **A setting that cannot be applied refuses the deploy.** A size or retention period that is not valid, a `storage_class` the cluster does not have, or an empty `storage_class` on a cluster with no default class stops the deploy before anything is applied. Only the parts a deploy runs are checked, so a leftover `tempo_storage` does not stop an app with tracing off. The class is looked up only while a claim still has to be made. If the deployer may not list StorageClasses, the deploy logs that it could not check and carries on.
+- **A claim that already exists is used as it is.** To use volumes you provisioned yourself, create the claims `<app>-prometheus-data`, `<app>-loki-data` and `<app>-tempo-data` before the first deploy. `jac scale destroy` deletes them like any other.
+- **Size Loki for its busiest week.** Loki and Tempo drop data by age only, so a volume that fills stays full until it is grown. Sizes are whole-number quantities of at least `1Gi`, and `loki_retention` is hours, days or weeks of at least `24h` (`168h`, `7d`, `1w`).
+- **Sizes can be raised, not lowered.** A larger value grows the claim on the next deploy. A smaller one is ignored with a warning, and so is a larger one on a class that cannot expand volumes: the claim keeps its size and Prometheus stays capped to the volume it has. After a size is raised, the cap follows on the next deploy, once the volume has grown. `storage_class` cannot be changed on a claim that exists.
+- **Turning it off leaves the claims in place.** The pods go back to `emptyDir`, and the claims keep their data until `jac scale destroy` deletes them, either in full or with `--component monitoring`.
+
+#### Monitoring resource requests
+
+Prometheus, Loki and Tempo are deployed with no CPU or memory request, so nothing is reserved for them and they are among the first pods evicted when a node runs short of memory. On `emptyDir` an evicted pod comes back with no history. Set requests to reserve room for them:
+
+```toml
+[scale.monitoring]
+enabled = true
+prometheus_cpu_request = "100m"
+prometheus_memory_request = "1Gi"
+loki_cpu_request = "50m"
+loki_memory_request = "1Gi"
+tempo_cpu_request = "25m"
+tempo_memory_request = "512Mi"
+```
+
+- **Nothing is set unless you set it.** There are no defaults, so an app that sets none of these keys is deployed exactly as before, and a request another tool put on the Deployment is left as it is. Each key is on its own: set only `loki_memory_request` and only that is sent. An empty string counts as unset.
+- **The memory request is the one that protects the pod.** Under memory pressure a node evicts the pods that use more than they requested before any that do not: the lowest priority among them first, then the furthest over. A pod with no request is always over. Set it near what the component really uses (`kubectl top pod`), not far below.
+- **Requests only.** No limit is set. The request is what moves these pods down the eviction order, and eviction, like any other pod replacement, is what empties an `emptyDir`. A memory limit would not add to that: it turns a spike into an out-of-memory kill, after which the container restarts in the same pod with its data intact.
+- **Setting or changing a request replaces that pod once.** On `emptyDir` that loses its data one more time, so set requests and `storage_enabled` in the same deploy where you can.
+- **Removing a key leaves the old request in place.** The deploy stops sending it, and the Deployment keeps the value it has until you change it by hand or the stack is destroyed and deployed again.
+- **A value that cannot be applied refuses the deploy.** CPU is millicores or cores (`100m`, `1`, `0.5`). Memory is a whole number with a unit (`768Mi`, `1Gi`). The check runs before anything is applied, with `storage_enabled` on or off, and only for the parts a deploy runs. Only the form is checked: a request that no node can fit is accepted and leaves the new pod Pending, and with `storage_enabled` the old pod is already gone by then.
+
+#### Monitoring object storage
+
+With `storage_enabled` on, Tempo's trace blocks sit on one volume in one zone, and losing that volume loses them. `object_store` keeps the blocks in an S3-compatible bucket instead:
+
+```toml
+[scale.monitoring]
+storage_enabled = true
+object_store = "s3"
+object_store_bucket = "acme-observability"
+object_store_region = "us-east-2"
+object_store_secret = "observability-s3"
+```
+
+```bash
+kubectl -n <namespace> create secret generic observability-s3 \
+  --from-literal=AWS_ACCESS_KEY_ID=<key id> \
+  --from-literal=AWS_SECRET_ACCESS_KEY=<secret key>
+```
+
+- **It applies to Tempo.** Loki and Prometheus keep their files on the volume.
+- **The volume stays.** Tempo holds the newest traces in a write-ahead log and writes a block to the bucket about every 5 minutes. The log is on the volume, so `object_store` is refused without `storage_enabled`.
+- **The bucket has to exist.** It is not created, and `jac scale destroy` neither empties nor deletes it. Tempo writes under `<object_store_prefix>/tempo`, and the prefix defaults to `<namespace>/<app>`, so several apps or environments in one cluster can share a bucket. Two deployments that share a prefix also share their traces and delete each other's blocks, so deployments in different clusters with the same namespace and app name each need their own `object_store_prefix`. Do not change the prefix once data is written: the blocks under the old one are no longer found.
+- **The keys are read from a Secret you create.** `object_store_secret` names a Secret in the monitoring namespace that holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. jac-scale never creates, changes or deletes it, and the keys never pass through `jac.toml`. To rotate the keys, update the Secret: the next deploy restarts Tempo. A deployer that is not allowed to read the Secret still deploys, with a warning, and Tempo then has to be restarted by hand after a rotation. With no Secret named, Tempo uses the pod's own AWS identity, which jac-scale does not set up.
+- **What the keys must allow:** `s3:PutObject`, `s3:GetObject`, `s3:ListBucket`, `s3:DeleteObject`, `s3:GetObjectTagging` and `s3:PutObjectTagging`, on the bucket and on its objects.
+- **A store that is not AWS** is named with `object_store_endpoint_url`, such as `http://store.storage.svc:9000`. Give the scheme and no path. `http://` turns TLS off.
+- **The switch restarts Tempo once and hides what was on the other side.** After it, Tempo reads only the bucket, so up to 48 hours of traces written to the volume go out of view, and they are not cleaned from the volume. Switching back hides what is in the bucket in the same way.
+- **Tempo still keeps 48 hours.** The bucket makes those 48 hours survive the loss of the volume. It does not keep them longer.
+- **A setting that cannot be applied refuses the deploy:** an `object_store` other than `"s3"`, a bucket, region, URL, prefix or Secret name of the wrong form, a Secret that does not exist or lacks either key, and `object_store` without `storage_enabled`. A bucket that does not exist and keys the store rejects are not caught. Tempo then fails at startup and restarts in a loop while the deploy reports success, so check the pod after the first deploy with a bucket.
+- **The other keys do nothing while `object_store` is empty.** A bucket, region, URL, prefix or Secret set without `object_store = "s3"` is ignored, and the deploy warns with the keys it ignored.
 
 **Prometheus scrape targets:**
 
@@ -754,8 +875,8 @@ On AWS clusters, the NGINX Ingress controller is exposed via a Network Load Bala
 
 When enabled, two additional components are deployed:
 
-- **Loki** - single-process log store (port 3100, ClusterIP). Uses filesystem/TSDB storage backed by an `emptyDir` volume; logs are ephemeral and reset on pod restart. Suitable for dev and staging environments.
-- **Grafana Alloy** - DaemonSet deployed on every node (tolerates `NoSchedule` taints). Tails `/var/log/pods`, labels each stream with `namespace`, `pod`, and `container`, and pushes to Loki via Kubernetes service discovery. Configured in River syntax. (Alloy is the OpenTelemetry-compatible successor to Promtail, which went EOL on 2026-03-02.)
+- **Loki** - single-process log store (port 3100, ClusterIP). Uses filesystem/TSDB storage on an `emptyDir` volume by default, so logs reset whenever the pod is replaced. Set `[scale.monitoring] storage_enabled = true` to keep them on a volume (see [Monitoring data storage](#monitoring-data-storage)).
+- **Grafana Alloy** - DaemonSet deployed on every node (tolerates `NoSchedule` taints). Tails `/var/log/pods` for the pods in the app namespace only, labels each stream with `namespace`, `pod`, and `container`, and pushes to Loki via Kubernetes service discovery. Configured in River syntax. (Alloy is the OpenTelemetry-compatible successor to Promtail, which went EOL on 2026-03-02.)
 
 A **Pod Logs** dashboard is automatically added to Grafana with two panels: log volume (lines/min by namespace/pod) and a live log viewer.
 
@@ -1170,8 +1291,9 @@ Instead, a deploy:
 3. Starts every pod on a stock base image -- `jaseci/jaclang:latest` (or the
    tag matching the channel/version pin: `:dev`, `:experimental-<PR#>`,
    `:<x.y.z>`), pinned to an immutable `@sha256:` digest when Docker Hub is
-   reachable (experimental builds excepted) and falling back to
-   `python:3.12-slim` when it is not.
+   reachable (experimental builds excepted) and used unpinned when it is not.
+   A tag Docker Hub reports as unpublished falls back to `python:3.12-slim`;
+   on the experimental channel the deploy stops instead.
 
 Override the base image with `python_image` if you need your own:
 
@@ -1339,8 +1461,8 @@ enabled = true
 
 When enabled, `jac scale deploy` deploys:
 
-- **Loki** -- single-process log store (port 3100, ClusterIP). Uses filesystem/TSDB storage backed by `emptyDir` (logs are ephemeral and reset on pod restart; suitable for dev and staging).
-- **Grafana Alloy** -- DaemonSet on every node (tolerates `NoSchedule`). Tails `/var/log/pods`, labels each stream with `namespace`, `pod`, and `container`, and pushes to Loki via Kubernetes service discovery. River-syntax config; supersedes Promtail (EOL 2026-03-02).
+- **Loki** -- single-process log store (port 3100, ClusterIP). Uses filesystem/TSDB storage on `emptyDir` by default, so logs reset whenever the pod is replaced. `[scale.monitoring] storage_enabled = true` keeps them on a volume (see [Monitoring data storage](#monitoring-data-storage)).
+- **Grafana Alloy** -- DaemonSet on every node (tolerates `NoSchedule`). Tails `/var/log/pods` for the pods in the app namespace only, labels each stream with `namespace`, `pod`, and `container`, and pushes to Loki via Kubernetes service discovery. River-syntax config; supersedes Promtail (EOL 2026-03-02).
 - **Prometheus + Grafana** -- the full monitoring stack comes along because the Pod Logs dashboard view lives inside Grafana. Equivalent to setting `[scale.monitoring] enabled = true` plus `[scale.kubernetes] loki_enabled = true` on the monolith target.
 
 A **Pod Logs** dashboard is added to Grafana automatically, with two panels: log volume (lines/min by namespace/pod) and a live log viewer.
@@ -1351,7 +1473,7 @@ A **Pod Logs** dashboard is added to Grafana automatically, with two panels: log
 | Alloy | DaemonSet | Per node; reads host `/var/log/pods` (read-only) |
 | Grafana | Deployment + ClusterIP Service | Cluster-internal in fleet mode (the `/grafana` ingress path is wired by the single-app target only); reach it with `kubectl port-forward svc/<app>-grafana-service 3000:3000` |
 
-> **Storage caveat.** Loki uses `emptyDir` in v0. A Loki pod restart drops in-flight chunks. Persistent storage modes (PVC, S3-compatible object storage) are planned.
+> **Storage caveat.** Loki uses `emptyDir` unless `[scale.monitoring] storage_enabled` is set, and a replaced Loki pod then starts empty. S3-compatible object storage is available for Tempo ([Monitoring object storage](#monitoring-object-storage)) and planned for Loki.
 
 <!-- -->
 
@@ -1359,7 +1481,7 @@ A **Pod Logs** dashboard is added to Grafana automatically, with two panels: log
 
 <!-- -->
 
-> **Multi-tenant note.** Alloy's ClusterRole reads pods cluster-wide and the default Pod Logs dashboard query is `{namespace=~".+"}`, so anyone with Grafana access sees logs from every namespace -- change the default Grafana password and only enable on clusters where that exposure is acceptable. Persistent multi-tenancy is planned.
+> **Multi-tenant note.** Each app's Alloy collects only the logs of its own namespace, so its Loki and Grafana do not show other apps on the cluster. Apps deployed into the same namespace share that namespace's logs; give each tenant its own `[scale.kubernetes] namespace` to keep them apart. An app deployed before this scoping keeps the other namespaces' logs its Loki already stored until the Loki pod restarts; `kubectl rollout restart deployment/<app>-loki -n <namespace>` clears them, along with the app's own earlier logs.
 
 ---
 
@@ -1389,9 +1511,9 @@ mkdir -p ~/.kube && microk8s config > ~/.kube/config
 chmod 600 ~/.kube/config
 ```
 
-The last two steps are required, not cosmetic: `jac scale deploy` reads `~/.kube/config` to reach the cluster and shells out to a real `kubectl` binary to seed the source bundle. A shell alias (`alias kubectl='microk8s kubectl'`) is not enough because subprocesses cannot see it. You do not need the MicroK8s `ingress` addon -- the deploy ships its own NGINX ingress controller.
+The last two steps are required, not cosmetic: `jac scale deploy` reads `~/.kube/config` to reach the cluster and shells out to a real `kubectl` binary to seed the source bundle. A shell alias (`alias kubectl='microk8s kubectl'`) is not enough because subprocesses cannot see it.
 
-After `jac scale deploy`, the app is reachable at `http://localhost:30080` (see [Ports](#ports)).
+After `jac scale deploy`, reach the app with the port-forward command the deploy prints (see [Ports](#ports)). To serve it through an Ingress instead, run `microk8s enable ingress` and set `[scale.gateway.ingress]`; the addon's controller then answers on `http://localhost` for the configured `host`.
 
 ### Docker Desktop
 
@@ -1406,12 +1528,12 @@ After `jac scale deploy`, the app is reachable at `http://localhost:30080` (see 
 # Install -- see https://minikube.sigs.k8s.io/docs/start/
 brew install minikube  # macOS
 
-# Start cluster with the ingress addon
 minikube start
+# Optional: an ingress controller for [scale.gateway.ingress]
 minikube addons enable ingress
 ```
 
-With minikube the ingress NodePort is reachable on the VM's address, not localhost: use `http://$(minikube ip):30080`.
+The `ingress` addon is only needed if you set `[scale.gateway.ingress]`. Its controller answers on the VM's address, not localhost: use `http://$(minikube ip)` with the configured `host`.
 
 ---
 
@@ -1426,8 +1548,9 @@ kubectl get pods
 # Check service
 kubectl get svc
 
-# Default local ingress access (minikube: http://$(minikube ip):30080)
-# http://localhost:30080
+# Without an Ingress, the app is reached through the gateway Service
+kubectl port-forward svc/gateway-service 8080:8000
+# then open http://localhost:8080
 ```
 
 ### Database Connection Issues
@@ -1471,6 +1594,55 @@ kubectl get pvc                     # the bundle PVC must be Bound
   identity.
 - `ImagePullBackOff` on the base image means the cluster cannot reach
   `jaseci/jaclang`; set `python_image` to a base it can pull.
+
+### Building and Deploying Separately
+
+`jac scale deploy` builds the app (the client build, `jac install`, the seal)
+and applies it in one process. To run the two halves in different places, for
+example an unprivileged CI runner that builds and a trusted step that holds the
+kubeconfig and applies, split them:
+
+```bash
+jac scale build app.jac --out build --arch amd64     # no cluster access
+jac scale deploy app.jac --from-build build --plan-out plan.json
+```
+
+`jac scale build` never loads cluster config, so it takes the node architecture
+from `--arch` or `JAC_NODE_ARCH` and refuses when neither is set. It writes
+the sealed bundle as `build/bundle-<sha256 prefix>.jab` and then
+`build/build.json`, which names that file and records the jac version,
+channel, node architecture, app name, the bundle's object key, sha256 and size,
+the pod runtime's sha256 and one sha256 over every `jac.toml` sealed into the
+bundle (the root one and each nested one). `build.json` is replaced last, so a
+deploy reading the directory always finds the bundle it names; older bundle
+files are removed afterwards. The output directory holds only these files: the
+build refuses a directory with anything else in it, or a symlink.
+
+`--from-build` never builds. It refuses a build whose bundle does not match its
+recorded sha256, or that was made by another jac version, for another app,
+node architecture or jac channel, or whose sealed `jac.toml` files differ from
+the ones this deploy would ship (the refusal names each file and key that
+differs, never the values). It fetches the
+pod runtime the usual way and refuses when its sha256 differs from the one the
+build recorded. `--plan-out` writes the rendered Deployments as JSON
+(`{expect, parked, deployments}`, where `parked` lists the ones that may sit at
+zero replicas) before anything is applied; with `--dry-run` it writes the plan
+and applies nothing.
+
+### Node Architecture
+
+The pod runtime is built for the nodes' architecture, which the deploy reads by
+listing the cluster's nodes. A kubeconfig bound to a namespace-scoped Role
+cannot list them, so the deploy stops with `Could not read the cluster's node
+architectures (HTTP 403 Forbidden)`. Grant the deploy identity `list` on `nodes`
+through a ClusterRole, or name the architecture:
+
+```bash
+JAC_NODE_ARCH=x86_64 jac scale deploy    # or aarch64; amd64 and arm64 also work
+```
+
+Set it too when the nodes report several architectures or none, or when a
+`jac-bootstrap` log shows `Exec format error` (the pods got the wrong one).
 
 ### General Debugging
 
@@ -1551,7 +1723,7 @@ with entry {
 | `domain`, `replicas`, `resources`, `autoscaler` | `[scale.kubernetes]` | `resources` takes `cpu_request`/`cpu_limit`/`memory_request`/`memory_limit`; `autoscaler` entries are raw config keys (`max_replicas`, `autoscaler_engine`, ...) |
 | `apps` | `[apps]` | the workspace's app tables; every serving app becomes a fleet member, per-app scale keys come from `[apps.<name>.scale]` |
 | `gateway` | `[scale.gateway]` | `ingress`, `cors`, `rate_limit`, timeouts, `shared_volumes`, ... |
-| `kube_context` | new | kubeconfig context to deploy through; empty = current context, falling back to in-cluster |
+| `kube_context` | new | kubeconfig context to deploy through; empty = current context, falling back to in-cluster; a set context that does not load is an error |
 | `labels` | new | stamped on every generated Deployment and Service (platform-owned tags) |
 | `extra` | any `[scale.kubernetes]` key | escape hatch merged last, e.g. `{"bundle_storage_class": "efs-sc"}` |
 

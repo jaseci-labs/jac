@@ -567,7 +567,14 @@ impl TypeEvaluator._validate_call_type(
                             and isinstance(arg.value, Bool) {
                             is_contravariant = arg.value.lit_value;
                         } elif arg.key.value == "bound" {
-                            bound_type = self.get_type_of_expression(arg.value);
+                            if isinstance(arg.value, (String, MultiString)) {
+                                bound_type = self._try_resolve_forward_ref(arg.value);
+                                if bound_type is None {
+                                    bound_type = UnknownType();
+                                }
+                            } else {
+                                bound_type = self.get_type_of_expression(arg.value);
+                            }
                             if isinstance(bound_type, ClassType)
                                 and bound_type.is_instantiable() {
                                 bound_type = bound_type.clone_as_instance();
@@ -577,7 +584,14 @@ impl TypeEvaluator._validate_call_type(
                     continue;
                 }
 
-                constraint_type = self.get_type_of_expression(arg);
+                if isinstance(arg, (String, MultiString)) {
+                    constraint_type = self._try_resolve_forward_ref(arg);
+                    if constraint_type is None {
+                        constraint_type = UnknownType();
+                    }
+                } else {
+                    constraint_type = self.get_type_of_expression(arg);
+                }
                 if isinstance(constraint_type, ClassType)
                     and constraint_type.is_instantiable() {
                     constraint_type = constraint_type.clone_as_instance();
@@ -667,6 +681,21 @@ impl TypeEvaluator._validate_call_type(
             and ctor_arch.find_parent_of_type(Import) is not None {
             self._check_extern_ctor_args(expr, ctor_arch);
             return caller_type.clone_as_instance();
+        }
+
+        if meta_call := self._declared_metaclass_member(caller_type, "__call__") {
+            meta_ret = self.get_type_of_magic_method_call(
+                caller_type, "__call__", expr.params, expr
+            );
+            if meta_ret is None {
+                self._report_rejected_method_call(
+                    caller_type, meta_call, expr.params, expr
+                );
+                return UnknownType(is_diagnosed=True);
+            }
+            if not self._metaclass_call_constructs(meta_ret, caller_type) {
+                return meta_ret;
+            }
         }
 
         if caller_type.is_namedtuple() {
@@ -1023,9 +1052,7 @@ impl TypeEvaluator.assign_type_to_type_var(
                 ),
                 None
             );
-            bindings[name] = opaque
-                if opaque is not None
-                else (values[0] if len(values) == 1 else UnionType(types=values));
+            bindings[name] = opaque if opaque is not None else (self._union_of(values));
         }
         return True;
     }
@@ -1234,22 +1261,7 @@ impl TypeEvaluator._type_args_from_init_overload(
     if init_member is None {
         return [];
     }
-    overloads: list[FunctionType] = [];
-    raw_type = self.get_type_of_symbol(init_member.symbol);
-    if isinstance(raw_type, OverloadedType) {
-        for raw_overload in raw_type.overloads {
-            overloads.append(raw_overload);
-        }
-    } elif isinstance(raw_type, FunctionType) {
-        overloads.append(raw_type);
-    }
-    for overload_sym in (init_member.overloads or []) {
-        overload_type = self.get_type_of_symbol(overload_sym);
-        if isinstance(overload_type, FunctionType) and overload_type not in overloads {
-            overloads.append(overload_type);
-        }
-    }
-    for overload in overloads {
+    for overload in self._member_signatures(init_member) {
         ctor_overload = self._strip_implicit_self_cls(overload);
         arg_param_match = self.match_args_to_params(
             expr.params, expr, ctor_overload, checking_overload=True
@@ -1345,6 +1357,23 @@ impl TypeEvaluator.class_constructor_callables(
     cls_type: ClassType
 ) -> list[FunctionType] {
     out: list[FunctionType] = [];
+    if meta_call := self._declared_metaclass_member(cls_type, "__call__") {
+        sigs = self._member_signatures(meta_call);
+        if any(
+            s.return_type is not None
+                and not self._metaclass_call_constructs(s.return_type, cls_type)
+            for s in sigs
+        ) {
+            bound: list[FunctionType] = [];
+            for s in sigs {
+                solved = apply_solved_type_vars(
+                    s, self._receiver_type_var_bindings(s, cls_type)
+                );
+                bound.append(solved if isinstance(solved, FunctionType) else s);
+            }
+            return bound;
+        }
+    }
     instance = cls_type.clone_as_instance();
     for name in ['init', '__init__', '__new__'] {
         member = self._lookup_class_member(cls_type, name);
@@ -1354,33 +1383,12 @@ impl TypeEvaluator.class_constructor_callables(
         if member.class_type.shared.class_name == "object" {
             continue;
         }
-        raw_type = self.get_type_of_symbol(member.symbol);
-        candidates: list[TypeBase] = [];
-        if isinstance(raw_type, OverloadedType) and raw_type.overloads {
-            candidates = list(raw_type.overloads);
-        } else {
-            candidates = [raw_type];
-        }
-        for overload_sym in (member.overloads or []) {
-            overload_type = self.get_type_of_symbol(overload_sym);
-            if overload_type not in candidates {
-                candidates.append(overload_type);
-            }
-        }
-        for cand in candidates {
-            if not isinstance(cand, FunctionType) {
-                continue;
-            }
-            params = [
-                p
-                for p in (cand.parameters or [])
-                if not p.is_self and not p.is_cls
-            ];
+        for cand in self._member_signatures(member) {
             out.append(
                 create_callable_type(
                     [
                         p.param_type if p.param_type is not None else UnknownType()
-                        for p in params
+                        for p in _visible_params(cand)
                     ],
                     instance
                 )
@@ -1391,6 +1399,25 @@ impl TypeEvaluator.class_constructor_callables(
         }
     }
     return out;
+}
+
+impl TypeEvaluator._member_signatures(member: ClassMember) -> list[FunctionType] {
+    raw_type = self.get_type_of_symbol(member.symbol);
+    candidates: list[TypeBase] = [raw_type];
+    if isinstance(raw_type, OverloadedType) and raw_type.overloads {
+        candidates = list(raw_type.overloads);
+    }
+    for overload_sym in (member.overloads or []) {
+        overload_type = self.get_type_of_symbol(overload_sym);
+        if overload_type not in candidates {
+            candidates.append(overload_type);
+        }
+    }
+    return [
+        c
+        for c in candidates
+        if isinstance(c, FunctionType)
+    ];
 }
 
 impl TypeEvaluator._find_matching_raw_constructor(
@@ -1675,12 +1702,8 @@ impl TypeEvaluator._member_is_metaclass_only(
         return False;
     }
 
-    meta_cls = self._metaclass_of(cls_type) or self.prefetch.type_class;
-    if meta_cls is None {
-        return False;
-    }
-    meta_inst = self._convert_to_instance(meta_cls);
-    return isinstance(meta_inst, ClassType)
+    meta_inst = self._metaclass_instance(cls_type);
+    return meta_inst is not None
         and self._lookup_object_member(meta_inst, member_name) is not None;
 }
 

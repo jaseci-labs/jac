@@ -19,12 +19,14 @@ class ParameterType(StrEnum) {
 
 obj APIParameter {
     has name: str,
+        field: str = '',
         kind: ParameterType = ParameterType.QUERY,
         data_type: str = 'str',
         type_obj: any = None,
         required: bool = True,
         default_value: any = None,
-        description: str = '';
+        description: str = '',
+        takes_upload: (bool | None) = None;
 }
 
 obj JEndPoint {

@@ -14,7 +14,6 @@ obj ServiceProcessManager {
         _health_check_timeout: int = 3,
         _max_failures: int = 3,
         _failure_counts: dict[str, int] = {},
-        _next_port: int = 8001,
         dev_mode: bool = False,
         app_boot_timeout: float = 900.0,
         _booting: bool = False,
@@ -30,6 +29,7 @@ obj ServiceProcessManager {
     def _prepare_ports(service_entry: ServiceEntry) -> None;
     def _boot_order -> list[str];
     def _await_lead(name: str) -> None;
+    def child_env(name: str, parent_env: dict[str, str]) -> dict[str, str];
     def start_service(name: str) -> bool;
     def start_all -> None;
     def stop_service(name: str) -> bool;

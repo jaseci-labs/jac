@@ -146,28 +146,56 @@ impl _system(major: int) -> (str | None) {
     return best;
 }
 
-impl _published(slug: str) -> list[str] {
-    url = f"{ZONKY_BASE}{slug}/maven-metadata.xml";
-    try {
-        with urllib.request.urlopen(url, timeout=30) as response {
-            body = response.read().decode('utf-8', errors='replace');
+impl _read_url(url: str) -> str {
+    for attempt in range(5) {
+        try {
+            with urllib.request.urlopen(url, timeout=30) as response {
+                return response.read().decode('utf-8', errors='replace');
+            }
+        } except OSError {
+            if attempt == 4 {
+                raise;
+            }
+            time.sleep(2 ** (attempt + 1));
         }
-    } except OSError as e {
-        logger.debug(f"zonky metadata fetch failed: {e}");
-        return [];
     }
-    return [
-        chunk.split('</version>')[0].strip() for chunk in body.split('<version>')[1:]
-    ];
+    raise OSError(f"could not read {url}");
+}
+
+impl _published(slug: str) -> list[str] {
+    for base in ZONKY_BASES {
+        try {
+            body = _read_url(f"{base}{slug}/maven-metadata.xml");
+        } except OSError as e {
+            logger.warning(f"zonky metadata fetch from {base} failed: {e}");
+            continue;
+        }
+        return [
+            chunk.split('</version>')[0].strip()
+            for chunk in body.split('<version>')[1:]
+        ];
+    }
+    return [];
 }
 
 impl _unpack(slug: str, version: str, dist_dir: str) {
     name = f"embedded-postgres-binaries-{slug}";
-    jar_url = f"{ZONKY_BASE}{slug}/{version}/{name}-{version}.jar";
-    with urllib.request.urlopen(jar_url + '.sha1', timeout=30) as response {
-        want_sha = response.read().decode().strip().split()[0];
+    for (index, base) in enumerate(ZONKY_BASES) {
+        jar_url = f"{base}{slug}/{version}/{name}-{version}.jar";
+        try {
+            want_sha = _read_url(jar_url + '.sha1').strip().split()[0];
+            jar_path = fetch(
+                Download("postgres", version, slug, jar_url, want_sha, "sha1")
+            );
+        } except OSError as e {
+            if index == len(ZONKY_BASES) - 1 {
+                raise;
+            }
+            logger.warning(f"postgres {version} download from {base} failed: {e}");
+            continue;
+        }
+        break;
     }
-    jar_path = fetch(Download("postgres", version, slug, jar_url, want_sha, "sha1"));
     with zipfile.ZipFile(jar_path) as jar {
         payloads = [
             n

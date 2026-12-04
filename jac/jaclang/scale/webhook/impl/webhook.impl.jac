@@ -12,11 +12,6 @@ impl WebhookUtils.verify_signature(
     return hmac.compare_digest(provided, expected);
 }
 
-impl WebhookUtils.generate_api_key -> str {
-    return secrets.token_hex(32);
-}
-
-
 impl WebhookUtils.create_api_key_token(
     api_key_id: str, user_id: str, name: str, expiry_days: int | None = None
 ) -> str {

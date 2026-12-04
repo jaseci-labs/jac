@@ -2264,6 +2264,11 @@ impl NativeBytesEmitter._optional_bytes(
     if arg.type == target.type {
         return (arg, b.icmp_unsigned("!=", arg, null, name="bytes.arg.given"));
     }
+    if isinstance(arg, ir.Constant)
+        and arg.constant is None
+        and isinstance(arg.type, ir.PointerType) {
+        return (null, ir.Constant(ir.IntType(1), 0));
+    }
     if ctx.pass_ref._opt_payload_of(arg.type) != target.type {
         return None;
     }
@@ -2441,51 +2446,106 @@ impl NativeBytesEmitter.emit_rstrip(
 impl NativeBytesEmitter.emit_removeprefix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 0)]
+    );
 }
 
 impl NativeBytesEmitter.emit_removesuffix(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_remove_affix", [target, args[0], ir.Constant(ir.IntType(1), 1)]
+    );
 }
 
 impl NativeBytesEmitter.emit_split(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    if len(args) > 2 {
+    return self._emit_split(ctx, target, args, "jac_bytes_split");
+}
+
+impl NativeBytesEmitter._emit_split(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    helper: str
+) -> (ir.Value | None) {
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 2
+        or any(k not in ("sep", "maxsplit") for k in kwargs)
+        or (args and "sep" in kwargs)
+        or (len(args) == 2 and "maxsplit" in kwargs) {
         return None;
     }
+    p = ctx.pass_ref;
+    named: dict[str, ir.Value] = {};
+    for (key, expr) in kwargs.items() {
+        value = p._codegen_expr(expr);
+        if value is None {
+            return None;
+        }
+        named[key] = value;
+    }
+    sep_arg: (ir.Value | None) = named.get("sep", args[0] if args else None);
+    max_arg: (ir.Value | None) = named.get(
+        "maxsplit", args[1] if len(args) == 2 else None
+    );
     i64 = ir.IntType(64);
     sep = target;
     has_sep: ir.Value = ir.Constant(ir.IntType(1), 0);
-    if args {
-        given = self._optional_bytes(ctx, args[0], target);
+    if sep_arg is not None {
+        given = self._optional_bytes(ctx, sep_arg, target);
         if given is None {
             return None;
         }
         (sep, has_sep) = given;
     }
     maxsplit: ir.Value = ir.Constant(i64, -1);
-    if len(args) == 2 {
-        if not isinstance(args[1].type, ir.IntType) {
+    if max_arg is not None {
+        if not isinstance(max_arg.type, ir.IntType) {
             return None;
         }
-        maxsplit = args[1];
+        maxsplit = max_arg;
     }
-    return self._kernel_call(ctx, "jac_bytes_split", [target, sep, has_sep, maxsplit]);
+    result = self._kernel_call(ctx, helper, [target, sep, has_sep, maxsplit]);
+    if "sep" in kwargs and sep_arg is not None {
+        p._release_owned_args([sep_arg], op="bytes_split_sep");
+    }
+    return result;
 }
 
 impl NativeBytesEmitter.emit_rsplit(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_split(ctx, target, args, "jac_bytes_rsplit");
 }
 
 impl NativeBytesEmitter.emit_splitlines(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "keepends" for k in kwargs)
+        or (args and "keepends" in kwargs) {
+        return None;
+    }
+    keepends: ir.Value = args[0] if args else ir.Constant(ir.IntType(1), 0);
+    if "keepends" in kwargs {
+        given = ctx.pass_ref._codegen_expr(kwargs["keepends"]);
+        if given is None {
+            return None;
+        }
+        keepends = given;
+    }
+    return self._kernel_call(ctx, "jac_bytes_splitlines", [target, keepends]);
 }
 
 impl NativeBytesEmitter.emit_join(
@@ -2504,19 +2564,32 @@ impl NativeBytesEmitter.emit_join(
 impl NativeBytesEmitter.emit_partition(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_partition", [target, args[0], ir.Constant(ir.IntType(1), 0)]
+    );
 }
 
 impl NativeBytesEmitter.emit_rpartition(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or args[0].type != target.type {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_partition", [target, args[0], ir.Constant(ir.IntType(1), 1)]
+    );
 }
 
 impl NativeBytesEmitter.emit_capitalize(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_capitalize", [target]);
 }
 
 impl NativeBytesEmitter.emit_lower(
@@ -2540,103 +2613,203 @@ impl NativeBytesEmitter.emit_upper(
 impl NativeBytesEmitter.emit_title(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_title", [target]);
 }
 
 impl NativeBytesEmitter.emit_swapcase(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if args {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_swapcase", [target]);
+}
+
+impl NativeBytesEmitter._emit_check(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    kind: int
+) -> (ir.Value | None) {
+    if args {
+        return None;
+    }
+    return self._kernel_call(
+        ctx, "jac_bytes_check", [target, ir.Constant(ir.IntType(64), kind)]
+    );
 }
 
 impl NativeBytesEmitter.emit_isalnum(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 0);
 }
 
 impl NativeBytesEmitter.emit_isalpha(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 1);
 }
 
 impl NativeBytesEmitter.emit_isascii(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 4);
 }
 
 impl NativeBytesEmitter.emit_isdigit(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 2);
 }
 
 impl NativeBytesEmitter.emit_islower(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 5);
 }
 
 impl NativeBytesEmitter.emit_isspace(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 3);
 }
 
 impl NativeBytesEmitter.emit_istitle(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 7);
 }
 
 impl NativeBytesEmitter.emit_isupper(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_check(ctx, target, args, 6);
+}
+
+impl NativeBytesEmitter._emit_pad(
+    self: NativeBytesEmitter,
+    ctx: NativeEmitCtx,
+    target: ir.Value,
+    args: list[ir.Value],
+    which: int
+) -> (ir.Value | None) {
+    if not args or len(args) > 2 or not isinstance(args[0].type, ir.IntType) {
+        return None;
+    }
+    fill = target;
+    has_fill: ir.Value = ir.Constant(ir.IntType(1), 0);
+    if len(args) == 2 {
+        if args[1].type != target.type {
+            return None;
+        }
+        fill = args[1];
+        has_fill = ir.Constant(ir.IntType(1), 1);
+    }
+    return self._kernel_call(
+        ctx,
+        "jac_bytes_pad",
+        [target, args[0], fill, has_fill, ir.Constant(ir.IntType(64), which)]
+    );
 }
 
 impl NativeBytesEmitter.emit_center(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 2);
 }
 
 impl NativeBytesEmitter.emit_ljust(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 0);
 }
 
 impl NativeBytesEmitter.emit_rjust(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    return self._emit_pad(ctx, target, args, 1);
 }
 
 impl NativeBytesEmitter.emit_zfill(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 1 or not isinstance(args[0].type, ir.IntType) {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_zfill", [target, args[0]]);
 }
 
 impl NativeBytesEmitter.emit_expandtabs(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if len(args) > 1
+        or any(k != "tabsize" for k in kwargs)
+        or (args and "tabsize" in kwargs) {
+        return None;
+    }
+    tabsize: ir.Value = args[0] if args else ir.Constant(ir.IntType(64), 8);
+    if "tabsize" in kwargs {
+        given = ctx.pass_ref._codegen_expr(kwargs["tabsize"]);
+        if given is None {
+            return None;
+        }
+        tabsize = given;
+    }
+    if not isinstance(tabsize.type, ir.IntType) {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_expandtabs", [target, tabsize]);
 }
 
 impl NativeBytesEmitter.emit_translate(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, target: ir.Value, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    kwargs = ctx?.call_kwargs or {};
+    if not args
+        or len(args) > 2
+        or any(k != "delete" for k in kwargs)
+        or (len(args) == 2 and "delete" in kwargs) {
+        return None;
+    }
+    given = self._optional_bytes(ctx, args[0], target);
+    if given is None {
+        return None;
+    }
+    (table, has_table) = given;
+    delete: ir.Value = target;
+    has_delete: ir.Value = ir.Constant(ir.IntType(1), 0);
+    if len(args) == 2 or "delete" in kwargs {
+        chosen = args[1]
+            if len(args) == 2
+            else ctx.pass_ref._codegen_expr(kwargs["delete"]);
+        if chosen is None or chosen.type != target.type {
+            return None;
+        }
+        delete = chosen;
+        has_delete = ir.Constant(ir.IntType(1), 1);
+    }
+    result = self._kernel_call(
+        ctx, "jac_bytes_translate", [target, table, has_table, delete, has_delete]
+    );
+    if "delete" in kwargs {
+        ctx.pass_ref._release_owned_args([delete], op="bytes_translate_delete");
+    }
+    return result;
 }
 
 impl NativeBytesEmitter.emit_maketrans(
     self: NativeBytesEmitter, ctx: NativeEmitCtx, args: list[ir.Value]
 ) -> (ir.Value | None) {
-    return None;
+    if len(args) != 2 {
+        return None;
+    }
+    return self._kernel_call(ctx, "jac_bytes_maketrans", [args[0], args[1]]);
 }
 
 impl NativeListEmitter.emit_append(
@@ -6046,13 +6219,53 @@ impl NativeBuiltinEmitter.emit_int(
     if p._is_jacval_ty(arg_val.type) {
         return self._int_from_boxed(ctx, arg_val);
     }
+    decoded: (ir.Value | None) = None;
+    held: (ir.Value | None) = None;
+    held_ty: ir.Type = ir.IntType(64);
+    if p._is_bytes_type(arg_val.type) {
+        decoded = p._emit_bytes_decode(arg_val, [], {}, None);
+        if decoded is None {
+            return None;
+        }
+        arg_val = decoded;
+        if p._is_owned(decoded) {
+            held = self._hold_until_unwind(p, b, decoded);
+            held_ty = decoded.type;
+        }
+    }
     base: (ir.Value | None) = None;
     if len(args) >= 2 and isinstance(args[1].type, ir.IntType) {
         base = b.trunc(args[1], ir.IntType(32), name="int.base")
             if args[1].type.width > 32
             else args[1];
     }
-    return self._int_from_c_string(ctx, arg_val, base);
+    parsed = self._int_from_c_string(ctx, arg_val, base);
+    if decoded is not None {
+        p._release_owned_args([decoded], op="int_bytes");
+    }
+    if held is not None {
+        b.store(ir.Constant(held_ty, None), held);
+    }
+    return parsed;
+}
+
+impl NativeBuiltinEmitter._hold_until_unwind(
+    self: NativeBuiltinEmitter, p: any, b: ir.IRBuilder, value: ir.Value
+) -> ir.Value {
+    func = b.function;
+    entry_block = func.entry_basic_block;
+    cur_block = b.block;
+    if entry_block.instructions {
+        b.position_before(entry_block.instructions[0]);
+    } else {
+        b.position_at_start(entry_block);
+    }
+    slot = b.alloca(value.type, name="int.bytes.held");
+    b.store(ir.Constant(value.type, None), slot);
+    b.position_at_end(cur_block);
+    p.local_vars[f"int.bytes.{id(slot)}"] = slot;
+    b.store(value, slot);
+    return slot;
 }
 
 impl NativeBuiltinEmitter._int_from_c_string(

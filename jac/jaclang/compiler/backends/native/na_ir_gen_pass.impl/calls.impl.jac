@@ -1414,12 +1414,16 @@ impl NaIRGenPass._native_module_call_target(
         return (module_name, member_name);
     }
     if isinstance(nd.target, uni.Name) and nd.target.sym is not None {
-        import from jaclang.compiler.frontend.codeinfo { NATIVE_STDLIB_EXTENSIONS }
+        import from jaclang.compiler.frontend.codeinfo {
+            NATIVE_STDLIB_EXTENSIONS,
+            bundled_stdlib_module_of
+        }
         scope = nd.target.sym.parent_tab;
-        if isinstance(scope, uni.Module)
-            and scope.stub_only
-            and scope.name in NATIVE_STDLIB_EXTENSIONS {
-            return (scope.name, nd.target.sym.name);
+        if isinstance(scope, uni.Module) and scope.stub_only {
+            stub_module = bundled_stdlib_module_of(scope.loc.mod_path);
+            if stub_module is not None and stub_module in NATIVE_STDLIB_EXTENSIONS {
+                return (stub_module, nd.target.sym.name);
+            }
         }
     }
     trailer = nd.target;
@@ -1910,7 +1914,9 @@ impl NaIRGenPass._codegen_call(nd: uni.FuncCall) -> (ir.Value | None) {
         return self._emit_copy_call(_copy_kind, nd);
     }
 
-    _class_bound = self._class_value_ctor_bound(nd.target);
+    _class_bound = self._class_value_ctor_bound(
+        nd.target, direct=self._has_kw_spread(nd)
+    );
     if _class_bound is not None and isinstance(nd.target, uni.Expr) {
         return self._codegen_class_value_call(
             nd, nd.target, list(nd.params or []), _class_bound
@@ -1965,7 +1971,7 @@ impl NaIRGenPass._codegen_call(nd: uni.FuncCall) -> (ir.Value | None) {
     }
 
     if _call_kind != "method" and func_name not in self.local_vars {
-        _ec_name = self._enum_ctor_target(nd);
+        _ec_name = self._enum_class_target(nd.target);
         if _ec_name is not None {
             return self._codegen_enum_ctor(nd, _ec_name);
         }
@@ -2117,7 +2123,15 @@ impl NaIRGenPass._codegen_call(nd: uni.FuncCall) -> (ir.Value | None) {
                 if arg_val is not None {
                     _len_result: (ir.Value | None) = None;
 
-                    if self._str_desc_ty is not None
+                    _len_tup = self._tuple_struct_of_value(arg_val);
+                    if _len_tup is not None and _len_tup in self.tuple_types.values() {
+                        _len_result = ir.Constant(
+                            ir.IntType(64), len(_len_tup.members())
+                        );
+                    }
+
+                    if _len_result is None
+                        and self._str_desc_ty is not None
                         and arg_val.type == self._str_desc_ty {
                         _dlen = self.builder.extract_value(
                             arg_val,
@@ -4231,11 +4245,22 @@ impl NaIRGenPass._str_dict_helpers_of(value: ir.Value) -> (dict[str, any] | None
     return None;
 }
 
+impl NaIRGenPass._kw_spread_fail(
+    is_error: ir.Value, msg: str, deferred: (list[tuple[ir.Value, str]] | None)
+) -> None {
+    if deferred is None {
+        self._emit_runtime_raise(is_error, "TypeError", msg);
+    } else {
+        deferred.append((is_error, msg));
+    }
+}
+
 impl NaIRGenPass._bind_kw_spread(
     spread: ir.Value,
     helpers: dict[str, any],
     bind_records: list[dict[str, any]],
-    loc: str
+    loc: str,
+    deferred: (list[tuple[ir.Value, str]] | None) = None
 ) -> ir.Value {
     i64 = ir.IntType(64);
     matched: ir.Value = ir.Constant(i64, 0);
@@ -4249,7 +4274,7 @@ impl NaIRGenPass._bind_kw_spread(
             matched, self.builder.zext(present, i64), name="kwbind.matched"
         );
         if rec["alloca"] is None {
-            self._emit_runtime_raise(present, "TypeError", rec["dup_msg"]);
+            self._kw_spread_fail(present, rec["dup_msg"], deferred);
             continue;
         }
         _want = rec["erased_want"];
@@ -4261,20 +4286,20 @@ impl NaIRGenPass._bind_kw_spread(
             else rec["slot_type"];
         if not (_box and _want is None)
             and not self._kw_spread_value_fits(helpers["val_type"], _fit_type) {
-            self._emit_runtime_raise(
+            self._kw_spread_fail(
                 present,
-                "TypeError",
                 f"argument '{rec[
                     'name'
-                ]}' cannot take a value of the unpacked mapping's type"
+                ]}' cannot take a value of the unpacked mapping's type",
+                deferred
             );
             continue;
         }
         bound = self.builder.load(rec["flag"], name="kwbind.flag");
-        self._emit_runtime_raise(
+        self._kw_spread_fail(
             self.builder.and_(present, bound, name="kwbind.dup"),
-            "TypeError",
-            rec["dup_msg"]
+            rec["dup_msg"],
+            deferred
         );
         take = self.builder.and_(
             present, self.builder.not_(bound, name="kwbind.unset"), name="kwbind.do"

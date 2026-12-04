@@ -68,7 +68,8 @@ obj AnchorRow {
         src_type: str = '',
         dst_type: str = '',
         ancestry: list[str] = [],
-        version: int = 0;
+        version: int = 0,
+        expect_existing: bool = False;
 }
 
 
@@ -99,6 +100,7 @@ obj Store {
     def in_txn -> bool abst;
     def txn_isolation -> (TxnIsolation | None) abst;
     def txn_serial -> int;
+    def park_idle -> None;
     def load_full(ids: list[UUID]) -> dict[UUID, AnchorRow] abst;
     def adjacency(
         node_id: UUID, after: (tuple[int, UUID] | None), limit: int
@@ -122,6 +124,8 @@ obj Store {
     def kv_acquire_lease(key: str, ttl_seconds: int, owner: str) -> bool abst;
     def kv_release_lease(key: str, owner: str) -> bool abst;
     def kv_claim_tick(key: str, tick: int) -> bool abst;
+    def kv_put_record(key: str, value: str) -> None abst;
+    def kv_get_record(key: str) -> (str | None) abst;
     def quarantine(
         missing_id: UUID, referrer_id: (UUID | None), kind: str
     ) -> None abst;
@@ -162,6 +166,7 @@ obj PgStore(Store) {
     def server_version -> int;
     def ensure_schema(promotions: dict[str, list[str]]) -> None;
     def ensure_schema_once(promotions: dict[str, list[str]]) -> None;
+    def apply_ddl(statements: list[str]) -> None;
     def _warn_lock_headroom -> None;
     def reset_data -> None;
     def takeover -> int;
@@ -171,12 +176,16 @@ obj PgStore(Store) {
     def in_txn -> bool;
     def txn_isolation -> (TxnIsolation | None);
     def txn_serial -> int;
+    def park_idle -> None;
     def load_full(ids: list[UUID]) -> dict[UUID, AnchorRow];
     def adjacency(
         node_id: UUID, after: (tuple[int, UUID] | None), limit: int
     ) -> list[tuple[int, UUID]];
 
     def upsert(rows_in: list[AnchorRow]) -> None;
+    def _anchor_values(batch: list[AnchorRow]) -> tuple[str, dict[str, any]];
+    def _insert_anchors(batch: list[AnchorRow]) -> list[any];
+    def _update_anchors(batch: list[AnchorRow]) -> list[any];
     def retype_edges(ids: list[UUID]) -> None;
     def delete(ids: list[UUID]) -> None;
     def existing(ids: list[UUID]) -> set[UUID];
@@ -194,6 +203,8 @@ obj PgStore(Store) {
     def kv_acquire_lease(key: str, ttl_seconds: int, owner: str) -> bool;
     def kv_release_lease(key: str, owner: str) -> bool;
     def kv_claim_tick(key: str, tick: int) -> bool;
+    def kv_put_record(key: str, value: str) -> None;
+    def kv_get_record(key: str) -> (str | None);
     def quarantine(missing_id: UUID, referrer_id: (UUID | None), kind: str) -> None;
     def notify(channel: str, payload: str) -> None;
     def listen(channel: str, callback: any) -> None;

@@ -797,6 +797,18 @@ impl NaIRGenPass._codegen_binary(nd: uni.BinaryExpr) -> (ir.Value | None) {
     if left is None or right is None {
         return None;
     }
+    if op in (Tok.PLUS, Tok.STAR_MUL)
+        and nd.type is not None
+        and (
+            self._tuple_struct_of_value(left) is not None
+            or self._tuple_struct_of_value(right) is not None
+        ) {
+        _tseq_ty = self._lower_type(nd.type);
+        if _tseq_ty is not None {
+            left = self._tuple_seq_coerce(left, _tseq_ty) or left;
+            right = self._tuple_seq_coerce(right, _tseq_ty) or right;
+        }
+    }
     result: (ir.Value | None);
     _unsigned = self._is_unsigned_node(nd) or self._is_unsigned_node(nd.left);
     if op == Tok.STAR_POW {
@@ -1787,7 +1799,8 @@ impl NaIRGenPass._codegen_compare_link(
         right,
         is_float,
         unsigned=_cmp_unsigned,
-        key_ret=self._cmp_static_type(left_node, right_node)
+        key_ret=self._cmp_static_type(left_node, right_node),
+        tuple_elems=self._tuple_shared_elem_types(left_node, right_node)
     );
     if release_operands {
         self._release_owned_operands(_cmp_left_orig, _cmp_right_orig, op="cmp_op");
@@ -3220,6 +3233,10 @@ impl NaIRGenPass._codegen_plain_trailer(nd: uni.AtomTrailer) -> (ir.Value | None
     }
 
     if not nd.is_attr and isinstance(nd.right, uni.IndexSlice) and nd.right.slices {
+        _sub_enum = self._enum_class_target(nd.target);
+        if _sub_enum is not None {
+            return self._codegen_enum_subscript(nd, _sub_enum);
+        }
         target_name = self._get_name(nd.target);
 
         _idx_list_spec = self._list_spec_of(nd.target)

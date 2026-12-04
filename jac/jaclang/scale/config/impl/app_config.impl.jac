@@ -11,7 +11,3 @@ impl deployed_tree(entry_path: str) -> tuple[str, str] {
         return (folder, os.path.basename(entry_path));
     }
 }
-
-impl AppConfig.get_code_path -> Path {
-    return Path(self.code_folder);
-}

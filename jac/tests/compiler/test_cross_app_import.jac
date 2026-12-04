@@ -186,6 +186,18 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         );
     }
     relayed = re.findall(r'__jacCallFunction\("relay",[^\n]+', js);
+    fed = [
+        c
+        for c in relayed
+        if '"app": "feed"' in c
+    ];
+    assert len(fed) == 2
+        and js.count('Item.__from_wire(await __jacCallFunction("relay"') == 2 , js;
+    relayed = [
+        c
+        for c in relayed
+        if c not in fed
+    ];
     assert len(relayed) >= 2 , js;
     assert '__jacCallFunction("relay_alias"' not in js , (
         "the entry's alias is a local name; the endpoint is the declared one"
@@ -222,6 +234,9 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         "bridged names never become runtime imports of the provider entry; got "
         + str(mod.gen.client_manifest.runtime_imports)
     );
+    # One client name can't route to two server functions (#10756).
+    (clash, _) = compile_fixture(fixture("web", "bad_name_clash.jac"));
+    assert codes(clash).count("E2036") == 2 , str(clash.errors_had);
 }
 
 test "NATIVE_BIND wins for a client import recorded as a client-native edge" {
@@ -262,6 +277,84 @@ test "missing await on a SERVICE_BRIDGE stub is E1042" {
     assert "E1042" in found , (
         f"expected E1042, got {[str(e) for e in prog.errors_had]}"
     );
+}
+
+"""Write a notes project (a web app plus `notes/store.jac`) with this jac.toml
+and `notes/helper.jac`, and compile the helper."""
+def _compile_notes_helper(
+    tmp: str, toml: str, helper: str
+) -> tuple[JacProgram, uni.Module] {
+    import from pathlib { Path }
+    import from jaclang.compiler.driver.compile_options { CompileOptions }
+    base = Path(tmp);
+    (base / "jac.toml").write_text(toml);
+    (base / "main.jac").write_text(
+        "def:pub app -> JsxElement {\n    return <div>notes</div>;\n}\n"
+    );
+    (base / "notes").mkdir();
+    (base / "notes" / "store.jac").write_text(
+        "node Note {\n    has title: str;\n}\n\n"
+            + "def:pub list_notes -> list[str] {\n"
+            + "    return [n.title for n in [root --> [?:Note]]];\n}\n"
+    );
+    (base / "notes" / "helper.jac").write_text(helper);
+    prog = JacProgram();
+    mod = prog.compile(
+        str(base / "notes" / "helper.jac"),
+        options=CompileOptions(no_cgen=True, skip_native_engine=True)
+    );
+    return (prog, mod);
+}
+
+test "two aliases of one server function are typed by their own import's placement" {
+    import tempfile;
+    with tempfile.TemporaryDirectory(prefix="jac-alias-bridge-") as tmp {
+        (prog, _) = _compile_notes_helper(
+            tmp,
+            '[project]\nname = "notes"\nkind = "web-app"\nentry-point = "main"\n\n'
+                + '[placement.pins]\n"notes.helper.count_notes" = "client"\n',
+            "import from .store { list_notes as client_list }\n"
+                + "import from .store { list_notes as server_list }\n\n"
+                + "def count_notes -> int {\n    return len(client_list());\n}\n\n"
+                + "def:pub note_total -> int {\n    return len(server_list());\n}\n"
+        );
+        lines = sorted(
+            [
+                e.loc.first_line
+                for e in prog.errors_had
+                if "Coroutine" in str(e)
+            ]
+        );
+        assert lines == [5] , (
+            "only the client alias is an RPC stub; the server alias of the same "
+            + f"function returns its value: {[str(e) for e in prog.errors_had]}"
+        );
+    }
+}
+
+test "a cross-app import shared by a client pin and server code stays a service bridge" {
+    import tempfile;
+    with tempfile.TemporaryDirectory(prefix="jac-shared-bridge-") as tmp {
+        (_, mod) = _compile_notes_helper(
+            tmp,
+            '[project]\nname = "notes"\ndefault-app = "notes"\n\n'
+                + '[placement.pins]\n"notes.helper.count_notes" = "client"\n\n'
+                + '[apps.notes]\nkind = "web-app"\nentry-point = "main"\n\n'
+                + '[apps.store]\nkind = "service"\nentry-point = "notes.store"\n'
+                + 'route = "/store"\n',
+            "import from .store { list_notes }\n\n"
+                + "def count_notes -> None {\n    list_notes();\n}\n\n"
+                + "def:pub refresh -> None {\n    list_notes();\n}\n"
+        );
+        imp = import_of(mod, "store");
+        assert import_crosses_apps(imp) , "the fixture must exercise a cross-app import";
+        assert str(imp.code_context) == "server" and not imp.codespace_dual , (
+            "server code calls the import through its service, so it stays server-placed"
+        );
+        assert classify_cross_app_import(imp, None) == CrossAppKind.SERVICE_BRIDGE , (
+            "the server call must go through the owning service's stub"
+        );
+    }
 }
 
 test "a generator-returning SERVICE_BRIDGE stub is a coroutine until awaited" {

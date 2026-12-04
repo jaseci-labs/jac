@@ -50,7 +50,7 @@ impl EsastGenPass._exit_name_impl(nd: uni.Name) -> None {
         return;
     }
     name_map = {'None': 'null', 'True': 'true', 'False': 'false', 'self': 'this'};
-    name = name_map.get(nd.sym_name, nd.sym_name);
+    name = name_map.get(nd.sym_name, self._import_js_name(nd));
     identifier = self.sync_loc(es.Identifier(name=name), jac_node=nd);
     nd.gen.es_ast = identifier;
 }
@@ -378,8 +378,6 @@ impl EsastGenPass.exit_bool with uni.Bool exit {
     here.gen.es_ast = bool_lit;
 }
 
-impl EsastGenPass.exit_inner_compr with uni.InnerCompr exit {}
-
 impl EsastGenPass.exit_list_compr with uni.ListCompr exit {
     if here.__class__ is not uni.ListCompr {
         return;
@@ -587,8 +585,6 @@ impl EsastGenPass._compr_param(
 
     return self.sync_loc(es.Identifier(name='x'), jac_node=jac_node);
 }
-
-impl EsastGenPass.exit_k_v_pair with uni.KVPair exit {}
 
 impl EsastGenPass.exit_dict_val with uni.DictVal exit {
     properties: list[(es.Property | es.SpreadElement)] = [];

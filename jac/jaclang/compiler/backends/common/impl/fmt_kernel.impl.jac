@@ -593,6 +593,36 @@ impl jac_int_parse(text: str, base: int) -> int {
     return -value if neg else value;
 }
 
+impl jac_bytes_maketrans(src: bytes, dst: bytes) -> bytes {
+    if len(src) != len(dst) {
+        raise ValueError("maketrans arguments must have same length");
+    }
+    table = bytearray(256);
+    for i in range(256) {
+        table[i] = i;
+    }
+    for i in range(len(src)) {
+        table[src[i]] = dst[i];
+    }
+    return bytes(table);
+}
+
+impl jac_bytes_translate(
+    data: bytes, table: bytes, has_table: bool, delete: bytes, has_delete: bool
+) -> bytes {
+    if has_table and len(table) != 256 {
+        raise ValueError("translation table must be 256 characters long");
+    }
+    out = bytearray();
+    for v in data {
+        if has_delete and v in delete {
+            continue;
+        }
+        out.append(table[v] if has_table else v);
+    }
+    return bytes(out);
+}
+
 impl jac_bytes_hex(data: bytes) -> str {
     digits = "0123456789abcdef";
     out = "";
@@ -601,6 +631,27 @@ impl jac_bytes_hex(data: bytes) -> str {
         out += digits[v % 16];
     }
     return out;
+}
+
+impl jac_bytes_expandtabs(data: bytes, tabsize: int) -> bytes {
+    if tabsize < -2147483648 or tabsize > 2147483647 {
+        raise OverflowError("Python int too large to convert to C int");
+    }
+    out = bytearray();
+    col = 0;
+    for v in data {
+        if v == 9 {
+            if tabsize > 0 {
+                spaces = tabsize - col % tabsize;
+                out.extend(b" " * spaces);
+                col += spaces;
+            }
+        } else {
+            out.append(v);
+            col = 0 if v == 10 or v == 13 else col + 1;
+        }
+    }
+    return bytes(out);
 }
 
 impl jac_bytes_fromhex(text: str) -> bytes {
@@ -631,8 +682,97 @@ impl jac_bytes_fromhex(text: str) -> bytes {
     return bytes(out);
 }
 
+impl jac_bytes_pad(
+    data: bytes, width: int, fill: bytes, has_fill: bool, which: int
+) -> bytes {
+    if has_fill and len(fill) != 1 {
+        raise TypeError(
+            ["ljust", "rjust", "center"][which]
+                + "(): argument 2 must be a byte string of length 1, not a bytes object of length "
+                + str(len(fill))
+        );
+    }
+    if width <= len(data) {
+        return data;
+    }
+    pad = width - len(data);
+    byte = fill if has_fill else b" ";
+    left = 0;
+    if which == 1 {
+        left = pad;
+    } elif which == 2 {
+        left = pad // 2 + (pad & width & 1);
+    }
+    out = bytearray();
+    out.extend(byte * left);
+    out.extend(data);
+    out.extend(byte * (pad - left));
+    return bytes(out);
+}
+
+impl jac_bytes_zfill(data: bytes, width: int) -> bytes {
+    if width <= len(data) {
+        return data;
+    }
+    pad = width - len(data);
+    out = bytearray();
+    start = 0;
+    if len(data) > 0 and (data[0] == 43 or data[0] == 45) {
+        out.append(data[0]);
+        start = 1;
+    }
+    out.extend(b"0" * pad);
+    out.extend(data[start:]);
+    return bytes(out);
+}
+
 impl _jac_bytes_is_space(v: int) -> bool {
     return v == 32 or (v >= 9 and v <= 13);
+}
+
+impl _jac_bytes_in_class(v: int, kind: int) -> bool {
+    lower = v >= 97 and v <= 122;
+    upper = v >= 65 and v <= 90;
+    digit = v >= 48 and v <= 57;
+    if kind == 0 {
+        return lower or upper or digit;
+    }
+    if kind == 1 {
+        return lower or upper;
+    }
+    if kind == 2 {
+        return digit;
+    }
+    if kind == 3 {
+        return _jac_bytes_is_space(v);
+    }
+    return v < 128;
+}
+
+impl jac_bytes_check(data: bytes, kind: int) -> bool {
+    if kind < 5 {
+        for v in data {
+            if not _jac_bytes_in_class(v, kind) {
+                return False;
+            }
+        }
+        return len(data) > 0 or kind == 4;
+    }
+    cased = False;
+    prev_cased = False;
+    for v in data {
+        lower = v >= 97 and v <= 122;
+        upper = v >= 65 and v <= 90;
+        if (kind == 5 and upper) or (kind == 6 and lower) {
+            return False;
+        }
+        if kind == 7 and ((upper and prev_cased) or (lower and not prev_cased)) {
+            return False;
+        }
+        cased = cased or lower or upper;
+        prev_cased = lower or upper;
+    }
+    return cased;
 }
 
 impl jac_bytes_upper(data: bytes) -> bytes {
@@ -647,6 +787,44 @@ impl jac_bytes_lower(data: bytes) -> bytes {
     out = bytearray();
     for v in data {
         out.append(v + 32 if v >= 65 and v <= 90 else v);
+    }
+    return bytes(out);
+}
+
+impl jac_bytes_capitalize(data: bytes) -> bytes {
+    out = bytearray(jac_bytes_upper(data[:1]));
+    out.extend(jac_bytes_lower(data[1:]));
+    return bytes(out);
+}
+
+impl jac_bytes_title(data: bytes) -> bytes {
+    out = bytearray();
+    prev_cased = False;
+    for v in data {
+        if v >= 97 and v <= 122 {
+            out.append(v if prev_cased else v - 32);
+            prev_cased = True;
+        } elif v >= 65 and v <= 90 {
+            out.append(v + 32 if prev_cased else v);
+            prev_cased = True;
+        } else {
+            out.append(v);
+            prev_cased = False;
+        }
+    }
+    return bytes(out);
+}
+
+impl jac_bytes_swapcase(data: bytes) -> bytes {
+    out = bytearray();
+    for v in data {
+        if v >= 97 and v <= 122 {
+            out.append(v - 32);
+        } elif v >= 65 and v <= 90 {
+            out.append(v + 32);
+        } else {
+            out.append(v);
+        }
     }
     return bytes(out);
 }
@@ -673,6 +851,17 @@ impl jac_bytes_strip(data: bytes, chars: bytes, has_chars: bool, which: int) -> 
         }
     }
     return data[start:end];
+}
+
+impl jac_bytes_remove_affix(data: bytes, affix: bytes, suffix: bool) -> bytes {
+    if suffix {
+        if data.endswith(affix) {
+            return data[:len(data) - len(affix)];
+        }
+    } elif data.startswith(affix) {
+        return data[len(affix):];
+    }
+    return data;
 }
 
 impl _jac_bytes_split_ws(data: bytes, maxsplit: int) -> list[bytes] {
@@ -721,6 +910,46 @@ impl jac_bytes_split(
     return parts;
 }
 
+impl jac_bytes_rsplit(
+    data: bytes, sep: bytes, has_sep: bool, maxsplit: int
+) -> list[bytes] {
+    if has_sep and len(sep) == 0 {
+        raise ValueError("empty separator");
+    }
+    parts: list[bytes] = [];
+    end = len(data);
+    if has_sep {
+        at = data.rfind(sep, 0, end);
+        while at >= 0 and (maxsplit < 0 or len(parts) < maxsplit) {
+            parts.append(data[at + len(sep):end]);
+            end = at;
+            at = data.rfind(sep, 0, end);
+        }
+        parts.append(data[:end]);
+    } else {
+        while end > 0 {
+            while end > 0 and _jac_bytes_is_space(data[end - 1]) {
+                end -= 1;
+            }
+            if end == 0 {
+                break;
+            }
+            if len(parts) == maxsplit {
+                parts.append(data[:end]);
+                break;
+            }
+            start = end;
+            while start > 0 and not _jac_bytes_is_space(data[start - 1]) {
+                start -= 1;
+            }
+            parts.append(data[start:end]);
+            end = start;
+        }
+    }
+    parts.reverse();
+    return parts;
+}
+
 impl jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes {
     out = bytearray();
     done = 0;
@@ -751,6 +980,29 @@ impl jac_bytes_replace(data: bytes, old: bytes, new: bytes, count: int) -> bytes
     return bytes(out);
 }
 
+impl jac_bytes_splitlines(data: bytes, keepends: bool) -> list[bytes] {
+    parts: list[bytes] = [];
+    start = 0;
+    i = 0;
+    while i < len(data) {
+        if data[i] != 10 and data[i] != 13 {
+            i += 1;
+            continue;
+        }
+        eol = i + 1;
+        if data[i] == 13 and eol < len(data) and data[eol] == 10 {
+            eol += 1;
+        }
+        parts.append(data[start:(eol if keepends else i)]);
+        start = eol;
+        i = eol;
+    }
+    if start < len(data) {
+        parts.append(data[start:]);
+    }
+    return parts;
+}
+
 impl jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes {
     out = bytearray();
     first = True;
@@ -762,4 +1014,20 @@ impl jac_bytes_join(sep: bytes, parts: list[bytes]) -> bytes {
         first = False;
     }
     return bytes(out);
+}
+
+impl jac_bytes_partition(
+    data: bytes, sep: bytes, from_right: bool
+) -> tuple[bytes, bytes, bytes] {
+    if len(sep) == 0 {
+        raise ValueError("empty separator");
+    }
+    at = data.rfind(sep) if from_right else data.find(sep);
+    if at < 0 {
+        if from_right {
+            return (b"", b"", data);
+        }
+        return (data, b"", b"");
+    }
+    return (data[:at], sep, data[at + len(sep):]);
 }
