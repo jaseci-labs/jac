@@ -128,10 +128,19 @@ impl module_record(
     if program is None {
         return _record_at(real);
     }
-    actual = program._get_compiler().product_program(real, program);
+    compiler = program._get_compiler();
+    actual = compiler.product_program(real, program);
     with cache_scope(owner_scope_options(actual)) {
-        return _record_at(real);
+        recorded = _record_at(real);
     }
+    if recorded is not None {
+        return recorded;
+    }
+    shipped = compiler._precompiled_jir_data(real);
+    if shipped is None {
+        return None;
+    }
+    return _record_in(shipped[0], shipped[1]);
 }
 
 impl _record_at(real: str) -> (PlacementSummary | None) {
@@ -140,15 +149,18 @@ impl _record_at(real: str) -> (PlacementSummary | None) {
         if not is_module_cache_valid(real, cache_path) {
             return None;
         }
-        data = read_jir(cache_path);
-        raw = read_section_bytes(data, SEC_PLACEMENT);
-        if raw is None {
-            return None;
-        }
-        return summary_from_bytes(raw, path_mapper=read_jir_paths(data).resolve);
+        return _record_in(read_jir(cache_path));
     } except OSError {
         return None;
     }
+}
+
+impl _record_in(data: bytes, base_dir: str = "") -> (PlacementSummary | None) {
+    raw = read_section_bytes(data, SEC_PLACEMENT);
+    if raw is None {
+        return None;
+    }
+    return summary_from_bytes(raw, path_mapper=read_jir_paths(data, base_dir).resolve);
 }
 
 impl _toolchain_rel(source_path: str) -> (str | None) {

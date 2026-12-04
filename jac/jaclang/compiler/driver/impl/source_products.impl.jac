@@ -36,7 +36,17 @@ impl python_text(path: str, program: JacProgram) -> str {
         return Path(path).read_text(encoding='utf-8');
     }
     real = os.path.realpath(path);
-    scope = owner_scope_options(program._get_compiler().product_program(path, program));
+    compiler = program._get_compiler();
+    shipped = compiler._precompiled_jir_data(real);
+    if shipped is not None {
+        bundled = read_section_bytes(shipped[0], SEC_PYSRC);
+        if bundled is not None {
+            return zlib.decompress(bundled).decode('utf-8').replace(
+                f"{PRECOMPILE_SENTINEL}{os.sep}", f"{shipped[1]}{os.sep}"
+            );
+        }
+    }
+    scope = owner_scope_options(compiler.product_program(path, program));
     with cache_scope(scope) {
         cache_path = get_module_cache_path(real);
         if is_module_cache_valid(real, cache_path) {
