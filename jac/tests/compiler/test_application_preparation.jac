@@ -638,17 +638,21 @@ test "failed preparation does not replace the last working revision" {
 test "two served declarations with one name fail the build" {
     import from jaclang.runtime.preparation_lock { BuildFailed }
     get = 'def:pub get -> int { return 1; }\n';
-    for (label, other, clash) in [
-        ('two functions', get, True),
-        ('function and walker', 'walker:pub get {}\n', True),
-        ('private and public', 'def:priv get -> int { return 2; }\n', False),
-        ('different names', 'def:pub get_users -> int { return 2; }\n', False)
+    job = '@schedule(trigger=ScheduleTrigger.STATIC, interval=60)\n' + get;
+    for (label, first, other, clash) in [
+        ('two functions', get, get, True),
+        ('function and walker', get, 'walker:pub get {}\n', True),
+        ('scheduled job and function', job, get, True),
+        ('two scheduled jobs', job, job, False),
+        ('private and public', get, 'def:priv get -> int { return 2; }\n', False),
+        ('different names', get, 'def:pub get_users -> int { return 2; }\n', False)
     ] {
         with tempfile.TemporaryDirectory() as tmp {
             base = Path(tmp);
             path = base / 'main.jac';
+            (base / 'jac.toml').write_text('[project]\nname = "shop"\n');
             path.write_text('import books;\nimport users;\n');
-            (base / 'books.jac').write_text(get);
+            (base / 'books.jac').write_text(first);
             (base / 'users.jac').write_text(other);
             try {
                 prepare_application(str(path), JacProgram(), tmp);

@@ -229,7 +229,9 @@ impl build_manifest(
                 continue;
             }
             if name in surface {
-                clashes.setdefault(name, [surface[name]['src']]).append(rel);
+                if main.app and not (rec.scheduled and surface[name]['scheduled']) {
+                    clashes.setdefault(name, [surface[name]['src']]).append(rel);
+                }
                 continue;
             }
             surface[name] = {** rec.to_dict(), 'src': rel};
