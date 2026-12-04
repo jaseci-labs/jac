@@ -1081,7 +1081,7 @@ test "use-site sems reach the model" {
     assert "Records-office filing code" in records_tools , records_tools;
     assert "Hospital chart number" not in records_tools , records_tools;
 
-    # A use-site field sem reaches the prompt; a sem alone in a branch compiles.
+    # A use-site field sem reaches the prompt; a sem in a sibling block does not apply.
     assert fx.triage_flagged(p, True) == "flagged";
     flagged_prompt = fx.mock.seen_prompts[8];
     assert "name: Legal full name, as on the chart" in flagged_prompt , flagged_prompt;

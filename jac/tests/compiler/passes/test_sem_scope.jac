@@ -7,6 +7,7 @@ receives is pinned in jaclang/byllm/tests/test_mtir_integration.jac.
 """
 
 import os;
+import from pathlib { Path }
 import from tests.support { JAC_ROOT }
 import jaclang;
 import from jaclang.compiler.driver.program { JacProgram }
@@ -157,4 +158,77 @@ test "annex sems: declarative at top level and in archetype impls, scoped in abi
     site_box = param(sites[0], "b").type_info;
     assert field(site_box, "label").semstr == "Customs declaration label";
     assert field(site_box, "weight").semstr == "Weight in kilograms";
+}
+
+glob WARM_SRC: str = """import from jaclang.byllm.lib { MockLLM }
+
+glob mock = MockLLM(outputs=["a", "b"]);
+
+obj Patient {
+    has name: str;
+}
+
+obj Desk {
+    def greet(who: Patient) -> str by mock();
+}
+
+def admit(who: Patient) -> str by mock();
+
+def at_er(d: Desk, p: Patient) -> str {
+    sem Desk.greet.who = "Arrival brought in by ambulance";
+    sem admit.who = "Patient on a stretcher";
+    return d.greet(p) + admit(p);
+}
+
+with entry {
+    at_er(Desk(), Patient(name="Ada"));
+    print(mock.seen_prompts);
+}
+""";
+
+def _warm_artifact(cache_dir: Path, since: float) -> (Path | None) {
+    import from jaclang.compiler.driver.jir { SEC_MTIR, read_section_bytes }
+    for f in cache_dir.rglob("*") {
+        if f.is_file() and f.stat().st_mtime >= since {
+            mtir = read_section_bytes(f.read_bytes(), SEC_MTIR);
+            if mtir is not None and b"warm_sites.Desk.greet@" in mtir {
+                return f;
+            }
+        }
+    }
+    return None;
+}
+
+def _jac_run(src: str) -> str {
+    import subprocess;
+    import from tests.support { jac_command }
+    done = subprocess.run(
+        jac_command("run", src), capture_output=True, text=True, timeout=600
+    );
+    assert done.returncode == 0 , done.stderr[-2000:];
+    return done.stdout;
+}
+
+test "call-site sems survive a warm cache" {
+    # A second process loads the module from the disk cache, so the call-site
+    # entries, including those SemSitePass adds after type checking, must be
+    # in the cached MTIR section and must still be found at call time.
+    import tempfile;
+    import time;
+    tmp = tempfile.mkdtemp();
+    src = os.path.join(tmp, "warm_sites.jac");
+    with open(src, "w") as fh {
+        fh.write(WARM_SRC);
+    }
+    started = time.time() - 1;
+    cold = _jac_run(src);
+    artifact = _warm_artifact(Path(tmp) / ".jac", started);
+    assert artifact is not None , "no cached artifact carries the site entries";
+    written = artifact.stat().st_mtime_ns;
+    warm = _jac_run(src);
+    assert artifact.stat().st_mtime_ns == written , "the second run recompiled";
+    for out in [cold, warm] {
+        assert "Arrival brought in by ambulance" in out , out;
+        assert "Patient on a stretcher" in out , out;
+    }
 }
