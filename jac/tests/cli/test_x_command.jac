@@ -547,8 +547,9 @@ test "run_npm_add --global installs into the jac global npm dir via bun add" {
         os.environ["JAC_GLOBAL_DIR"] = str(gdir);
         with patch(
             "jaclang.client.js_runtime.js_runtime_path", return_value="/fake/bun"
-        ), patch("subprocess.run") as mock_run {
-            mock_run.return_value = MagicMock(returncode=0);
+        ), patch("subprocess.Popen") as mock_run {
+            mock_run.return_value.returncode = 0;
+            mock_run.return_value.communicate.return_value = ("", "");
             rc = npm_cli.run_npm_add(["eslint@9"], False, True);
         }
         assert rc == 0;
@@ -578,8 +579,9 @@ test "run_npm_add --global --dev forwards --dev to bun add" {
         os.environ["JAC_GLOBAL_DIR"] = str(Path(tmp) / "gdir");
         with patch(
             "jaclang.client.js_runtime.js_runtime_path", return_value="/fake/bun"
-        ), patch("subprocess.run") as mock_run {
-            mock_run.return_value = MagicMock(returncode=0);
+        ), patch("subprocess.Popen") as mock_run {
+            mock_run.return_value.returncode = 0;
+            mock_run.return_value.communicate.return_value = ("", "");
             rc = npm_cli.run_npm_add(["typescript"], True, True);
         }
         assert rc == 0;
