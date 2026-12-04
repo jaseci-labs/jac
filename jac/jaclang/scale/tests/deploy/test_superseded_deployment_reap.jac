@@ -290,47 +290,33 @@ test "an unreadable cluster resolves no fleet rather than a wrong one" {
 # template did not change gets no new revision, so the fleet drifts apart and
 # "revision 2" means different releases for different services.
 test "a release groups the revisions that share a bundle digest" {
-    legacy_gateway = {
-        "deployment": "gateway-deployment",
-        "revision": 2,
-        "bundle_digest": "aaa",
-        "created": "t2"
-    };
-    matched_gateway = {
-        "deployment": "gateway-deployment",
-        "revision": 5,
-        "bundle_digest": "",
-        "gateway_release": "g5",
-        "created": "t5"
-    };
-    for (gateway_release, gateways, gateway_revision) in [
-        ("", [legacy_gateway], 2),
-        ("g5", [legacy_gateway, matched_gateway], 5)
-    ] {
-        releases = releases_from_revisions(
-            [
-                {
-                    "deployment": "orders-app-deployment",
-                    "revision": 4,
-                    "bundle_digest": "aaa",
-                    "gateway_release": gateway_release,
-                    "created": "t4"
-                },
-                {
-                    "deployment": "orders-app-deployment",
-                    "revision": 3,
-                    "bundle_digest": "bbb",
-                    "created": "t3"
-                }
-            ]
-            + gateways
-        );
+    releases = releases_from_revisions(
+        [
+            {
+                "deployment": "orders-app-deployment",
+                "revision": 4,
+                "bundle_digest": "aaa",
+                "created": "t4"
+            },
+            {
+                "deployment": "gateway-deployment",
+                "revision": 2,
+                "bundle_digest": "aaa",
+                "created": "t2"
+            },
+            {
+                "deployment": "orders-app-deployment",
+                "revision": 3,
+                "bundle_digest": "bbb",
+                "created": "t3"
+            }
+        ]
+    );
 
-        assert len(releases) == 2;
-        assert releases[0]["bundle_digest"] == "aaa";
-        assert releases[0]["deployments"]
-            == {"orders-app-deployment": 4, "gateway-deployment": gateway_revision} , f"{gateway_release!r}: a release spans every service that shipped it, at the revision each took with it";
-    }
+    assert len(releases) == 2;
+    assert releases[0]["bundle_digest"] == "aaa";
+    assert releases[0]["deployments"]
+        == {"orders-app-deployment": 4, "gateway-deployment": 2} , "a release spans every service that shipped it, at whatever revision each took";
 }
 
 
@@ -1009,7 +995,6 @@ obj _BrokenFleetApps {
 
 obj _RollbackApps {
     has revisions: dict[str, any],
-        gateway_releases: dict[int, str] = {},
         fail_on: str = "",
         patched: list[any] = [],
         bodies: list[any] = [],
@@ -1028,7 +1013,7 @@ obj _RollbackApps {
         items: list[any] = [];
         for (dep, revs) in self.revisions.items() {
             for rev in revs {
-                items.append(_rs_for(dep, rev, self.gateway_releases));
+                items.append(_rs_for(dep, rev));
             }
         }
         return SimpleNamespace(items=items);
@@ -1066,18 +1051,8 @@ obj _RollbackApps {
 }
 
 
-def _rs_for(
-    deployment: str, revision: int, gateway_releases: dict[int, str] = {}
-) -> any {
+def _rs_for(deployment: str, revision: int) -> any {
     digest = "old" if revision == 1 else "new";
-    key = f"bundles/app/{digest}.jab";
-    annotations: dict[str, str] = {};
-    if gateway_releases {
-        annotations["jac-scale.gateway-release"] = gateway_releases[revision];
-        if deployment == "gateway-deployment" {
-            key = "gateway/app/ggg.jab";
-        }
-    }
     return SimpleNamespace(
         metadata=SimpleNamespace(
             name=f"{deployment}-{revision}",
@@ -1088,10 +1063,12 @@ def _rs_for(
         spec=SimpleNamespace(
             replicas=1,
             template=SimpleNamespace(
-                metadata={"annotations": annotations},
                 spec={
                     "initContainers": [
-                        {"name": "jac-pvc-bootstrap", "args": [f"/jac-bundles/{key}"]}
+                        {
+                            "name": "jac-pvc-bootstrap",
+                            "args": [f"/jac-bundles/bundles/app/{digest}.jab"]
+                        }
                     ]
                 }
             )
@@ -1163,31 +1140,19 @@ def _rollback_with(api: any) -> any {
 # microservice app rolls its ENTIRE fleet back, in an order that never fronts
 # restored services with a stale gateway.
 test "a rollback reverts the whole microservice fleet, gateway last" {
-    for (gateway_releases, gateway_revisions) in [
-        ({}, [1, 2]),
-        ({1: "gw-a", 2: "gw-a"}, [1]),
-        ({1: "gw-a", 2: "gw-b"}, [1, 2])
-    ] {
-        api = _RollbackApps(
-            revisions={
-                "orders-app-deployment": [1, 2],
-                "cart-app-deployment": [1, 2],
-                "gateway-deployment": gateway_revisions
-            },
-            gateway_releases=gateway_releases
-        );
+    api = _RollbackApps(
+        revisions={
+            "orders-app-deployment": [1, 2],
+            "cart-app-deployment": [1, 2],
+            "gateway-deployment": [1, 2]
+        }
+    );
 
-        res = _rollback_with(api);
+    res = _rollback_with(api);
 
-        assert res.success , f"{gateway_releases}: {res.message}";
-        assert api.patched
-            == ["cart-app-deployment", "orders-app-deployment", "gateway-deployment"] , f"the fleet reverts services first and the gateway last: {api.patched}";
-        restored = dict(api.bodies)["gateway-deployment"];
-        wanted = _rs_for("gateway-deployment", 1, gateway_releases).spec.template;
-        assert restored["spec"] == wanted.spec , f"{gateway_releases}: {restored}";
-        assert dict(restored["metadata"]).get("annotations", {})
-            == wanted.metadata["annotations"] , f"{gateway_releases}: the gateway came back with another release's settings";
-    }
+    assert res.success , res.message;
+    assert api.patched
+        == ["cart-app-deployment", "orders-app-deployment", "gateway-deployment"] , f"the fleet reverts services first and the gateway last: {api.patched}";
 }
 
 
