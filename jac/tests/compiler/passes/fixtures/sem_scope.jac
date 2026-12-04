@@ -1,0 +1,48 @@
+"""Use-site scoped `sem`: each call to the same `by llm` function sees the `sem`s
+lexically in scope where it is called."""
+
+import from jaclang.byllm.lib { MockLLM }
+
+glob llm = MockLLM(outputs=[]);
+
+obj Person {
+    has name: str,
+        age: int;
+}
+
+sem Person = "A human being";
+sem Person.age = "Age in whole years";
+
+obj Pet {
+    has nick: str;
+
+    sem nick = "Nickname the owner uses";
+}
+
+enum Mood { HAPPY, SAD }
+
+sem Mood = "Emotional state";
+
+def describe(who: Person, mood: Mood, pet: Pet) -> str by llm();
+
+sem describe = "Describe someone";
+sem describe.who = "The person being described";
+
+def clinic(p: Person, m: Mood, pt: Pet) -> str {
+    sem describe.who = "The patient being examined";
+    sem Person.name = "Legal full name";
+    return describe(p, m, pt);
+}
+
+def plain(p: Person, m: Mood, pt: Pet) -> str {
+    return describe(p, m, pt);
+}
+
+def nested(p: Person, m: Mood, pt: Pet, flag: bool) -> str {
+    sem Person.age = "Outer age";
+    if flag {
+        sem Person.age = "Inner age";
+        return describe(p, m, pt);
+    }
+    return describe(p, m, pt);
+}

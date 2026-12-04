@@ -2697,8 +2697,7 @@ graph import {
             TypeForm,
             mk_dict,
             mk_form,
-            mk_list,
-            type_to_str
+            mk_list
         },
     ]
     type runtime.semantic ++> compiler.driver.program | compiler.driver.progstate {
@@ -7730,7 +7729,20 @@ graph import compiler {
             YieldExpr
         },
         passes.scope_walk | tools.lang_tools { UniScopeNode },
-        passes.sem_def_match_pass { Module, SemDef, Symbol, UniScopeNode },
+        passes.sem_def_match_pass {
+            Ability,
+            Archetype,
+            Enum,
+            EventSignature,
+            FuncCall,
+            FuncSignature,
+            ImplDef,
+            Module,
+            SemDef,
+            Symbol,
+            UniNode,
+            UniScopeNode
+        },
         passes.semantic_analysis_pass {
             Ability,
             ArchHas,
@@ -8961,9 +8973,8 @@ graph import compiler {
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._callee_ability_of
             | c_interop.c_abi_callee
-            | passes.ownership_check_pass.OwnershipCheckPass._callee_ability {
-            resolved_callee
-        },
+            | passes.ownership_check_pass.OwnershipCheckPass._callee_ability
+            | passes.sem_def_match_pass { resolved_callee },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_method_call_inner {
             imported_module_name
         },
@@ -11122,6 +11133,12 @@ graph import compiler.passes {
         },
     ]
     scope_walk ++> static_analysis_pass { ScopeWalker }
+    sem_def_match_pass ++> mtir_gen_pass {
+        genai_callee,
+        lexical_sem_defs,
+        resolve_sem_target,
+        sem_site_key
+    }
     type_checker_pass ++> comptime_resolve_pass | declaration_type_pass {
         TypeCheckPass
     }

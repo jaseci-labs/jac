@@ -1,0 +1,128 @@
+"""Use-site scoped `sem` and the semstrings MTIR used to drop.
+
+A `sem` at module level or in an archetype body describes the declaration for every
+use. A `sem` inside a function body applies only to the `by llm` calls it lexically
+encloses (innermost wins) and never changes the declaration. What the model then
+receives is pinned in jaclang/byllm/tests/test_mtir_integration.jac.
+"""
+
+import os;
+import from tests.support { JAC_ROOT }
+import jaclang;
+import from jaclang.compiler.driver.program { JacProgram }
+import from jaclang.runtime.semantic { ClassInfo, EnumInfo, FunctionInfo }
+
+glob FIXTURES = os.path.join(JAC_ROOT, "tests", "compiler", "passes", "fixtures");
+
+def compile_fixture -> dict[str, any] {
+    prog = JacProgram();
+    prog.compile(os.path.join(FIXTURES, "sem_scope.jac"));
+    assert not prog.errors_had , f"Compilation errors: {prog.errors_had}";
+    return prog.mtir_map;
+}
+
+def describe_entries(mtir_map: dict[str, any]) -> dict[str, FunctionInfo] {
+    return {
+        k: v
+        for (k, v) in mtir_map.items()
+        if k.split("@")[0].endswith(".describe")
+    };
+}
+
+def param(info: FunctionInfo, name: str) -> any {
+    for p in info.params {
+        if p.name == name {
+            return p;
+        }
+    }
+    return None;
+}
+
+def field(cls: ClassInfo, name: str) -> any {
+    for f in cls.fields {
+        if f.name == name {
+            return f;
+        }
+    }
+    return None;
+}
+
+test "declaration sems survive into MTIR" {
+    entries = describe_entries(compile_fixture());
+    base = [
+        v
+        for (k, v) in entries.items()
+        if "@" not in k
+    ][0];
+    assert base.semstr == "Describe someone";
+    who = param(base, "who");
+    # A parameter keeps its own sem instead of taking its type's.
+    assert who.semstr == "The person being described";
+    # A class or enum sem is kept when the declaration has no docstring.
+    assert isinstance(who.type_info, ClassInfo);
+    assert who.type_info.semstr == "A human being";
+    mood = param(base, "mood");
+    assert isinstance(mood.type_info, EnumInfo);
+    assert mood.type_info.semstr == "Emotional state";
+    # A `sem` written in an archetype body binds to that archetype's member.
+    pet = param(base, "pet");
+    assert field(pet.type_info, "nick").semstr == "Nickname the owner uses";
+    # Use-site sems never leak into the declaration.
+    assert field(who.type_info, "name").semstr is None;
+    assert field(who.type_info, "age").semstr == "Age in whole years";
+}
+
+test "each call site gets the sems in its lexical scope" {
+    entries = describe_entries(compile_fixture());
+    sites = {
+        k: v
+        for (k, v) in entries.items()
+        if "@" in k
+    };
+    # clinic's call and nested's two calls; plain's call has nothing in scope.
+    assert len(sites) == 3 , list(sites.keys());
+    by_line = {int(k.rsplit(":", 2)[1]): v for (k, v) in sites.items()};
+    lines = sorted(by_line.keys());
+
+    clinic = by_line[lines[0]];
+    assert param(clinic, "who").semstr == "The patient being examined";
+    who_cls = param(clinic, "who").type_info;
+    assert field(who_cls, "name").semstr == "Legal full name";
+    assert field(who_cls, "age").semstr == "Age in whole years";
+    assert clinic.semstr == "Describe someone";
+
+    inner = by_line[lines[1]];
+    outer = by_line[lines[2]];
+    assert field(param(inner, "who").type_info, "age").semstr == "Inner age";
+    assert field(param(outer, "who").type_info, "age").semstr == "Outer age";
+}
+
+test "annex sems: declarative at top level and in archetype impls, scoped in ability impls" {
+    prog = JacProgram();
+    prog.compile(os.path.join(FIXTURES, "sem_scope_annex.jac"));
+    assert not prog.errors_had , f"Compilation errors: {prog.errors_had}";
+    entries: dict[str, any] = {
+        k: v
+        for (k, v) in prog.mtir_map.items()
+        if k.split("@")[0].endswith(".pack")
+    };
+    base = [
+        v
+        for (k, v) in entries.items()
+        if "@" not in k
+    ][0];
+    box = param(base, "b").type_info;
+    assert param(base, "b").semstr == "The box to pack";
+    assert box.semstr == "A shipping box";
+    assert field(box, "label").semstr == "Printed address label";
+    assert field(box, "weight").semstr == "Weight in kilograms";
+    sites = [
+        v
+        for (k, v) in entries.items()
+        if "@" in k
+    ];
+    assert len(sites) == 1 , list(entries.keys());
+    site_box = param(sites[0], "b").type_info;
+    assert field(site_box, "label").semstr == "Customs declaration label";
+    assert field(site_box, "weight").semstr == "Weight in kilograms";
+}

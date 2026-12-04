@@ -45,6 +45,31 @@ Consider context and sarcasm.
 def classify(text: str) -> str by llm;
 ```
 
+### Scoped Semantics at the Call Site
+
+A `sem` at module level, or inside an archetype body, describes its target everywhere it is used. A `sem` written inside a function body applies only to the `by llm` calls that body lexically encloses, so each use of the same function can say what it means in that context:
+
+```jac
+obj Person {
+    has name: str,
+        age: int;
+}
+
+sem Person.age = "Age in whole years";
+
+def describe(who: Person) -> str by llm();
+
+sem describe.who = "The person being described";
+
+def chart_note(p: Person) -> str {
+    sem describe.who = "The patient being examined";
+    sem Person.name = "Legal full name, as on the chart";
+    return describe(p);
+}
+```
+
+Calls from `chart_note` send the patient wording and the extra field description; every other call to `describe` sends the declaration's. The innermost scope wins: a `sem` inside an `if` or loop body overrides one in the enclosing function, for the calls in that block. A scoped `sem` can describe the function, its parameters, the types it takes or returns and their fields, and the tools it is given. It never changes the declaration.
+
 ### Type Validation
 
 byLLM validates that LLM responses match the declared return type. If the LLM returns an invalid type, byLLM will:
