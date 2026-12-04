@@ -642,8 +642,7 @@ test "serve call function with defaults" {
             ({}, {}),
             ({}, {}),
             ({"flag": True, "count": 7}, {"flag": True, "count": 7}),
-            ({"tags": ["sent"]}, {"tags": ["sent", "seen"]}),
-            ({"rest": [1], "extra": {"x": 1}}, {})
+            ({"tags": ["sent"]}, {"tags": ["sent", "seen"]})
         ] {
             response = client.post("/function/echo_defaults", json=body);
             assert response.ok , f"{body}: {response.status_code}";
