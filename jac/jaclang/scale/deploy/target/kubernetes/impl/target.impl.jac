@@ -61,10 +61,7 @@ impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, an
         }
     }
     for release in by_digest.values() {
-        pinned = gateways.get(release.pop("gateway_release"), {});
-        for (name, revision) in pinned.items() {
-            release["deployments"].setdefault(name, revision);
-        }
+        release["deployments"].update(gateways.get(release.pop("gateway_release"), {}));
     }
     return sorted(by_digest.values(), key=_revision_sort_key, reverse=True);
 }

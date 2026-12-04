@@ -290,33 +290,47 @@ test "an unreadable cluster resolves no fleet rather than a wrong one" {
 # template did not change gets no new revision, so the fleet drifts apart and
 # "revision 2" means different releases for different services.
 test "a release groups the revisions that share a bundle digest" {
-    releases = releases_from_revisions(
-        [
-            {
-                "deployment": "orders-app-deployment",
-                "revision": 4,
-                "bundle_digest": "aaa",
-                "created": "t4"
-            },
-            {
-                "deployment": "gateway-deployment",
-                "revision": 2,
-                "bundle_digest": "aaa",
-                "created": "t2"
-            },
-            {
-                "deployment": "orders-app-deployment",
-                "revision": 3,
-                "bundle_digest": "bbb",
-                "created": "t3"
-            }
-        ]
-    );
+    legacy_gateway = {
+        "deployment": "gateway-deployment",
+        "revision": 2,
+        "bundle_digest": "aaa",
+        "created": "t2"
+    };
+    matched_gateway = {
+        "deployment": "gateway-deployment",
+        "revision": 5,
+        "bundle_digest": "",
+        "gateway_release": "g5",
+        "created": "t5"
+    };
+    for (gateway_release, gateways, gateway_revision) in [
+        ("", [legacy_gateway], 2),
+        ("g5", [legacy_gateway, matched_gateway], 5)
+    ] {
+        releases = releases_from_revisions(
+            [
+                {
+                    "deployment": "orders-app-deployment",
+                    "revision": 4,
+                    "bundle_digest": "aaa",
+                    "gateway_release": gateway_release,
+                    "created": "t4"
+                },
+                {
+                    "deployment": "orders-app-deployment",
+                    "revision": 3,
+                    "bundle_digest": "bbb",
+                    "created": "t3"
+                }
+            ]
+            + gateways
+        );
 
-    assert len(releases) == 2;
-    assert releases[0]["bundle_digest"] == "aaa";
-    assert releases[0]["deployments"]
-        == {"orders-app-deployment": 4, "gateway-deployment": 2} , "a release spans every service that shipped it, at whatever revision each took";
+        assert len(releases) == 2;
+        assert releases[0]["bundle_digest"] == "aaa";
+        assert releases[0]["deployments"]
+            == {"orders-app-deployment": 4, "gateway-deployment": gateway_revision} , f"{gateway_release!r}: a release spans every service that shipped it, at the revision each took with it";
+    }
 }
 
 
