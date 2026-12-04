@@ -6,6 +6,9 @@ glob _agent_callbacks: list[Callable[[dict[str, any]], None]] = [],
      logger = logging.getLogger(__name__),
      _current_invocation_id: ContextVar[str | None] = ContextVar(
          'byllm_invocation_id', `default=None
+     ),
+     _current_tool_call_id: ContextVar[str] = ContextVar(
+         'byllm_tool_call_id', `default=""
      );
 
 def:pub register_agent_callback(callback: Callable[[dict[str, any]], None]) -> None;
@@ -13,6 +16,8 @@ def:pub register_agent_callback(callback: Callable[[dict[str, any]], None]) -> N
 def:pub register_llm_call_hook(hook: Callable[[dict[str, any]], None]) -> None;
 
 def:pub unregister_llm_call_hook(hook: Callable[[dict[str, any]], None]) -> None;
+
+def:pub current_tool_call_id -> str;
 
 def _notify_llm_call(mt_run: MTRuntime) -> None;
 

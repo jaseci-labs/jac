@@ -1115,6 +1115,19 @@ obj Calculator {
 }
 ```
 
+### Reading the Tool Call ID
+
+A tool receives only the model's arguments. Inside a tool, `current_tool_call_id()` returns the `call_id` that the `tool_call`, `tool_result` and `tool_timing` [stream events](#streamevent-reference) carry, so the tool's own record of a call can be matched to them. Outside a tool call it returns `""`.
+
+```jac
+import from jaclang.byllm.lib { current_tool_call_id }
+
+def read_file(path: str) -> str {
+    print(f"[{current_tool_call_id()}] reading {path}");
+    return open(path).read();
+}
+```
+
 ### Interrupting the ReAct Loop
 
 Use `on_iteration` to control the loop from outside - stop buttons, token budgets, or doom-loop detection:
