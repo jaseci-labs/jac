@@ -6448,7 +6448,8 @@ graph import compiler {
             W3053,
             W3054,
             W3055,
-            W3056
+            W3056,
+            W3057
         },
         tools.jac_auto_lint_pass.JacAutoLintPass._check_filter_compare_tautology {
             W3040
@@ -6600,7 +6601,7 @@ graph import compiler {
             | driver.program.JacProgram.jac_file_linter
             | passes.placement_pass.settle_native_module
             | placement.placement_solver._native_dep_scan
-            | tools.jac_auto_lint_pass.JacAutoLintPass._base_decl_archetypes
+            | tools.jac_auto_lint_pass.JacAutoLintPass._base_module
             | types.type_evaluator.TypeEvaluator._declared_missing_dependency {
             active_host
         },
@@ -6721,7 +6722,7 @@ graph import compiler {
         passes.variant_agreement_pass.VariantAgreementPass._parse_sibling
             | tests.test_module_exports { parse },
         placement.placement_solver._native_dep_scan
-            | tools.jac_auto_lint_pass.JacAutoLintPass._base_decl_archetypes {
+            | tools.jac_auto_lint_pass.JacAutoLintPass._base_module {
             parse as rd_parse
         },
     ]
@@ -8437,13 +8438,21 @@ graph import compiler {
         frontend.parser.frontend { WovenAnnex, merge_annex_into },
         frontend.parser.frontend.parse_woven { merge_annex_into },
     ]
-    passes.ast_validation_pass ++> driver.pipeline { ASTValidationPass }
+    passes.ast_validation_pass ++> [
+        driver.pipeline { ASTValidationPass },
+        tools.jac_auto_lint_pass.JacAutoLintPass._strip_redundant_imports {
+            import_target
+        },
+    ]
     passes.boundary_analysis_pass ++> driver.pipeline { BoundaryAnalysisPass }
     passes.capability_check_pass ++> [
         backends.native.na_ir_gen_pass.NaIRGenPass._fstring_spec_text {
             static_fstring_spec_text
         },
         driver.pipeline.analysis_passes { PortabilityWarnPass },
+        tools.jac_auto_lint_pass.JacAutoLintPass._strip_redundant_imports {
+            import_bound_name
+        },
     ]
     passes.capability_check_pass --> backends.native.na_ir_gen_pass.NaIRGenPass._process_clib_imports {
         classify_native_import
