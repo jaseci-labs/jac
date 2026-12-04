@@ -46,10 +46,22 @@ test "vendored runtime modules compile in the server codespace unless native by 
 
 test "source products of package-owned modules come from the compiler's own program" {
     import os;
+    import zlib;
     import jaclang;
+    import from unittest.mock { patch }
+    import jaclang.compiler.placement.placement_facts as placement_facts;
+    import from jaclang.compiler.driver.compiler { JacCompiler }
+    import from jaclang.compiler.driver.jir {
+        PRECOMPILE_SENTINEL,
+        SEC_PLACEMENT,
+        SEC_PYSRC,
+        write_precompiled_jir
+    }
     import from jaclang.compiler.driver.program { JacProgram }
-    import from jaclang.compiler.driver.source_products { python_source }
+    import from jaclang.compiler.driver.source_products { python_source, python_text }
     import from jaclang.compiler.frontend.codeinfo { is_compiler_source_path }
+    import from jaclang.compiler.placement.placement { PlacementSummary }
+    import from jaclang.compiler.placement.placement_export { summary_to_bytes }
     path = os.path.join(
         os.path.dirname(os.path.realpath(str(jaclang.__file__))),
         "runtime",
@@ -63,4 +75,25 @@ test "source products of package-owned modules come from the compiler's own prog
     assert os.path.realpath(path) not in program.mod.hub , (
         "the caller's program must not analyze the compiler's own module"
     );
+    shipped_text = f"origin = '{PRECOMPILE_SENTINEL}{os.sep}surface.jac'\n";
+    shipped = write_precompiled_jir(
+        None,
+        extra_sections={
+            SEC_PYSRC: zlib.compress(shipped_text.encode("utf-8")),
+            SEC_PLACEMENT: summary_to_bytes(
+                PlacementSummary(mod_path=path, decided="server")
+            )
+        }
+    );
+    with patch.object(
+        JacCompiler,
+        "_precompiled_jir_data",
+        return_value=(shipped, os.path.dirname(path))
+    ) {
+        assert python_text(path, JacProgram()) == f"origin = '{path}'\n";
+        with patch.object(placement_facts, "_record_at", return_value=None) {
+            recorded = placement_facts.module_record(path, JacProgram());
+        }
+        assert recorded is not None and recorded.decided == "server";
+    }
 }
