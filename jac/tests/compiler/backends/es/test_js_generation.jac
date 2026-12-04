@@ -3025,11 +3025,12 @@ test "unimplemented client statement is a hard error, not a silent drop (#7922)"
 
 test "supported client statements do not trip the completeness guard (#7922)" {
     # Companion to the guard test: a body exercising the ordinary statement
-    # repertoire (assignment, if/else, loops, try/except, return) must not
-    # produce any E5017 -- the guard fires only for genuinely unlowered
-    # statements.
+    # repertoire (assignment, if/else, loops, try/except, return, and a
+    # compile-time `sem`) must not produce any E5017 -- the guard fires only
+    # for genuinely unlowered statements.
     jac_code = (
         "def t_ok(n: int) -> int {\n"
+        "    sem t_ok.n = \"How many numbers to add\";\n"
         "    total = 0;\n"
         "    for i in range(n) {\n"
         "        if i % 2 == 0 { total += i; } else { total += 1; }\n"

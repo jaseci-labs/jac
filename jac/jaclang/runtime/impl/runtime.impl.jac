@@ -1557,7 +1557,40 @@ impl JacLLM.get_mtir(
     args: dict[((int | str), object)],
     call_params: dict[(str, object)]
 ) -> MTRuntime {
-    return MTIR(caller, args, call_params, JacLLM.fetch_mtir(caller)).runtime;
+    site = _sem_site.get();
+    info: (Info | None) = None;
+    if site is not None {
+        _sem_site.set(None);
+        info = JacLLM.fetch_mtir(caller, site);
+    }
+    if info is None {
+        info = JacLLM.fetch_mtir(caller);
+    }
+    return MTIR(caller, args, call_params, info).runtime;
+}
+
+impl JacLLM.sem_site(site: str, func: Callable) -> Callable {
+    async def _await_at_site(pending: Coroutine) -> object {
+        token = _sem_site.set(site);
+        try {
+            return await pending;
+        } finally {
+            _sem_site.reset(token);
+        }
+    }
+    def _at_site(*args: object, **kwargs: object) -> object {
+        token = _sem_site.set(site);
+        try {
+            result = func(*args, **kwargs);
+        } finally {
+            _sem_site.reset(token);
+        }
+        if inspect.iscoroutine(result) {
+            return _await_at_site(result);
+        }
+        return result;
+    }
+    return _at_site;
 }
 
 impl JacLLM.`sem(semstr: str, inner_semstr: dict[(str, str)]) -> Callable {
@@ -1701,7 +1734,7 @@ impl JacLLM.get_mtir_from_map(scope: str) -> (Info | None) {
     raise KeyError(f"MTIR not found for scope {scope}");
 }
 
-impl JacLLM.fetch_mtir(func: Callable) -> (Info | None) {
+impl JacLLM.fetch_mtir(func: Callable, site: (str | None) = None) -> (Info | None) {
     import sys;
     import from pathlib { Path }
     module_name = None;
@@ -1735,6 +1768,9 @@ impl JacLLM.fetch_mtir(func: Callable) -> (Info | None) {
     try {
         qualname = func.__qualname__;
         current_scope = ".".join([module, qualname]);
+        if site {
+            current_scope = f"{current_scope}@{site}";
+        }
         return JacRuntime.get_mtir_from_map(current_scope);
     } except (KeyError, AttributeError) {
         return None;

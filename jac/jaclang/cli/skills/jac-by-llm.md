@@ -167,6 +167,7 @@ def draw_variants(subject: str) -> list[Image] by painter(n=3);
 - `llm` is an **ambient builtin** - the model powering it is configured project-wide in `jac.toml` under `[byllm.model]` (e.g. `default_model = "gpt-4o-mini"`). A module-level `glob llm: Model = Model(...)` is an *optional* per-file override, not a requirement: `by llm()` type-checks and runs with no `glob llm` declared at all.
 - `by llm(...)` REPLACES the body - never write both `{ body }` and `by llm(...)` on the same signature.
 - Use `sem`, NOT docstrings, for every LLM-visible description. Triple-quoted strings inside a body fail with W0060.
+- A `sem` inside a function body is scoped: it applies only to the `by llm` calls that body encloses (innermost wins) and leaves the declaration's `sem` for every other call. Use it to add the context one call site needs.
 - Tools are **function references**, NOT strings: `tools=[word_count]`, never `tools=["word_count"]`. Each tool needs its own `sem` and per-arg `sem` so the LLM knows when to call it.
 - Common `by llm(...)` options: `tools`, `temperature`, `max_tokens`, `max_react_iterations`, `conversation`, `system_prompt`, `stream`, `incl_info` (extra context dict), `on_iteration` (ReAct loop control), `max_output_retries`. `jac check` does **not** validate `by llm` keyword names - a misspelled option surfaces at runtime, not at check time.
 - For fallback/load-balancing across several providers, see `ModelPool` in the byLLM reference; project-wide `temperature`/`max_tokens` defaults live in `jac.toml` under `[byllm.call_params]`.

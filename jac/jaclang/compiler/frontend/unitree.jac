@@ -960,7 +960,7 @@ node ImplDef(ContextAwareNode, CodeBlockStmt, ElementStmt, ArchBlockStmt, AstSym
     def __repr__ -> str;
 }
 
-node SemDef(ElementStmt, AstSymbolNode, UniScopeNode, CodeBlockStmt) {
+node SemDef(ElementStmt, ArchBlockStmt, AstSymbolNode, UniScopeNode, CodeBlockStmt) {
     has target: Sequence[NameAtom] { getter; }
     has value: MultiString { getter; }
 
@@ -1865,7 +1865,8 @@ node YieldExpr(Expr) {
 node FuncCall(Expr) {
     has genai_call: (Expr | None),
         call_kind: (str | None) = None,
-        chunks_recv_type: (str | None) = None;
+        chunks_recv_type: (str | None) = None,
+        sem_site: (str | None) = None;
 
     has callee_decl: (Ability | None) {
         getter;

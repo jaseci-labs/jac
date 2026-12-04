@@ -101,6 +101,7 @@ glob IR_LOADS: list[str] = [
      ANALYSIS_LOADS: list[str] = [
          'jaclang.compiler.field_semantics',
          'jaclang.compiler.passes.type_checker_pass',
+         'jaclang.compiler.passes.mtir_gen_pass',
          'jaclang.compiler.types.type_evaluator',
          'jaclang.compiler.passes.pyast_load_pass',
          'jaclang.compiler.passes.rc_facts_pass',
