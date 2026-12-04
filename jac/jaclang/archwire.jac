@@ -2965,9 +2965,9 @@ graph import {
             read_serve_manifest
         },
         dist.precompile_bytecode._served_client_root
-            | scale.injector.bundle._app_only_member
+            | scale.injector.bundle._app_only_member { SERVE_MANIFEST_REL },
+        dist.precompile_bytecode._served_codespace
             | scale.injector.bundle.require_serve_manifest { SERVE_MANIFEST_REL },
-        dist.precompile_bytecode._served_codespace { SERVE_MANIFEST_REL },
         dist.precompile_bytecode.app_metadata { CLIENT_DIST_REL, NATIVE_DIR_REL },
         dist.precompile_bytecode.collect_payloads {
             CLIENT_DIST_REL,
