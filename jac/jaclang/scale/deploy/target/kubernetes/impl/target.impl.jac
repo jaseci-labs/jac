@@ -28,19 +28,26 @@ impl app_bundle_digest(bundle_keys: list[str]) -> str {
 
 impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, any]] {
     by_digest: dict[str, dict[str, any]] = {};
+    gateways: dict[str, dict[str, int]] = {};
     for item in entries {
         digest = str(item.get("bundle_digest", "") or "");
-        if not digest {
-            continue;
-        }
+        gateway_release = str(item.get("gateway_release", "") or "");
         name = str(item.get("deployment", "") or "");
         revision = int(item.get("revision", 0) or 0);
+        if not digest {
+            if gateway_release {
+                held = gateways.setdefault(gateway_release, {});
+                held[name] = max(revision, held.get(name, 0));
+            }
+            continue;
+        }
         if digest not in by_digest {
             by_digest[digest] = {
                 "bundle_digest": digest,
                 "revision": revision,
                 "created": str(item.get("created", "") or ""),
-                "deployments": {}
+                "deployments": {},
+                "gateway_release": gateway_release
             };
         }
         release = by_digest[digest];
@@ -50,7 +57,11 @@ impl releases_from_revisions(entries: list[dict[str, any]]) -> list[dict[str, an
         if revision > int(release["revision"]) {
             release["revision"] = revision;
             release["created"] = str(item.get("created", "") or "");
+            release["gateway_release"] = gateway_release;
         }
+    }
+    for release in by_digest.values() {
+        release["deployments"].update(gateways.get(release.pop("gateway_release"), {}));
     }
     return sorted(by_digest.values(), key=_revision_sort_key, reverse=True);
 }
@@ -1594,7 +1605,11 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
             }
             owners = list(rs.metadata.owner_references or []);
             deployment = str(owners[0].name) if owners else "";
-            pod_spec = serializer.sanitize_for_serialization(rs.spec.template.spec);
+            template = dict(serializer.sanitize_for_serialization(rs.spec.template));
+            pod_spec = template.get("spec") or {};
+            template_annotations = dict(
+                dict(template.get("metadata") or {}).get("annotations") or {}
+            );
             created = rs.metadata.creation_timestamp;
             revisions.append(
                 {
@@ -1604,6 +1619,9 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
                     "bundle_keys": bundle_keys_from_pod_spec(dict(pod_spec)),
                     "bundle_digest": app_bundle_digest(
                         bundle_keys_from_pod_spec(dict(pod_spec))
+                    ),
+                    "gateway_release": str(
+                        template_annotations.get(GATEWAY_RELEASE_ANNOTATION, "")
                     ),
                     "created": created.isoformat() if created else "",
                     "replicas": int(rs.spec.replicas or 0)
