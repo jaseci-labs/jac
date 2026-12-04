@@ -2965,6 +2965,7 @@ graph import {
             read_serve_manifest
         },
         dist.precompile_bytecode._served_client_root
+            | scale.injector.bundle._app_only_member
             | scale.injector.bundle.require_serve_manifest { SERVE_MANIFEST_REL },
         dist.precompile_bytecode._served_codespace { SERVE_MANIFEST_REL },
         dist.precompile_bytecode.app_metadata { CLIENT_DIST_REL, NATIVE_DIR_REL },
@@ -2982,9 +2983,9 @@ graph import {
             sealed_root_for,
             unlisted_image_root
         },
-        scale.injector.bundle._app_only_member
-            | scale.injector.bundle.pack_jab
-            | scale.tests.microservices.test_app_precompile { SERVE_MANIFEST_REL },
+        scale.injector.bundle.pack_jab | scale.tests.microservices.test_app_precompile {
+            SERVE_MANIFEST_REL
+        },
     ]
     server.server ++> [
         client.targets.desktop.native.broker_extension

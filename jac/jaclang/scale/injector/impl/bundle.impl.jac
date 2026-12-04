@@ -1469,7 +1469,6 @@ impl bundle_object_key(app_name: str, digest: str) -> str {
 }
 
 impl _app_only_member(name: str) -> bool {
-    import from jaclang.server.sealed_serve { SERVE_MANIFEST_REL }
     rel = Path(name);
     if rel.parts[0] == "_precompiled" or name == SERVE_MANIFEST_REL {
         return True;
