@@ -119,6 +119,14 @@ test "method calls get the sems in their lexical scope" {
     assert len(base) == 1 and len(sites) == 1 , list(notes.keys());
     assert param(base[0], "who").semstr == "The visitor at the counter";
     assert param(sites[0], "who").semstr == "The visitor being registered";
+    # Resolving a call through a narrowed union keeps the narrowing.
+    reads = [
+        v
+        for (k, v) in mtir_map.items()
+        if "@" in k and k.split("@")[0].endswith(".Reader.run")
+    ];
+    assert len(reads) == 1 , list(mtir_map.keys());
+    assert param(reads[0], "text").semstr == "Text to read aloud";
 }
 
 test "annex sems: declarative at top level and in archetype impls, scoped in ability impls" {

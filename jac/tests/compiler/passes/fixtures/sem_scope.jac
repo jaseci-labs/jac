@@ -62,3 +62,19 @@ def at_desk(c: Clerk, p: Person) -> str {
     sem Clerk.note.who = "The visitor being registered";
     return c.note(p);
 }
+
+obj Reader {
+    def run(text: str) -> str by llm();
+}
+
+obj Counter {
+    def run(n: int) -> str by llm();
+}
+
+def narrowed(x: Reader | Counter) -> str {
+    sem Reader.run.text = "Text to read aloud";
+    if isinstance(x, Reader) {
+        return x.run("text");
+    }
+    return x.run(3);
+}

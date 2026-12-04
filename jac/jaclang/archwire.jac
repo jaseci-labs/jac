@@ -7732,7 +7732,6 @@ graph import compiler {
         passes.sem_def_match_pass {
             Ability,
             Archetype,
-            AtomTrailer,
             Enum,
             EventSignature,
             FuncCall,
@@ -8716,7 +8715,10 @@ graph import compiler {
         },
     ]
     type passes.layout_pass ++> frontend.codeinfo { LayoutRegistry }
-    passes.mtir_gen_pass --> driver.pipeline.ir_passes { MTIRGenPass }
+    passes.mtir_gen_pass --> [
+        driver.pipeline.analysis_passes { SemSitePass },
+        driver.pipeline.ir_passes { MTIRGenPass },
+    ]
     passes.osp_analysis ++> [
         backends.es.esast_gen_pass { OspAnalysis, OspModel, OspSlot },
         backends.es.esast_gen_pass.EsastGenPass._osp_model
@@ -11139,6 +11141,7 @@ graph import compiler.passes {
         genai_callee,
         lexical_sem_defs,
         resolve_sem_target,
+        sem_site_for_call,
         sem_site_key
     }
     type_checker_pass ++> comptime_resolve_pass | declaration_type_pass {

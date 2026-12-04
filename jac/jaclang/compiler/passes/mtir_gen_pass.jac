@@ -55,3 +55,7 @@ walker MTIRGenPass(CompilerPass) {
 
     def _register_archetype_light(nd: Archetype) -> None;
 }
+
+walker SemSitePass(MTIRGenPass) {
+    override def _run_impl(ir_in: Module) -> Module;
+}

@@ -617,3 +617,21 @@ impl MTIRGenPass._register_archetype_light(nd: Archetype) -> None {
 impl MTIRGenPass.run_walk with Module entry {
     self.module = self._run_impl(here);
 }
+
+impl SemSitePass._run_impl(ir_in: Module) -> Module {
+    owned = self.prog.analysis.mtir_owned.get(ir_in.loc.mod_path);
+    if owned is None {
+        return ir_in;
+    }
+    self._owned = [];
+    for call in ir_in.get_all_sub_nodes(FuncCall) {
+        if call.sem_site is None {
+            call.sem_site = sem_site_for_call(call);
+            if call.sem_site is not None {
+                self._process_sem_site(call);
+            }
+        }
+    }
+    owned.extend(self._owned);
+    return ir_in;
+}
