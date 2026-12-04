@@ -2710,12 +2710,23 @@ graph import {
         data.serializer.Serializer._serialize_value { json_wire_form },
     ]
     runtime.source_app ++> dist.source.project.export_project { SOURCE_FORMAT }
-    runtime.surface ++> compiler.driver.unit_products
-        | compiler.frontend.codeinfo
-        | server.server.ModuleIntrospector._load_surface { SurfaceEntry }
-    runtime.surface --> compiler.passes.boundary_analysis_pass.BoundaryAnalysisPass._record_surface {
-        SurfaceEntry
-    }
+    runtime.surface ++> [
+        compiler.driver.unit_products | server.server.ModuleIntrospector._load_surface {
+            SurfaceEntry
+        },
+        compiler.frontend.codeinfo { SurfaceEntry, module_source, qualified_name },
+        server.endpoint_contract.check_endpoint_contract {
+            declared_name,
+            module_source
+        },
+        server.server.ModuleIntrospector.target { declared_name },
+    ]
+    runtime.surface --> [
+        compiler.driver.application.build_manifest { module_source, qualified_name },
+        compiler.passes.boundary_analysis_pass.BoundaryAnalysisPass._record_surface {
+            SurfaceEntry
+        },
+    ]
     runtime.traceback_render --> [
         cli.commands.execution._exec_file { dump_traceback },
         cli.commands.execution.serve { dump_traceback },
@@ -5782,10 +5793,11 @@ graph import compiler {
         tools.comment_attach_pass { NodeComments },
     ]
     frontend.codeinfo --> [
-        backends.es.esast_gen_pass.EsastGenPass._generate_sv_import_stubs
-            | backends.py.jcir_gen_pass.JcirGenPass._sv_endpoint_effects
-            | passes.boundary_analysis_pass.BoundaryAnalysisPass._collect_boundary_type {
-            endpoint_key
+        backends.es.esast_gen_pass.EsastGenPass._build_server_forwarder {
+            endpoint_route_name
+        },
+        backends.es.esast_gen_pass.EsastGenPass._try_lower_server_rpc_call {
+            endpoint_route_name
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_call {
             resolve_native_module
@@ -5818,10 +5830,11 @@ graph import compiler {
             native_symbol_name,
             native_unit_prefix
         },
-        backends.py.jcir_gen_pass.JcirGenPass.exit_archetype
-            | passes.boundary_analysis_pass.BoundaryAnalysisPass.finish {
+        backends.py.jcir_gen_pass.JcirGenPass._sv_endpoint_effects
+            | passes.boundary_analysis_pass.BoundaryAnalysisPass._collect_boundary_type {
             endpoint_key
         },
+        backends.py.jcir_gen_pass.JcirGenPass.exit_archetype { endpoint_key },
         driver.application.prepare_application {
             get_effective_default_codespace_override,
             set_effective_default_codespace
@@ -5859,6 +5872,10 @@ graph import compiler {
         },
         passes.boundary_analysis_pass.BoundaryAnalysisPass._register_na_client_import {
             native_wasm_stem
+        },
+        passes.boundary_analysis_pass.BoundaryAnalysisPass.finish {
+            endpoint_key,
+            endpoint_route_name
         },
         passes.capability_check_pass.native_capability_violations {
             bundled_native_module_names,
@@ -10572,9 +10589,11 @@ graph import compiler.frontend {
             | helpers.evaluate_version_condition
             | parser.frontend.annex_sources
             | unitree.Import.__jac_detected.getter { active_host },
+        codeinfo.endpoint_route_name | unitree.ModulePath.resolve_relative_path {
+            active_host
+        },
         codeinfo.jaclang_pkg_root { package_root },
         source_layout { PathFacts },
-        unitree.ModulePath.resolve_relative_path { active_host },
     ]
     host --> [
         codeinfo.effective_default_codespace

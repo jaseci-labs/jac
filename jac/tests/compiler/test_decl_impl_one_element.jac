@@ -81,7 +81,7 @@ test "a client component with an impl body is placed with its declaration" {
     assert stamp_of(mod, "app") == stamp_of(mod, "inline_app") == "client";
     js = mod.gen.js;
     assert "function App(props)" in js , js;
-    assert "__jacCallFunction(\"app\"" not in js , js;
+    assert not re.search(r'__jacCallFunction\("[\w.]*\bapp"', js) , js;
     assert "def app(" not in generated_python(mod.gen);
 }
 

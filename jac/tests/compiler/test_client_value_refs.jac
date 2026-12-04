@@ -55,7 +55,7 @@ test "endpoint used as a client value is bound, not left dangling" {
         "a server endpoint reachable from client code needs a real client "
         f"binding, not a bare identifier; got:\n{js}"
     );
-    assert '__jacCallFunction("run_current_file"' in js , (
+    assert '__jacCallFunction("infer_value_ref_endpoint.run_current_file"' in js , (
         f"the client forwarder must bridge over RPC; got:\n{js}"
     );
     assert 'registerCommand("x.run", run_current_file)' in js , (
@@ -77,7 +77,7 @@ test "calls to the same endpoint still bridge over RPC" {
     (prog, mod) = build_fixture("infer_value_ref_call.jac");
     assert not prog.errors_had , f"{[str(e) for e in prog.errors_had]}";
     js = mod.gen.js or "";
-    assert '__jacCallFunction("push_tag", {"tag": "x"},' in js , (
+    assert '__jacCallFunction("infer_value_ref_call.push_tag", {"tag": "x"},' in js , (
         f"the call-site rewrite still carries Jac's calling convention; got:\n{js}"
     );
 }

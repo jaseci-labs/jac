@@ -49,7 +49,9 @@ def build_manifest(
     project: list[ManifestSource]
 ) -> dict[str, any];
 
-def _warn_private_declarations(application: PreparedApplication, console: any);
+def _warn_private_declarations(
+    application: PreparedApplication, console: any, serving: bool
+);
 
 
 def _check(program: any, before: any);

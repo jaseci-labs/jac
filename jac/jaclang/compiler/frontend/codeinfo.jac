@@ -366,6 +366,7 @@ obj InteropBinding {
         provider_app: str = '',
         native_contract: dict[str, any] = {},
         endpoint_id: str = '',
+        route: str = '',
         symbol: str = '';
 
     has native_callable: bool { getter; }
@@ -449,3 +450,5 @@ obj CodeGenTarget {
 def endpoint_descriptor(module: Module, kind: str, name: str) -> dict[str, str];
 
 def endpoint_key(module: Module, kind: str, name: str) -> str;
+
+def endpoint_route_name(module: Module, name: str) -> str;

@@ -442,7 +442,8 @@ impl call(
     fn: str,
     kwargs: dict[str, any],
     effects: (list[str] | None) = None,
-    contract: str = ""
+    contract: str = "",
+    route: str = ""
 ) -> any {
     writer = effects is None or bool(effects);
     if writer {
@@ -453,7 +454,7 @@ impl call(
     cacheable = not writer
         and _active_writes.get(app, 0) == 0
         and _read_cache_enabled();
-    key = _read_cache_key(app, contract or fn, kwargs) if cacheable else None;
+    key = _read_cache_key(app, contract or route or fn, kwargs) if cacheable else None;
     if cacheable and key in _read_cache {
         return _read_cache[key];
     }
@@ -468,9 +469,11 @@ impl call(
             }
             transport = _scale_transport();
             if transport is not None and app not in _test_clients {
-                result = transport.sv_service_call(app, fn, kwargs, headers=headers);
+                result = transport.sv_service_call(
+                    app, route or fn, kwargs, headers=headers
+                );
             } else {
-                result = _http_call(app, fn, kwargs, headers);
+                result = _http_call(app, route or fn, kwargs, headers);
             }
         }
     } except Exception as e {

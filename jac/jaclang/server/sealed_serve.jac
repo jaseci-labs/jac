@@ -4,7 +4,7 @@ import os;
 import from pathlib { Path }
 
 glob SERVE_MANIFEST_REL: str = os.path.join(".jac", "serve_manifest.json"),
-     SERVE_MANIFEST_FORMAT: int = 3,
+     SERVE_MANIFEST_FORMAT: int = 4,
      CLIENT_DIST_REL: str = os.path.join(".jac", "client", "dist"),
      NATIVE_DIR_REL: str = os.path.join(".jac", "native"),
      _MODULE_KEYS_CACHE: dict[str, tuple[float, set]] = {};
