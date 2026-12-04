@@ -4772,11 +4772,11 @@ graph import compiler {
         package_sources,
         resolve_imports
     }
-    backends.py.codegen_shim --> driver.source_products.python_source
-        | tools.lang_tools.AstTool.ir { generated_python }
     backends.py.codegen_shim ++> driver.compiler.JacCompiler._persist_module_cache {
         generated_python
     }
+    backends.py.codegen_shim --> driver.source_products.python_source
+        | tools.lang_tools.AstTool.ir { generated_python }
     backends.py.jcir_bc_gen_pass ++> driver.pipeline.bytecode_passes {
         JcirBytecodeGenPass
     }
@@ -5695,7 +5695,6 @@ graph import compiler {
         },
         driver.compilation_context
             | driver.compiler.JacCompiler._persist_module_cache
-            | driver.compiler.JacCompiler._wants_native_engine
             | driver.jir
             | driver.program.JacProgram.toolchain_dependency
             | driver.selfhost.SelfHostCache.resolve
@@ -5710,6 +5709,7 @@ graph import compiler {
             ClientManifest
         },
         driver.compiler.JacCompiler._load_native_from_cache { CodeGenTarget },
+        driver.compiler.JacCompiler._wants_native_engine { is_compiler_source_path },
         driver.ifacecache.native_lowering_reads {
             is_compiler_source_path,
             is_native_by_location

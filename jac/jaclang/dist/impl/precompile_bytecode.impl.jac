@@ -413,7 +413,8 @@ impl _unit_extra(jac_path: str, pkg_root: str, embed_src: bool) -> dict[int, byt
                 portable: bytes = text;
                 for prefix in (given_root, pkg_root) {
                     portable = portable.replace(
-                        f"{prefix}{os.sep}".encode(), f"{PRECOMPILE_SENTINEL}{os.sep}".encode()
+                        f"{prefix}{os.sep}".encode(),
+                        f"{PRECOMPILE_SENTINEL}{os.sep}".encode()
                     );
                 }
                 extra[SEC_PYSRC] = zlib.compress(portable, 9);
