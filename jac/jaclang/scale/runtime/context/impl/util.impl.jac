@@ -77,26 +77,23 @@ impl http_forward_timeout(app_name: str | None = None) -> float {
     return _DEFAULT_HTTP_FORWARD_TIMEOUT;
 }
 
-impl route_refresh_seconds -> float {
+impl _gateway_float(key: str, fallback: float) -> float {
     try {
         import from jaclang.scale.config.config_loader { get_scale_config }
         gw_cfg = get_scale_config().get_gateway_config();
-        if "route_refresh_seconds" in gw_cfg {
-            return float(gw_cfg["route_refresh_seconds"]);
+        if key in gw_cfg {
+            return float(gw_cfg[key]);
         }
     } except Exception {}
-    return _DEFAULT_ROUTE_REFRESH_SECONDS;
+    return fallback;
+}
+
+impl route_refresh_seconds -> float {
+    return _gateway_float("route_refresh_seconds", _DEFAULT_ROUTE_REFRESH_SECONDS);
 }
 
 impl boot_health_timeout -> float {
-    try {
-        import from jaclang.scale.config.config_loader { get_scale_config }
-        gw_cfg = get_scale_config().get_gateway_config();
-        if "boot_health_timeout" in gw_cfg {
-            return float(gw_cfg["boot_health_timeout"]);
-        }
-    } except Exception {}
-    return _DEFAULT_BOOT_HEALTH_TIMEOUT;
+    return _gateway_float("boot_health_timeout", _DEFAULT_BOOT_HEALTH_TIMEOUT);
 }
 
 impl wait_for_health(

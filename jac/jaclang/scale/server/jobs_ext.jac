@@ -4,9 +4,6 @@ import logging;
 glob logger: logging.Logger = logging.getLogger(__name__);
 
 
-def _fail(code: str, message: str, status: int) -> TransportResponse;
-
-
 def _err_response(e: Exception) -> TransportResponse;
 
 
