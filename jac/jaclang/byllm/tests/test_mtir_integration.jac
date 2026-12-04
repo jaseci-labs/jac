@@ -1024,7 +1024,18 @@ test "use-site sems reach the model" {
     fx = load_fixture("sem_scope_calls");
     p = fx.Patient(name="Ada", age=36);
     child = fx.Patient(name="Bo", age=7);
-    fx.mock.outputs = ["er", "desk", "kw", "async-er", p, child, "fine", "filed"];
+    fx.mock.outputs = [
+        "er",
+        "desk",
+        "kw",
+        "async-er",
+        p,
+        child,
+        "fine",
+        "filed",
+        "flagged",
+        "hi"
+    ];
 
     # Each call site sends the sems lexically in scope where it calls.
     assert fx.triage_at_er(p) == "er";
@@ -1036,6 +1047,9 @@ test "use-site sems reach the model" {
     assert "Triage the visitor" in desk_prompt , desk_prompt;
     assert "Free-form intake note" in desk_prompt , desk_prompt;
     assert "Paramedic" not in desk_prompt , desk_prompt;
+    # An object input carries its class and field sems.
+    assert "Someone visiting the clinic" in desk_prompt , desk_prompt;
+    assert "age: Age in whole years" in desk_prompt , desk_prompt;
 
     # Keyword arguments carry their own parameter's sem, whatever their order.
     assert fx.triage(note="walk-in", who=p) == "kw";
@@ -1066,4 +1080,14 @@ test "use-site sems reach the model" {
     assert "Hospital chart number" in desk_tools , desk_tools;
     assert "Records-office filing code" in records_tools , records_tools;
     assert "Hospital chart number" not in records_tools , records_tools;
+
+    # A use-site field sem reaches the prompt; a sem alone in a branch compiles.
+    assert fx.triage_flagged(p, True) == "flagged";
+    flagged_prompt = fx.mock.seen_prompts[8];
+    assert "name: Legal full name, as on the chart" in flagged_prompt , flagged_prompt;
+    assert "Triage a flagged arrival" not in flagged_prompt , flagged_prompt;
+
+    # A method call through a typed receiver gets its call-site sems.
+    assert fx.greet_at_er(fx.Desk(), p) == "hi";
+    assert "Arrival brought in by ambulance" in fx.mock.seen_prompts[9];
 }

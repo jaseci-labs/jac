@@ -46,3 +46,19 @@ def nested(p: Person, m: Mood, pt: Pet, flag: bool) -> str {
     }
     return describe(p, m, pt);
 }
+
+glob lambda_describe = lambda (p: Person, m: Mood, pt: Pet) -> str {
+    sem describe = "Describe someone, from a lambda";
+    return describe(p, m, pt);
+};
+
+obj Clerk {
+    def note(who: Person) -> str by llm();
+}
+
+sem Clerk.note.who = "The visitor at the counter";
+
+def at_desk(c: Clerk, p: Person) -> str {
+    sem Clerk.note.who = "The visitor being registered";
+    return c.note(p);
+}

@@ -14,6 +14,11 @@ impl SemDefMatchPass._run_impl(ir_in: Module) -> Module {
         }
     }
     for call in ir_in.get_all_sub_nodes(FuncCall) {
+        if isinstance(call.target, AtomTrailer)
+            and resolved_callee(call) is None
+            and lexical_sem_defs(call) {
+            self.prog.get_type_evaluator().get_type_of_expression(call.target);
+        }
         call.sem_site = sem_site_for_call(call);
     }
     return ir_in;
@@ -70,7 +75,7 @@ impl impl_target_scope(impl_def: ImplDef) -> (UniScopeNode | None) {
 impl is_use_site_sem(semdef: SemDef) -> bool {
     cur = semdef.parent;
     while cur is not None {
-        if isinstance(cur, Ability) {
+        if isinstance(cur, (Ability, LambdaExpr)) {
             return True;
         }
         if isinstance(cur, ImplDef) {

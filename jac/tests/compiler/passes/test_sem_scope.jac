@@ -79,8 +79,8 @@ test "each call site gets the sems in its lexical scope" {
         for (k, v) in entries.items()
         if "@" in k
     };
-    # clinic's call and nested's two calls; plain's call has nothing in scope.
-    assert len(sites) == 3 , list(sites.keys());
+    # clinic's call, nested's two calls and the lambda's; plain's call has nothing in scope.
+    assert len(sites) == 4 , list(sites.keys());
     by_line = {int(k.rsplit(":", 2)[1]): v for (k, v) in sites.items()};
     lines = sorted(by_line.keys());
 
@@ -95,6 +95,30 @@ test "each call site gets the sems in its lexical scope" {
     outer = by_line[lines[2]];
     assert field(param(inner, "who").type_info, "age").semstr == "Inner age";
     assert field(param(outer, "who").type_info, "age").semstr == "Outer age";
+    # A sem in a lambda body is scoped to the lambda's calls.
+    assert by_line[lines[3]].semstr == "Describe someone, from a lambda";
+}
+
+test "method calls get the sems in their lexical scope" {
+    mtir_map = compile_fixture();
+    notes = {
+        k: v
+        for (k, v) in mtir_map.items()
+        if k.split("@")[0].endswith(".note")
+    };
+    base = [
+        v
+        for (k, v) in notes.items()
+        if "@" not in k
+    ];
+    sites = [
+        v
+        for (k, v) in notes.items()
+        if "@" in k
+    ];
+    assert len(base) == 1 and len(sites) == 1 , list(notes.keys());
+    assert param(base[0], "who").semstr == "The visitor at the counter";
+    assert param(sites[0], "who").semstr == "The visitor being registered";
 }
 
 test "annex sems: declarative at top level and in archetype impls, scoped in ability impls" {

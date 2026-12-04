@@ -54,3 +54,20 @@ def review_at_records(p: Patient) -> str {
     sem lookup_chart.chart_id = "Records-office filing code";
     return review(p);
 }
+
+def triage_flagged(p: Patient, flag: bool) -> str {
+    if flag {
+        sem triage = "Triage a flagged arrival";
+    }
+    sem Patient.name = "Legal full name, as on the chart";
+    return triage(p, "flagged");
+}
+
+obj Desk {
+    def greet(who: Patient) -> str by mock();
+}
+
+def greet_at_er(d: Desk, p: Patient) -> str {
+    sem Desk.greet.who = "Arrival brought in by ambulance";
+    return d.greet(p);
+}

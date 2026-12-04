@@ -2671,7 +2671,7 @@ graph import {
         compiler.types.fixed_width.adopt_literal { float_max },
     ]
     runtime.semantic ++> [
-        byllm.mtir { FunctionInfo, Info, MethodInfo },
+        byllm.mtir { ClassInfo, FunctionInfo, Info, MethodInfo },
         byllm.schema {
             ClassInfo,
             EnumInfo,
@@ -7732,11 +7732,13 @@ graph import compiler {
         passes.sem_def_match_pass {
             Ability,
             Archetype,
+            AtomTrailer,
             Enum,
             EventSignature,
             FuncCall,
             FuncSignature,
             ImplDef,
+            LambdaExpr,
             Module,
             SemDef,
             Symbol,
