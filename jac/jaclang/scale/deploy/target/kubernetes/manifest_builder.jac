@@ -4,7 +4,7 @@ import from enum { StrEnum }
 
 
 glob CONFIG_REVISION_ANNOTATION: str = "jac-scale.config-revision",
-     GATEWAY_TEMPLATE_ANNOTATION: str = "jac-scale.gateway-template",
+     GATEWAY_RELEASE_ANNOTATION: str = "jac-scale.gateway-release",
      _EXIT_CUSHION_S: int = 5,
      _CLIENT_BUILD_ATTEMPTS: int = 3,
      _CLIENT_BUILD_RETRY_PAUSE_S: int = 3,

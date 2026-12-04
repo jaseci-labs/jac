@@ -760,13 +760,19 @@ impl ManifestBuilder.generate_manifests(
     if self._gateway_object_key {
         import hashlib;
         import json;
-        gateway_template = deployments[GATEWAY_NAME]["spec"]["template"];
+        release_inputs = [
+            self._gateway_object_key,
+            image,
+            self._toolchain_object_key,
+            self._pod_binary_sha256,
+            self.deploy_context.env_list
+        ];
         fingerprint = hashlib.sha256(
-            json.dumps(gateway_template, sort_keys=True, default=str).encode("utf-8")
+            json.dumps(release_inputs, sort_keys=True).encode("utf-8")
         ).hexdigest();
         for deployment in deployments.values() {
             deployment["spec"]["template"]["metadata"].setdefault("annotations", {})[
-                GATEWAY_TEMPLATE_ANNOTATION
+                GATEWAY_RELEASE_ANNOTATION
             ] = fingerprint;
         }
     }

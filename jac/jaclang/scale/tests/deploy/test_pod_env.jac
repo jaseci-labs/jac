@@ -563,7 +563,10 @@ def _jab(files: dict[str, bytes], links: dict[str, str]) -> bytes {
 
 
 def _deployed_templates(
-    project: str, files: dict[str, bytes], links: dict[str, str]
+    project: str,
+    files: dict[str, bytes],
+    links: dict[str, str],
+    gateway: (dict[str, any] | None) = None
 ) -> dict[str, any] {
     raw = _jab(files, links);
     injector = BinaryInjector();
@@ -575,7 +578,8 @@ def _deployed_templates(
         project_dir=project,
         fleet=fleet_of({"svc": "/svc"}, root_app="main"),
         dry_run=True,
-        injector=injector
+        injector=injector,
+        gateway_config=gateway
     );
     app_cfg = AppConfig(code_folder=project, app_name="jac-shop");
     deployments = builder.generate_manifests(app_cfg, "img")["deployments"];
@@ -600,10 +604,10 @@ test "the gateway pod rolls only when a file the gateway reads changes" {
         project = _routed_project(tmp, ["svc.jac", "main.jac"]);
         before = _deployed_templates(project, shipped, {});
         fingerprints = {
-            name: template["metadata"]["annotations"]["jac-scale.gateway-template"]
+            name: template["metadata"]["annotations"]["jac-scale.gateway-release"]
             for (name, template) in before.items()
         };
-        assert set(fingerprints.values()) == {fingerprints[GATEWAY_NAME]} , f"every pod names the same gateway template: {fingerprints}";
+        assert set(fingerprints.values()) == {fingerprints[GATEWAY_NAME]} , f"every pod names the same gateway release: {fingerprints}";
         for (member, gateway_rolls) in [
             ("main.jac", False),
             ("svc.jac", False),
@@ -627,6 +631,10 @@ test "the gateway pod rolls only when a file the gateway reads changes" {
             project, shipped, {"public/now.svg": "install.py"}
         );
         assert relinked[GATEWAY_NAME] != linked[GATEWAY_NAME] , "a retargeted frontend link left the gateway on the old files";
+        sized = _deployed_templates(project, shipped, {}, {"memory_limit": "8Gi"});
+        resized = _deployed_templates(project, shipped, {}, {"memory_limit": "9Gi"});
+        assert resized[GATEWAY_NAME] != sized[GATEWAY_NAME] , "the gateway kept its old memory limit";
+        assert resized["svc"] == sized["svc"] , "a gateway-only setting restarted the app pod";
     }
 }
 
