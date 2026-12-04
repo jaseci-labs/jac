@@ -1,7 +1,7 @@
 import asyncio;
 import logging;
 import threading;
-import from inspect { isgenerator }
+import from inspect { Signature, isgenerator }
 import from pathlib { Path }
 import from typing { AsyncGenerator, Generator, TypeAlias }
 
@@ -56,6 +56,10 @@ def target_protocol(target: any) -> APIProtocol;
 def target_schedule_spec(target: any) -> any;
 
 def restspec_fields(specs: dict[str, any]) -> dict[str, any];
+
+def signature_fields(
+    sig: Signature, type_hints: dict[str, any], defaults: dict[str, any]
+) -> dict[str, dict[str, any]];
 
 def fields_from_request_keys(
     request_keys: dict[str, str], data: dict[str, any]

@@ -569,6 +569,10 @@ test "serve get function signature" {
             }
         }
         assert params["note"]["default"] is None and not params["note"]["required"];
+        # A variadic parameter is not a request field, so neither reader lists it.
+        for name in ["rest", "extra"] {
+            assert name not in params and name not in props , name;
+        }
         client.close();
     }
 }
@@ -629,14 +633,17 @@ test "serve call function with defaults" {
             "limit": "inf",
             "grid": {"(1, 2)": "x"},
             "pairs": [["seen"]],
-            "unset": True
+            "unset": True,
+            "rest": [],
+            "extra": {}
         };
         # The empty body runs twice: no call may see what another did to a default.
         for (body, changed) in [
             ({}, {}),
             ({}, {}),
             ({"flag": True, "count": 7}, {"flag": True, "count": 7}),
-            ({"tags": ["sent"]}, {"tags": ["sent", "seen"]})
+            ({"tags": ["sent"]}, {"tags": ["sent", "seen"]}),
+            ({"rest": [1], "extra": {"x": 1}}, {})
         ] {
             response = client.post("/function/echo_defaults", json=body);
             assert response.ok , f"{body}: {response.status_code}";

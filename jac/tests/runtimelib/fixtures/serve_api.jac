@@ -113,7 +113,8 @@ obj EchoBox {
 
 `tags` and `box` are changed so a shared default would show up on the next call.
 `limit` and `grid` have no plain JSON form. `marker` is a sentinel, so it must
-reach the function as the same object, not a copy.
+reach the function as the same object, not a copy. `rest` and `extra` are
+variadic, so a caller never sends them and they arrive empty.
 """
 def:pub echo_defaults(
     count: int = 5,
@@ -126,7 +127,9 @@ def:pub echo_defaults(
     limit: float = float("inf"),
     grid: dict[tuple[int, int], str] = {(1, 2): "x"},
     pairs: tuple[list[str]] = ([], ),
-    marker: object = _UNSET
+    marker: object = _UNSET,
+    *rest: any,
+    **extra: any
 ) -> dict[str, any] {
     tags.append("seen");
     box.hits += 1;
@@ -142,7 +145,9 @@ def:pub echo_defaults(
         "limit": limit,
         "grid": grid,
         "pairs": pairs,
-        "unset": marker is _UNSET
+        "unset": marker is _UNSET,
+        "rest": list(rest),
+        "extra": extra
     };
 }
 
