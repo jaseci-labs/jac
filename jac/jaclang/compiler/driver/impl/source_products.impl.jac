@@ -41,9 +41,18 @@ impl python_text(path: str, program: JacProgram) -> str {
     if shipped is not None {
         bundled = read_section_bytes(shipped[0], SEC_PYSRC);
         if bundled is not None {
-            return zlib.decompress(bundled).decode('utf-8').replace(
-                f"{PRECOMPILE_SENTINEL}{os.sep}", f"{shipped[1]}{os.sep}"
+            base = shipped[1];
+            marker = f"{PRECOMPILE_SENTINEL}{os.sep}";
+            rebased = re.sub(
+                "'" + re.escape(marker) + r"([^'\\]*)'",
+                lambda (found: re.Match) -> str { repr(
+                    f"{base}{os.sep}{found.group(1)}"
+                ) },
+                zlib.decompress(bundled).decode('utf-8')
             );
+            if marker not in rebased {
+                return rebased;
+            }
         }
     }
     scope = owner_scope_options(compiler.product_program(path, program));

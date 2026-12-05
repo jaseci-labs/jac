@@ -1,4 +1,5 @@
 import copy;
+import re;
 import zlib;
 import from pathlib { Path }
 

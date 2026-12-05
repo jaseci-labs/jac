@@ -96,4 +96,11 @@ test "source products of package-owned modules come from the compiler's own prog
         }
         assert recorded is not None and recorded.decided == "server";
     }
+    quoted = os.path.join(os.sep, "home", "o'neil", "jaclang");
+    with patch.object(
+        JacCompiler, "_precompiled_jir_data", return_value=(shipped, quoted)
+    ) {
+        assert python_text(path, JacProgram())
+            == (f"origin = {os.path.join(quoted, 'surface.jac')!r}\n");
+    }
 }
