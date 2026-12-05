@@ -110,6 +110,7 @@ impl __doWalkerFetch(
     }
     if token {
         headers["Authorization"] = f"Bearer {token}";
+        __jacClearSignedOutReset();
     }
     response = await __fetchOrRaise(
         url,
@@ -151,6 +152,7 @@ impl __doFuncFetch(
     }
     if token {
         headers["Authorization"] = f"Bearer {token}";
+        __jacClearSignedOutReset();
     }
     response = await __fetchOrRaise(
         f"{base_url}/function/{function_name}",
@@ -444,6 +446,7 @@ impl jacIsLoggedIn -> bool {
         __removeLocalStorage("jac_token");
         return False;
     }
+    __jacClearSignedOutReset();
     return True;
 }
 
@@ -456,9 +459,13 @@ impl __jacDropRejectedToken(sent: str) -> bool {
 }
 
 impl __jacResetRejectedSession(sent: str) -> None {
+    tab = __jacTabStore();
+    if not sent and (not tab or tab.getItem("jac_signed_out_reset")) {
+        return;
+    }
     profiles: any = globalThis.__JAC_PROFILES__;
     profile = str(profiles["active"] or "") if profiles else "";
-    store: any = globalThis.sessionStorage if profile else None;
+    store: any = tab if profile else None;
     if store
         and sent
         and store.getItem("jac_session_reset") == profile
@@ -466,10 +473,36 @@ impl __jacResetRejectedSession(sent: str) -> None {
         return;
     }
     if __jacDropRejectedToken(sent) {
-        if store {
-            store.setItem("jac_session_reset", profile);
+        kept = __jacSaveMark(store, "jac_session_reset", profile) if store else True;
+        marked = __jacSaveMark(tab, "jac_signed_out_reset", "1") if tab else False;
+        can_reload = kept if sent else marked;
+        if can_reload {
+            window.location.reload();
         }
-        window.location.reload();
+    }
+}
+
+impl __jacSaveMark(store: any, key: str, value: str) -> bool {
+    try {
+        store.setItem(key, value);
+    } except Exception {
+        return False;
+    }
+    return True;
+}
+
+impl __jacClearSignedOutReset -> None {
+    tab = __jacTabStore();
+    if tab {
+        tab.removeItem("jac_signed_out_reset");
+    }
+}
+
+impl __jacTabStore -> any {
+    try {
+        return globalThis.sessionStorage or None;
+    } except Exception {
+        return None;
     }
 }
 
@@ -495,6 +528,7 @@ impl __jacClearCache -> None {
 impl jacSetToken(token: str) -> None {
     __jacClearCache();
     __setLocalStorage("jac_token", token);
+    __jacClearSignedOutReset();
 }
 
 impl __jacDesktopBroker -> str {
@@ -576,6 +610,7 @@ impl __jacAuthedJson(
     if not token {
         return None;
     }
+    __jacClearSignedOutReset();
     init: dict[str, any] = {
         "method": method,
         "headers": {
