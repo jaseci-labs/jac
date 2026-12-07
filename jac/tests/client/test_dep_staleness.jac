@@ -117,9 +117,13 @@ test "an install passes the app's min_release_age_days and excludes to bun" {
     def bun(argv: list[str], **kwargs: any) -> any {
         seen.append((argv[1:], (Path(kwargs["cwd"]) / "bunfig.toml").read_text()));
         class _Done {
-            has returncode: int = 0,
-                stdout: str = "",
-                stderr: str = "";
+            has returncode: int = 0;
+
+            def communicate(
+                self: _Done, timeout: (float | None) = None
+            ) -> tuple[str, str] {
+                return ("", "");
+            }
         }
         return _Done();
     }
@@ -131,7 +135,7 @@ test "an install passes the app's min_release_age_days and excludes to bun" {
         );
         with patch("jaclang.client.vite_bundler._require_bun"), patch(
             "jaclang.client.js_runtime.js_runtime_path", return_value="/opt/bun"
-        ), patch("subprocess.run", side_effect=bun) {
+        ), patch("subprocess.Popen", side_effect=bun) {
             ViteBundler(base, entry_path=app_entry).install_packages(
                 install_dir=build_dir, force=True, capture_output=True
             );

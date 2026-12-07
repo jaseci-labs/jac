@@ -4,7 +4,8 @@ import platform;
 
 glob BUN_VERSION: str = "1.3.11",
      RECORD_SUFFIX: str = ".artifact.json",
-     MIN_RELEASE_AGE_DAYS: float = 1;
+     MIN_RELEASE_AGE_DAYS: float = 1,
+     INSTALL_TIMEOUT_SECONDS: float = 240;
 
 def bun_name -> str;
 
@@ -45,3 +46,9 @@ def run_pm(
     capture: bool = False,
     release_age: (tuple[float, list[str]] | None) = None
 ) -> tuple[int, str];
+
+def _run_bun(
+    cmd: list[str], cwd: str, capture: bool, timeout: (float | None)
+) -> tuple[(int | None), str];
+
+def _kill_group(pid: int);
