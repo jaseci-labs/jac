@@ -172,7 +172,7 @@ test "get walker with params" {
         reports = "/reports/2024-01-01";
         for (url, want) in [
             (base + "&tags=a&tags=b&flag=", {"tags": ["a", "b"], "flag": False}),
-            (base + "&tags=a", {"tags": ["a"], "labels": None}),
+            (base + "&tags=a", {"tags": ["a"]}),
             (base + "&labels=a&labels=b", {"labels": ["a", "b"]}),
             (
                 reports + "?class=premium&hub.mode=subscribe",
