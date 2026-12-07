@@ -114,7 +114,7 @@ obj EchoBox {
 `tags` and `box` are changed so a shared default would show up on the next call.
 `limit` and `grid` have no plain JSON form. `marker` is a sentinel, so it must
 reach the function as the same object, not a copy. `rest` and `extra` are
-variadic, so a caller never sends them and they arrive empty.
+variadic, so they are not request fields.
 """
 def:pub echo_defaults(
     count: int = 5,
@@ -145,9 +145,7 @@ def:pub echo_defaults(
         "limit": limit,
         "grid": grid,
         "pairs": pairs,
-        "unset": marker is _UNSET,
-        "rest": list(rest),
-        "extra": extra
+        "unset": marker is _UNSET
     };
 }
 
