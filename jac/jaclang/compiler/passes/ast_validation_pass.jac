@@ -3,6 +3,8 @@ import os;
 
 type ImportBinding = tuple[Import, (ModuleItem | ModulePath), Name];
 
+def import_target(item: (ModuleItem | ModulePath)) -> str;
+
 walker ASTValidationPass(TreePass) {
     static has contract: PassContract = PassContract();
     has _import_scopes: (dict[int, dict[str, ImportBinding]] | None) = None;
@@ -18,7 +20,6 @@ walker ASTValidationPass(TreePass) {
     def _imports_itself(mod: UniNode, stmt: Import) -> bool;
     def _binding_origin(at: UniNode, name: Name) -> str;
     def _bound_name(item: (ModuleItem | ModulePath)) -> (Name | None);
-    def _import_target(item: (ModuleItem | ModulePath)) -> str;
     can enter_module_code with ModuleCode entry;
     can enter_binary_expr with BinaryExpr entry;
     can enter_name with Name entry;
