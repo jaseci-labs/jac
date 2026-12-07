@@ -3514,6 +3514,7 @@ graph import {
             | scale.server.jobs_ext
             | scale.server.sso_ext
             | scale.server.webhook_ext
+            | scale.shared.utils
             | scale.sso.sso_auth
             | scale.webhook.webhook { Meta, TransportResponse },
         scale.tests.server.test_firebase_auth_sso { TransportResponse },
@@ -13409,13 +13410,12 @@ graph import scale {
         admin.workloads._metrics_namespace
             | deploy.target.kubernetes.runtime_resolver.resolve_peer_route
             | runtime.context.service_routing.is_http_activated
-            | runtime.context.util.boot_health_timeout
+            | runtime.context.util._gateway_float
             | runtime.provider.JacScaleRuntime.get_sv_service_routes
             | runtime.rpc.rpc._sv_rpc_timeout { get_scale_config },
         admin.workloads._unavailable_reason
             | runtime.context.util.http_forward_timeout { get_scale_config },
         runtime.context.log_emit.install_structured_logging { peek_scale_config },
-        runtime.context.util.route_refresh_seconds { get_scale_config },
         tests.microservices.test_gateway | tests.server.test_webhook {
             get_scale_config,
             reset_scale_config
@@ -14502,9 +14502,12 @@ graph import scale {
         Operations,
         Platforms
     }
-    shared.utils ++> server.sso_ext | sso.sso_auth | tests.server.test_sso {
-        is_safe_loopback_redirect
-    }
+    shared.utils ++> [
+        server.jobs_ext | server.webhook_ext { _fail },
+        server.sso_ext | sso.sso_auth | tests.server.test_sso {
+            is_safe_loopback_redirect
+        },
+    ]
     sso.apple ++> tests.server.test_oauth_providers | tests.server.test_sso {
         AppleSSOProvider
     }
