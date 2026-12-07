@@ -53,10 +53,20 @@ def write_multi_profile(project_dir: Path) {
 }
 
 """Read a dotted path from a config: attributes, then dict keys. `files` lists
-the config files by name; a path that is not there reads as "<missing>"."""
+the config files relative to the project root (a file outside it keeps its full
+path, marked); a path that is not there reads as "<missing>"."""
 def _at(cfg: any, path: str) -> any {
     if path == "files" {
-        return None if cfg.config_files is None else [f.name for f in cfg.config_files];
+        base_dir = cfg.project_root;
+        return None
+            if cfg.config_files is None
+            else [
+                f.relative_to(base_dir).as_posix()
+                    if base_dir is not None
+                        and f.is_absolute()
+                        and f.is_relative_to(base_dir)
+                    else f"{f} (outside {base_dir})" for f in cfg.config_files
+            ];
     }
     at = cfg;
     for part in path.split(".") {
@@ -99,14 +109,19 @@ test "interpolate_env_vars expands, defaults and refuses as asked" {
     import from unittest.mock { patch }
     config_mod._config = None;
     pod = {"POD_VAR": "from-pod"};
-    # (value, the environment to read (None: the process's), result or error text)
-    rows = [
+    # (value, the environment to read (None: the process's), result, or a
+    # ValueError whose text the raised error must contain)
+    rows: list[any] = [
         ("prefix-${TEST_VAR}-suffix", None, "prefix-hello-suffix"),
         ("${NONEXISTENT_VAR:-default_value}", None, "default_value"),
         ("${MY_VAR:-default}", None, "actual"),
         ("http://${HOST}:${PORT}/api", None, "http://localhost:8080/api"),
-        ("${REQUIRED_VAR}", None, "REQUIRED_VAR is not set"),
-        ("${MY_SECRET:?Secret must be configured}", None, "Secret must be configured"),
+        ("${REQUIRED_VAR}", None, ValueError("REQUIRED_VAR is not set")),
+        (
+            "${MY_SECRET:?Secret must be configured}",
+            None,
+            ValueError("Secret must be configured")
+        ),
         (123, None, 123),
         (None, None, None),
         # A given environment replaces the process one.
@@ -116,17 +131,17 @@ test "interpolate_env_vars expands, defaults and refuses as asked" {
         (
             "${JAC_PROCESS_ONLY}",
             pod,
-            "Environment variable JAC_PROCESS_ONLY is not set"
+            ValueError("Environment variable JAC_PROCESS_ONLY is not set")
         ),
         (
             "${JAC_PROCESS_ONLY:?pods need it}",
             pod,
-            "JAC_PROCESS_ONLY is required: pods need it"
+            ValueError("JAC_PROCESS_ONLY is required: pods need it")
         ),
-        ("${POD_VAR:+on}", pod, "Unsupported form ${POD_VAR:+on}"),
-        ("${POD_VAR:0:3}", pod, "Unsupported form ${POD_VAR:0:3}"),
-        ("${POD_VAR-default}", pod, "Unsupported form ${POD_VAR-default}"),
-        ("${POD_VAR?msg}", pod, "Unsupported form ${POD_VAR?msg}"),
+        ("${POD_VAR:+on}", pod, ValueError("Unsupported form ${POD_VAR:+on}")),
+        ("${POD_VAR:0:3}", pod, ValueError("Unsupported form ${POD_VAR:0:3}")),
+        ("${POD_VAR-default}", pod, ValueError("Unsupported form ${POD_VAR-default}")),
+        ("${POD_VAR?msg}", pod, ValueError("Unsupported form ${POD_VAR?msg}")),
         ("echo ${1:+on}", pod, "echo ${1:+on}"),
         ("echo ${#arr[@]}", pod, "echo ${#arr[@]}")
     ];
@@ -142,18 +157,20 @@ test "interpolate_env_vars expands, defaults and refuses as asked" {
         for name in ["NONEXISTENT_VAR", "REQUIRED_VAR", "MY_SECRET"] {
             os.environ.pop(name, None);
         }
-        for (value, environ, want) in rows {
+        for (i, (value, environ, want)) in enumerate(rows) {
+            got: any = None;
             try {
                 got = interpolate_env_vars(_as_any(value))
                     if environ is None
                     else interpolate_env_vars(_as_any(value), environ);
-                ok = got == want;
             } except ValueError as e {
-                got = str(e);
-                ok = isinstance(want, str) and want in got;
+                got = e;
             }
+            ok = (isinstance(got, ValueError) and str(want) in str(got))
+                if isinstance(want, ValueError)
+                else (not isinstance(got, ValueError) and got == want);
             if not ok {
-                wrong[repr(value)] = got;
+                wrong[f"{i} {value!r}"] = repr(got);
             }
         }
     }
@@ -458,11 +475,11 @@ test "each jac.toml table reads into its config section" {
         )
     ];
     wrong: dict[str, any] = {};
-    for (toml_str, want) in rows {
+    for (i, (toml_str, want)) in enumerate(rows) {
         config_mod._config = None;
         off = _off(JacConfig.from_toml_str(toml_str), want);
         if off {
-            wrong[toml_str.strip().splitlines()[-1]] = off;
+            wrong[f"{i} {toml_str.strip().splitlines()[-1]}"] = off;
         }
     }
     assert wrong == {} , wrong;
@@ -741,7 +758,7 @@ test "merging a toml file overlays only what it sets" {
     ];
     wrong: dict[str, any] = {};
     os.environ.pop("TEST_API_KEY", None);
-    for (base, overlay, want) in rows {
+    for (i, (base, overlay, want)) in enumerate(rows) {
         with TemporaryDirectory() as tmpdir {
             project = _project_with(tmpdir, {"jac.toml": base} if base else {});
             cfg = JacConfig.load(project / "jac.toml");
@@ -749,7 +766,7 @@ test "merging a toml file overlays only what it sets" {
             cfg.merge_from_toml_file(project / "overlay.toml");
             off = _off(cfg, want | {"files": ["jac.toml", "overlay.toml"]});
             if off {
-                wrong[overlay.splitlines()[0]] = off;
+                wrong[f"{i} {overlay.splitlines()[0]}"] = off;
             }
         }
     }
@@ -915,13 +932,13 @@ test "an in-file profile overlays its tables, follows inherits, and stops at a c
         )
     ];
     wrong: dict[str, any] = {};
-    for (toml_str, profile, want) in rows {
+    for (i, (toml_str, profile, want)) in enumerate(rows) {
         config_mod._config = None;
         cfg = JacConfig.from_toml_str(project + toml_str);
         cfg.apply_profile(profile);
         off = _off(cfg, want);
         if off {
-            wrong[f"{profile}: {toml_str.splitlines()[0]}"] = off;
+            wrong[f"{i} {profile}: {toml_str.splitlines()[0]}"] = off;
         }
     }
     assert wrong == {} , wrong;
@@ -1049,7 +1066,7 @@ test "a profile layers jac.toml, then jac.<profile>.toml, then jac.local.toml" {
         )
     ];
     wrong: dict[str, any] = {};
-    for (via, files, profile, want) in rows {
+    for (i, (via, files, profile, want)) in enumerate(rows) {
         config_mod._config = None;
         with TemporaryDirectory() as tmpdir {
             project = _project_with(tmpdir, files);
@@ -1063,7 +1080,7 @@ test "a profile layers jac.toml, then jac.<profile>.toml, then jac.local.toml" {
             }
             off = {"config": None} if cfg is None else _off(cfg, want);
             if off {
-                wrong[f"{via} {profile!r} {sorted(files)}"] = off;
+                wrong[f"{i} {via} {profile!r} {sorted(files)}"] = off;
             }
         }
     }
