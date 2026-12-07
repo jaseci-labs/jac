@@ -113,8 +113,7 @@ obj EchoBox {
 
 `tags` and `box` are changed so a shared default would show up on the next call.
 `limit` and `grid` have no plain JSON form. `marker` is a sentinel, so it must
-reach the function as the same object, not a copy. `rest` and `extra` are
-variadic, so they are not request fields.
+reach the function as the same object, not a copy.
 """
 def:pub echo_defaults(
     count: int = 5,
