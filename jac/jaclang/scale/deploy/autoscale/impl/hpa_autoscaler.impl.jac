@@ -117,8 +117,7 @@ impl HPAAutoscaler.destroy {
     delete_if_exists(
         autoscaling_v2.delete_namespaced_horizontal_pod_autoscaler,
         self.resource_name_for(app_name),
-        namespace,
-        'HorizontalPodAutoscaler'
+        namespace
     );
 }
 
