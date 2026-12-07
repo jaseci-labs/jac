@@ -607,23 +607,9 @@ impl ModuleIntrospector.introspect_callable(
     } except Exception {
         return {'parameters': {}, 'return_type': 'Any'};
     }
-    params = {
-        name: {
-            'type': getattr(
-                type_hints.get(name, any), '__name__', str(type_hints.get(name, any))
-            ),
-            'required': (param.`default == inspect.Parameter.empty),
-            'default': None
-                if (param.`default == inspect.Parameter.empty)
-                else param.`default
-        }
-        for (name, param) in sig.parameters.items()
-        if param.kind
-            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-    };
     return_type = type_hints.get('return', any);
     return {
-        'parameters': params,
+        'parameters': self._parameter_fields(sig, type_hints, {}),
         'return_type': getattr(return_type, '__name__', str(return_type))
     };
 }
@@ -655,44 +641,35 @@ impl ModuleIntrospector.introspect_walker(
             }
         }
     }
-    fields: dict[str, dict[str, any]] = {};
-    for (name, param) in sig.parameters.items() {
-        if param.kind
-            in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) {
-            continue;
-        }
-
-        type_obj = type_hints.get(name, None);
-        if type_obj is not None {
-            type_name = getattr(type_obj, '__name__', str(type_obj));
-        } else {
-            annotation = param.annotation;
-            if (annotation != inspect.Parameter.empty) {
-                type_name = getattr(annotation, '__name__', str(annotation));
-            } else {
-                type_name = 'Any';
-            }
-        }
-        is_required = param.`default == inspect.Parameter.empty;
-        if is_required {
-            default_val = None;
-        } elif name in factory_defaults {
-            default_val = factory_defaults[name];
-        } else {
-            default_val = param.`default;
-        }
-        fields[name] = {
-            'type': type_name,
-            'required': is_required,
-            'default': default_val
-        };
-    }
+    fields = self._parameter_fields(sig, type_hints, factory_defaults);
     fields['_jac_spawn_node'] = {
         'type': 'str (node ID, optional)',
         'required': False,
         'default': 'root'
     };
     return {'fields': fields};
+}
+
+impl ModuleIntrospector._parameter_fields(
+    sig: inspect.Signature, type_hints: dict[str, any], defaults: dict[str, any]
+) -> dict[str, dict[str, any]] {
+    fields: dict[str, dict[str, any]] = {};
+    for (name, param) in sig.parameters.items() {
+        if param.kind
+            in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) {
+            continue;
+        }
+        type_obj = type_hints.get(name, param.annotation);
+        required = param.`default == inspect.Parameter.empty;
+        fields[name] = {
+            'type': 'Any'
+                if type_obj == inspect.Parameter.empty
+                else getattr(type_obj, '__name__', str(type_obj)),
+            'required': required,
+            'default': None if required else defaults.get(name, param.`default)
+        };
+    }
+    return fields;
 }
 
 impl ModuleIntrospector._invalidate_bundle -> None {
