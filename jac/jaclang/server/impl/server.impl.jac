@@ -616,7 +616,10 @@ impl ModuleIntrospector.introspect_callable(
             'default': None
                 if (param.`default == inspect.Parameter.empty)
                 else param.`default
-        } for (name, param) in sig.parameters.items()
+        }
+        for (name, param) in sig.parameters.items()
+        if param.kind
+            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
     };
     return_type = type_hints.get('return', any);
     return {
