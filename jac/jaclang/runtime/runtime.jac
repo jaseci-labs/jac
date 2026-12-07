@@ -37,6 +37,8 @@ glob _scale_provider_cache: list[type | None] = [],
 
 glob _persistent_memory_provider: list[Callable | None] = [None];
 
+glob _sem_site: ContextVar[str | None] = ContextVar('jac_sem_site', `default=None);
+
 def _scale_provider -> any;
 
 def scale_provider_error -> Exception | None;
@@ -322,13 +324,14 @@ class JacLLM {
     ) -> MTRuntime;
 
     static def `sem(semstr: str, inner_semstr: dict[(str, str)]) -> Callable;
+    static def sem_site(site: str, func: Callable) -> Callable;
     static def call_llm(model: LLMModel, mt_run: MTRuntime) -> any;
     static async def acall_llm(model: LLMModel, mt_run: MTRuntime) -> any;
     static def `by(model: LLMModel) -> Callable;
     static def by_operator(lhs: any, rhs: any) -> any;
     static def default_llm -> LLMModel;
     static def get_mtir_from_map(scope: str) -> (Info | None);
-    static def fetch_mtir(func: Callable) -> (Info | None);
+    static def fetch_mtir(func: Callable, site: (str | None) = None) -> (Info | None);
 }
 
 class JacServe {

@@ -2672,7 +2672,7 @@ graph import {
         compiler.types.fixed_width.adopt_literal { float_max },
     ]
     runtime.semantic ++> [
-        byllm.mtir { FunctionInfo, Info, MethodInfo },
+        byllm.mtir { ClassInfo, FunctionInfo, Info, MethodInfo },
         byllm.schema {
             ClassInfo,
             EnumInfo,
@@ -2698,8 +2698,7 @@ graph import {
             TypeForm,
             mk_dict,
             mk_form,
-            mk_list,
-            type_to_str
+            mk_list
         },
     ]
     type runtime.semantic ++> compiler.driver.program | compiler.driver.progstate {
@@ -7739,7 +7738,21 @@ graph import compiler {
             YieldExpr
         },
         passes.scope_walk | tools.lang_tools { UniScopeNode },
-        passes.sem_def_match_pass { Module, SemDef, Symbol, UniScopeNode },
+        passes.sem_def_match_pass {
+            Ability,
+            Archetype,
+            Enum,
+            EventSignature,
+            FuncCall,
+            FuncSignature,
+            ImplDef,
+            LambdaExpr,
+            Module,
+            SemDef,
+            Symbol,
+            UniNode,
+            UniScopeNode
+        },
         passes.semantic_analysis_pass {
             Ability,
             ArchHas,
@@ -8711,7 +8724,10 @@ graph import compiler {
         },
     ]
     type passes.layout_pass ++> frontend.codeinfo { LayoutRegistry }
-    passes.mtir_gen_pass --> driver.pipeline.ir_passes { MTIRGenPass }
+    passes.mtir_gen_pass --> [
+        driver.pipeline.analysis_passes { SemSitePass },
+        driver.pipeline.ir_passes { MTIRGenPass },
+    ]
     passes.osp_analysis ++> [
         backends.es.esast_gen_pass { OspAnalysis, OspModel, OspSlot },
         backends.es.esast_gen_pass.EsastGenPass._osp_model
@@ -8970,9 +8986,8 @@ graph import compiler {
         },
         backends.native.na_ir_gen_pass.NaIRGenPass._callee_ability_of
             | c_interop.c_abi_callee
-            | passes.ownership_check_pass.OwnershipCheckPass._callee_ability {
-            resolved_callee
-        },
+            | passes.ownership_check_pass.OwnershipCheckPass._callee_ability
+            | passes.sem_def_match_pass { resolved_callee },
         backends.native.na_ir_gen_pass.NaIRGenPass._codegen_method_call_inner {
             imported_module_name
         },
@@ -11133,6 +11148,13 @@ graph import compiler.passes {
         },
     ]
     scope_walk ++> static_analysis_pass { ScopeWalker }
+    sem_def_match_pass ++> mtir_gen_pass {
+        genai_callee,
+        lexical_sem_defs,
+        resolve_sem_target,
+        sem_site_for_call,
+        sem_site_key
+    }
     type_checker_pass ++> comptime_resolve_pass | declaration_type_pass {
         TypeCheckPass
     }

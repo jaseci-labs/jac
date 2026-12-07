@@ -295,6 +295,7 @@ statement ::=
     | expression ("}" ";"?)?
     | (NAME | KWESC_NAME) assignment_with_target
     | comptime_stmt
+    | sem_def
     | import_stmt
     | if_stmt
     | while_stmt
@@ -463,6 +464,7 @@ archetype_member ::=
         | archetype
         | enum
         | impl_def
+        | sem_def
         | "with" (("entry" | "exit") "{" code_block_stmts "}")?
         | statement
     )

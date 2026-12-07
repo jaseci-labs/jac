@@ -2718,6 +2718,7 @@ impl FuncCall.init(
     self.genai_call = genai_call;
     self.call_kind = call_kind;
     self.chunks_recv_type = chunks_recv_type;
+    self.sem_site = None;
     self._link(kid, {TargetRole: target, ParamsRole: params});
     self.postinit();
 }

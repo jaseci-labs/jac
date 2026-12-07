@@ -128,12 +128,17 @@ impl _type_to_schema(
             if not name.startswith("_")
         };
         info_fields: list[FieldInfo] = [];
+        class_info: (ClassInfo | None) = None;
         if isinstance(info, VarInfo) {
             if isinstance(info.type_info, ClassInfo) {
-                info_fields = info.type_info.fields;
+                class_info = info.type_info;
             }
         } elif isinstance(info, ClassInfo) {
-            info_fields = info.fields;
+            class_info = info;
+        }
+        if class_info is not None {
+            info_fields = class_info.fields;
+            semstr = class_info.semstr or semstr;
         }
 
         info_fields_map: dict[str, FieldInfo] = {
@@ -436,9 +441,21 @@ impl tool_to_schema(
     schema = _function_to_schema(func, info=info);
     properties: dict[str, object] = schema.get("properties", {});
     required: list[str] = schema.get("required", []);
+    info_params: dict[str, str] = {};
+    if isinstance(info, FunctionInfo) {
+        info_params = {
+            p.name: p.semstr
+            for p in (info.params or [])
+            if p.semstr
+        };
+        if info.semstr {
+            description = info.semstr;
+        }
+    }
     for (param_name, param_info) in properties.items() {
         if isinstance(param_info, dict) {
-            param_info["description"] = params_desc.get(param_name, "");
+            param_info["description"] = info_params.get(param_name)
+                or params_desc.get(param_name, "");
             param_info.pop("title", None);
         }
     }

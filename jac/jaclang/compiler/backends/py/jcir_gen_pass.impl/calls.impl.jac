@@ -477,6 +477,11 @@ impl JcirGenPass._exit_func_call_impl(nd: FuncCall) -> None {
         }
     }
     func = self.val(nd.target);
+    if nd.sem_site is not None {
+        func = self.call_node(
+            self.jaclib_obj('sem_site'), [self.const_of(nd.sem_site), func], []
+        );
+    }
     (args, keywords) = self.gen_call_args(nd);
     self.set_out(nd, [self.call_node(func, args, keywords)]);
 }
