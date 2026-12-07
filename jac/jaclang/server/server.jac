@@ -1,7 +1,7 @@
 import asyncio;
 import logging;
 import threading;
-import from inspect { isgenerator }
+import from inspect { Signature, isgenerator }
 import from pathlib { Path }
 import from typing { AsyncGenerator, Generator, TypeAlias }
 
@@ -153,6 +153,10 @@ obj ModuleIntrospector {
     def resolve_root_app(configured: str = "") -> str;
     def introspect_callable(func: Callable[(..., any)]) -> dict[str, any];
     def introspect_walker(walker_cls: type[WalkerArchetype]) -> dict[str, any];
+    def _parameter_fields(
+        sig: Signature, type_hints: dict[str, any], defaults: dict[str, any]
+    ) -> dict[str, dict[str, any]];
+
     def ensure_bundle -> str;
     def _invalidate_bundle -> None;
     def render_page(
