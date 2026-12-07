@@ -109,7 +109,7 @@ impl _extract_raw(
         return (False, None, ConvertMode.STRICT);
     }
     if param.kind == ParameterType.QUERY {
-        target = _param_target(param);
+        target = _without_none(_param_target(param));
         if get_origin(target) is list {
             values = request.query_params.getlist(key);
             if values {
