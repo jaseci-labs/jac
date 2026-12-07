@@ -13,8 +13,7 @@ impl check_endpoint_contract(
         app = application.manifests.get(os.path.realpath(path), {}).get('app', app);
     }
     source = application.origins.get(
-        os.path.realpath(path),
-        os.path.relpath(path, application.root).replace(os.sep, "/")
+        os.path.realpath(path), module_source(path, application.root)
     )
         if application is not None
         else getattr(module, "__name__", "");
@@ -23,7 +22,7 @@ impl check_endpoint_contract(
         if isinstance(parts, list)
             and len(parts) == 4
             and parts[2] == kind
-            and parts[3] == name
+            and parts[3] == declared_name(name)
             and parts[1] == source
             and (not parts[0] or parts[0] == app) {
             return None;
