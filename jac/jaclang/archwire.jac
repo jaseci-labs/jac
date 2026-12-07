@@ -760,6 +760,7 @@ graph import {
             SEC_NOBJ,
             SEC_PATH_ROOT,
             SEC_PLACEMENT,
+            SEC_PYSRC,
             compute_precompile_module_key,
             deps_section,
             get_module_cache_path,
@@ -4770,6 +4771,9 @@ graph import compiler {
         package_sources,
         resolve_imports
     }
+    backends.py.codegen_shim ++> driver.compiler.JacCompiler._persist_module_cache {
+        generated_python
+    }
     backends.py.codegen_shim --> driver.source_products.python_source
         | tools.lang_tools.AstTool.ir { generated_python }
     backends.py.jcir_bc_gen_pass ++> driver.pipeline.bytecode_passes {
@@ -5177,10 +5181,12 @@ graph import compiler {
             get_native_debug_dir
         },
         placement.placement_facts._record_at {
-            SEC_PLACEMENT,
             get_module_cache_path,
             is_module_cache_valid,
-            read_jir,
+            read_jir
+        },
+        placement.placement_facts._record_in {
+            SEC_PLACEMENT,
             read_jir_paths,
             read_section_bytes
         },
@@ -5687,7 +5693,7 @@ graph import compiler {
             set_effective_default_codespace
         },
         driver.compilation_context
-            | driver.compiler.JacCompiler._wants_native_engine
+            | driver.compiler.JacCompiler._persist_module_cache
             | driver.jir
             | driver.program.JacProgram.toolchain_dependency
             | driver.selfhost.SelfHostCache.resolve
@@ -5702,6 +5708,7 @@ graph import compiler {
             ClientManifest
         },
         driver.compiler.JacCompiler._load_native_from_cache { CodeGenTarget },
+        driver.compiler.JacCompiler._wants_native_engine { is_compiler_source_path },
         driver.ifacecache.native_lowering_reads {
             is_compiler_source_path,
             is_native_by_location
@@ -10287,6 +10294,7 @@ graph import compiler.driver {
             cache_mode
         },
         compiler.JacCompiler._persist_module_cache {
+            SEC_PYSRC,
             get_module_cache_path,
             is_module_cache_valid
         },
@@ -10345,6 +10353,7 @@ graph import compiler.driver {
         },
         pipeline_runner.wasm_ir_units { absolutize_ct_deps_section },
         source_products.python_text {
+            PRECOMPILE_SENTINEL,
             SEC_PYSRC,
             get_module_cache_path,
             is_module_cache_valid,
@@ -11183,7 +11192,7 @@ graph import compiler.placement {
         placement_solver._pullable_by_client_reference { module_has_root_access },
     ]
     type placement ++> placement_facts { PlacementSummary }
-    placement_export ++> placement_facts._record_at { summary_from_bytes }
+    placement_export ++> placement_facts._record_in { summary_from_bytes }
     placement_facts ++> placement_solver.native_closure_blocker { pinned_module_space }
     placement_pins ++> [
         placement.module_anchor_reasons
