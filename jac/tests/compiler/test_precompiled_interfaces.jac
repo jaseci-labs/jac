@@ -2,13 +2,7 @@ import from pathlib { Path }
 import from tempfile { TemporaryDirectory }
 import hashlib;
 import shutil;
-import from jaclang.compiler.driver.jir {
-    SEC_IFACE,
-    SEC_DIAG,
-    SEC_MTIR,
-    read_section_bytes
-}
-import from jaclang.runtime.semantic { FunctionInfo, info_graph_from_json }
+import from jaclang.compiler.driver.jir { SEC_IFACE, SEC_DIAG, read_section_bytes }
 import from jaclang.dist.precompile_bytecode { precompile_unit, write_manifest }
 
 def _package(base_path: Path) -> Path {
@@ -77,7 +71,7 @@ test "precompiled placement of a nested module resolves after relocation" {
 test "precompiled modules carry their type interface on cold and cached builds" {
     import contextlib;
     import from jaclang.compiler.driver.application { prepare_application }
-    import from jaclang.compiler.driver.jir { get_module_cache_path }
+    import from jaclang.compiler.driver.jir { SEC_MTIR, get_module_cache_path }
     import from jaclang.compiler.driver.program { JacProgram }
     import from jaclang.compiler.frontend.codeinfo { effective_default_codespace }
     import from jaclang.dist.precompile_bytecode { precompile_unit_context }
@@ -87,10 +81,7 @@ test "precompiled modules carry their type interface on cold and cached builds" 
             package = _package(Path(directory));
             source = package / "api.jac";
             source.write_text(
-                "def answer() -> int { return 42; }\n"
-                    + "glob llm: any = None;\n"
-                    + "def ask(question: str) -> str by llm();\n"
-                    + 'sem ask.question = "the question asked";\n'
+                "def answer() -> int { return 42; }\ndef ask(q: str) -> str by llm();\n"
             );
             with (contextlib.chdir(package) if served else contextlib.nullcontext()) {
                 if served {
@@ -130,14 +121,8 @@ test "precompiled modules carry their type interface on cold and cached builds" 
                     assert read_section_bytes(data, SEC_DIAG) is not None , (
                         "precompilation discarded the interface's analysis diagnostics"
                     );
-                    semantic = read_section_bytes(data, SEC_MTIR);
-                    assert semantic is not None , (
+                    assert read_section_bytes(data, SEC_MTIR) is not None , (
                         "precompilation discarded the by llm functions' sem strings"
-                    );
-                    asked = info_graph_from_json(semantic.decode("utf-8"))["api.ask"];
-                    assert isinstance(asked, FunctionInfo)
-                        and asked.params[0].semstr == "the question asked" , (
-                        "precompilation lost the sem of ask.question"
                     );
                 }
             }

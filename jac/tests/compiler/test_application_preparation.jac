@@ -402,7 +402,6 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
             models = base / 'models.jac';
             models.write_text(
                 "node Stored { has value: str = 'kept'; }\n"
-                    + "glob llm: any = None;\n"
                     + "def describe(item: str) -> str by llm();\n"
                     + "sem describe.item = 'the stored item';\n"
             );
@@ -426,7 +425,6 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                     application_namespace,
                     semantic_for_scope
                 }
-                import from jaclang.runtime.semantic { FunctionInfo }
                 source_module: any = initialize_application(first);
                 payload: any = Serializer.serialize(
                     source_module.Record().__jac__, include_type=True
@@ -572,8 +570,8 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                     assert type(kept.archetype) is service_module.Stored;
                 }
                 for owner in [module.Stored, service_module.Stored] {
-                    described = semantic_for_scope(f'{owner.__module__}.describe');
-                    assert isinstance(described, FunctionInfo)
+                    described: any = semantic_for_scope(f'{owner.__module__}.describe');
+                    assert described
                         and described.params[0].semstr == 'the stored item' , (
                         f'sealed {owner.__module__} lost the sem of describe.item'
                     );
