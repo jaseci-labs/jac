@@ -71,7 +71,7 @@ test "precompiled placement of a nested module resolves after relocation" {
 test "precompiled modules carry their type interface on cold and cached builds" {
     import contextlib;
     import from jaclang.compiler.driver.application { prepare_application }
-    import from jaclang.compiler.driver.jir { get_module_cache_path }
+    import from jaclang.compiler.driver.jir { SEC_MTIR, get_module_cache_path }
     import from jaclang.compiler.driver.program { JacProgram }
     import from jaclang.compiler.frontend.codeinfo { effective_default_codespace }
     import from jaclang.dist.precompile_bytecode { precompile_unit_context }
@@ -80,7 +80,9 @@ test "precompiled modules carry their type interface on cold and cached builds" 
         with TemporaryDirectory() as directory {
             package = _package(Path(directory));
             source = package / "api.jac";
-            source.write_text("def answer() -> int { return 42; }\n");
+            source.write_text(
+                "def answer() -> int { return 42; }\ndef ask(q: str) -> str by llm();\n"
+            );
             with (contextlib.chdir(package) if served else contextlib.nullcontext()) {
                 if served {
                     (package / "jac.toml").write_text('[project]\nname = "library"\n');
@@ -118,6 +120,9 @@ test "precompiled modules carry their type interface on cold and cached builds" 
                     );
                     assert read_section_bytes(data, SEC_DIAG) is not None , (
                         "precompilation discarded the interface's analysis diagnostics"
+                    );
+                    assert read_section_bytes(data, SEC_MTIR) is not None , (
+                        "precompilation discarded the by llm functions' sem strings"
                     );
                 }
             }

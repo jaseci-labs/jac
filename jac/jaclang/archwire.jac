@@ -756,6 +756,7 @@ graph import {
             SEC_DIAG,
             SEC_IFACE,
             SEC_MODKEY,
+            SEC_MTIR,
             SEC_NIFACE,
             SEC_NOBJ,
             SEC_PATH_ROOT,
