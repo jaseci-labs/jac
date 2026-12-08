@@ -95,9 +95,11 @@ impl _project_modules(program: any, `root: any) -> dict[str, uni.Module] {
     return result;
 }
 
-impl _semantic_metadata(revision: PreparedApplication, program: any) {
+impl _semantic_metadata(
+    revision: PreparedApplication, program: any, resolve: any = None
+) {
     for path in revision.code {
-        actual = program_for(path, program);
+        actual = (resolve or program_for)(path, program);
         prefix = base_stem(path) + '.';
         revision.semantic[path] = {
             key: value
@@ -405,7 +407,7 @@ impl _prepare_sealed(
         return imports_of(revision.code[path], path);
     }
     _drain(pending, revision.code, expand);
-    _semantic_metadata(revision, program);
+    _semantic_metadata(revision, program, compiler.selfhost.resolve);
     revision.applications = [
         PreparedApplication(
             image_root,
