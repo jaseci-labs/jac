@@ -136,7 +136,9 @@ test "precompiled modules carry their type interface on cold and cached builds" 
                     );
                     asked = info_graph_from_json(semantic.decode("utf-8"))["api.ask"];
                     assert isinstance(asked, FunctionInfo)
-                        and asked.params[0].semstr == "the question asked";
+                        and asked.params[0].semstr == "the question asked" , (
+                        "precompilation lost the sem of ask.question"
+                    );
                 }
             }
         }
