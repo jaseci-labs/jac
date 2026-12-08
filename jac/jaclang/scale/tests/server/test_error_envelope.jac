@@ -105,7 +105,7 @@ def _ws_hit_with_capture(path: str) -> tuple[any, list[any]] {
     return _with_capture(send);
 }
 
-def _assert_generic_failure(body: dict[str, any], unit: str, message: str) {
+def _assert_message_only(body: dict[str, any], unit: str, message: str) {
     assert body["ok"] is False , body;
     err = body["error"];
     assert (err["code"], err["message"]) == ("EXECUTION_ERROR", message) , (
@@ -132,18 +132,18 @@ def _assert_stack_logged(records: list[any], unit: str) {
 test "walker exception: a generic message on the wire, the stack in the server log" {
     (resp, records) = _hit_with_capture("/walker/Boom");
     assert resp.status_code == 500 , resp.text;
-    _assert_generic_failure(resp.json(), "Boom", "Walker execution failed");
+    _assert_message_only(resp.json(), "Boom", "Walker execution failed");
     _assert_stack_logged(records, "Boom");
 }
 
 test "function exception: a generic message over HTTP and WebSocket, the stack in the server log" {
     (resp, records) = _hit_with_capture("/function/boom_fn");
     assert resp.status_code == 500 , resp.text;
-    _assert_generic_failure(resp.json(), "boom_fn", "Function execution failed");
+    _assert_message_only(resp.json(), "boom_fn", "Function execution failed");
     _assert_stack_logged(records, "boom_fn");
 
     (frame, records) = _ws_hit_with_capture("/ws/function/boom_ws");
-    _assert_generic_failure(frame, "boom_ws", "Function execution failed");
+    _assert_message_only(frame, "boom_ws", "Function execution failed");
     _assert_stack_logged(records, "boom_ws");
 }
 
