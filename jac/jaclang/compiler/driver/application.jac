@@ -27,6 +27,8 @@ def _project_modules(program: any, `root: any) -> dict[str, uni.Module];
 
 def _semantic_metadata(revision: PreparedApplication, program: any);
 
+def _module_semantic(path: str, program: any) -> dict[str, any];
+
 obj ManifestSource {
     has path: str,
         app: str = '',

@@ -1555,7 +1555,7 @@ graph import {
         cli.commands.execution._jab_native_bin
             | client.jac_client_compiler.JacClientCompiler._native_variant
             | client.targets.client_dev_common.dev_proxy_paths
-            | compiler.driver.application._semantic_metadata
+            | compiler.driver.application._module_semantic
             | dist.seal.bake_native_payloads
             | project.kinds
             | project.placement
