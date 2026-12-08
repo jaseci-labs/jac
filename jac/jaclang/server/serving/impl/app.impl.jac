@@ -159,7 +159,7 @@ impl ServingApp.dispatch(request: Request) -> Response {
         return JSONResponse(content={'detail': he.detail}, status_code=he.status_code);
     } except Exception as exc {
         _logger.error(
-            f"Unhandled error for {request.method} {request.url.path}\n"
+            f"Unhandled error for {request.method} {log_safe(request.url.path)}\n"
                 + traceback.format_exc()
         );
         return JSONResponse(

@@ -14,6 +14,12 @@ impl _scrub_query(query: str) -> str {
     return '&'.join(scrubbed);
 }
 
+impl log_safe(text: str) -> str {
+    return LINE_BREAKING_CHARS.sub(
+        lambda (found: re.Match) -> str { repr(found.group())[1:-1] }, text
+    );
+}
+
 impl AccessRecord.postinit {
     self.query = _scrub_query(self.query);
 }
@@ -38,7 +44,7 @@ impl AccessRecord.as_dict -> dict[str, any] {
 }
 
 impl AccessRecord.as_text -> str {
-    target = self.path + (f"?{self.query}" if self.query else '');
+    target = log_safe(self.path + (f"?{self.query}" if self.query else ''));
     return (
         f'{self.client} "{self.method} {target} {self.version}" {self.status} '
         f'{self.bytes_sent} {self.duration_ms:.1f}ms {self.request_id}'
