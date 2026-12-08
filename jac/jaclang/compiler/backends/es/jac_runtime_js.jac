@@ -1550,46 +1550,95 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       return { start: args[0] !== undefined ? args[0] : null, stop: args[1] !== undefined ? args[1] : null, step: args[2] !== undefined ? args[2] : null };
     },
     format(value, format_spec) {
+      // Python's format-spec mini-language:
+      // [[fill]align][sign][#][0][width][grouping][.precision][type]
       if (!format_spec || format_spec === "") return String(value);
-      const m = format_spec.match(/^([<>^]?)(\d+)?(?:\.(\d+))?([dfseboxXn%]?)$/);
+      const m = format_spec.match(/^(?:([\s\S])?([<>=^]))?([+\- ])?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/);
       if (!m) return String(value);
-      const [, align, widthStr, precStr, ftype] = m;
-      let s;
-      const prec = precStr !== undefined ? parseInt(precStr) : undefined;
-      if (ftype === "f" || ftype === "") {
-        s = prec !== undefined ? Number(value).toFixed(prec) : String(value);
-      } else if (ftype === "d") {
-        s = String(Math.floor(Number(value)));
-      } else if (ftype === "b") {
-        s = Number(value).toString(2);
-      } else if (ftype === "o") {
-        s = Number(value).toString(8);
-      } else if (ftype === "x") {
-        s = Number(value).toString(16);
-      } else if (ftype === "X") {
-        s = Number(value).toString(16).toUpperCase();
-      } else if (ftype === "e") {
-        s = prec !== undefined ? Number(value).toExponential(prec) : Number(value).toExponential();
-      } else if (ftype === "%") {
-        s = (prec !== undefined ? (Number(value) * 100).toFixed(prec) : (Number(value) * 100).toFixed(6)) + "%";
-      } else if (ftype === "s" || ftype === "n") {
-        s = String(value);
+      let [, fill, align, sign, alt, zero, widthStr, group, precStr, ftype] = m;
+      const prec = precStr !== undefined ? parseInt(precStr, 10) : undefined;
+      const numeric = ftype !== undefined ? ftype !== "s" : typeof value === "number" || typeof value === "bigint";
+      // toFixed and toExponential round exact ties up; Python rounds them to even.
+      const round = (x, p, conv) => {
+        const up = x[conv](p);
+        const [digits, exp] = x[conv](Math.min(100, p + 30)).split("e");
+        const keep = digits.indexOf(".") + (p > 0 ? p + 1 : 0);
+        if (!/^50*$/.test(digits.slice(keep + (p > 0 ? 0 : 1))) || Number(digits[keep - 1]) % 2) return up;
+        return digits.slice(0, keep) + (exp === undefined ? "" : "e" + exp);
+      };
+      const fixed = (x, p) => round(x, p, "toFixed");
+      const expo = (x, p) => round(x, p, "toExponential").replace(/e([+-])(\d)$/, "e$10$2");
+      // "g", and no type with a precision: Python's general format.
+      const general = (x, p, bare) => {
+        p = p === undefined ? 6 : p === 0 ? 1 : p;
+        const exp = x === 0 ? 0 : Number(x.toExponential(p - 1).split("e")[1]);
+        let r = exp >= -4 && exp < (bare ? p - 1 : p) ? fixed(x, p - 1 - exp) : expo(x, p - 1);
+        if (!alt && r.includes(".")) r = r.replace(/\.?0+(?=e|$)/, "");
+        if (alt && !r.includes(".")) r = r.replace(/(?=e|$)/, ".");
+        if (bare && !/[.e]/.test(r)) r += ".0";
+        return r;
+      };
+      let body, prefix = "", neg = false;
+      if (!numeric) {
+        body = String(value);
+        if (prec !== undefined) body = body.slice(0, prec);
+      } else if (ftype === "c") {
+        body = String.fromCodePoint(Number(value));
       } else {
-        s = String(value);
-      }
-      if (widthStr) {
-        const width = parseInt(widthStr);
-        if (s.length < width) {
-          const pad = " ".repeat(width - s.length);
-          if (align === "<") s = s + pad;
-          else if (align === "^") {
-            const left = Math.floor((width - s.length) / 2);
-            s = " ".repeat(left) + s + " ".repeat(width - s.length - left);
+        let n = typeof value === "bigint" ? value : Number(value);
+        neg = n < 0 || Object.is(n, -0);
+        if (neg) n = -n;
+        if (typeof n === "number" && !Number.isFinite(n)) {
+          body = (Number.isNaN(n) ? "nan" : "inf") + (ftype === "%" ? "%" : "");
+        } else if (ftype === "b" || ftype === "o" || ftype === "x" || ftype === "X") {
+          body = n.toString({ b: 2, o: 8, x: 16, X: 16 }[ftype]);
+          if (alt) prefix = "0" + ftype;
+        } else if (ftype === "d" || ftype === "n") {
+          body = typeof n === "bigint" ? n.toString() : String(Math.trunc(n));
+        } else if (ftype === "e" || ftype === "E") {
+          body = expo(Number(n), prec === undefined ? 6 : prec);
+        } else if (ftype === "f" || ftype === "F") {
+          body = fixed(Number(n), prec === undefined ? 6 : prec);
+        } else if (ftype === "%") {
+          body = fixed(Number(n) * 100, prec === undefined ? 6 : prec) + "%";
+        } else if (ftype === "g" || ftype === "G" || prec !== undefined) {
+          body = general(Number(n), prec, ftype === undefined);
+        } else {
+          body = String(n);
+        }
+        if (ftype === "X" || ftype === "E" || ftype === "F" || ftype === "G") body = body.toUpperCase();
+        if (group) {
+          const hex = ftype !== undefined && "boxX".includes(ftype);
+          const cut = hex ? -1 : body.search(/[.eE%]/);
+          const rest = cut < 0 ? "" : body.slice(cut);
+          const every = new RegExp("\\B(?=(?:[0-9a-fA-F]{" + (hex ? 4 : 3) + "})+$)", "g");
+          let digits = cut < 0 ? body : body.slice(0, cut);
+          body = digits.replace(every, group) + rest;
+          // Zero padding is grouped too: f"{5:08,d}" is "0,000,005".
+          const width = widthStr ? parseInt(widthStr, 10) : 0;
+          const signed = neg || sign === "+" || sign === " " ? 1 : 0;
+          while (zero && fill === undefined && align === undefined && signed + prefix.length + body.length < width) {
+            digits = "0" + digits;
+            body = digits.replace(every, group) + rest;
           }
-          else s = pad + s;
         }
       }
-      return s;
+      const head = (neg ? "-" : numeric && (sign === "+" || sign === " ") ? sign : "") + prefix;
+      if (zero) {
+        if (fill === undefined) fill = "0";
+        if (align === undefined) align = numeric ? "=" : "<";
+      }
+      if (fill === undefined) fill = " ";
+      if (align === undefined) align = numeric ? ">" : "<";
+      const padN = (widthStr ? parseInt(widthStr, 10) : 0) - head.length - body.length;
+      if (padN <= 0) return head + body;
+      if (align === "<") return head + body + fill.repeat(padN);
+      if (align === "=") return head + fill.repeat(padN) + body;
+      if (align === "^") {
+        const left = Math.floor(padN / 2);
+        return fill.repeat(left) + head + body + fill.repeat(padN - left);
+      }
+      return fill.repeat(padN) + head + body;
     }
   },
 
