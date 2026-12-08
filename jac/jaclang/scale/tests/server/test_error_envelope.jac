@@ -1,5 +1,4 @@
-"""A raised exception reaches the server log as a stack and the caller as a generic
-message, unless the program chose a refusal status with respond() before raising."""
+"""A raised exception reaches the caller as a message and the server log as a stack."""
 
 import hashlib;
 import hmac;
@@ -108,9 +107,8 @@ def _ws_hit_with_capture(path: str) -> tuple[any, list[any]] {
 def _assert_message_only(body: dict[str, any], unit: str, message: str) {
     assert body["ok"] is False , body;
     err = body["error"];
-    assert (err["code"], err["message"]) == ("EXECUTION_ERROR", message) , (
-        f"{unit} put its exception on the wire: {err}"
-    );
+    assert err["code"] == "EXECUTION_ERROR" , err;
+    assert err["message"] == message , err;
     assert "details" not in err , f"{unit} put details on the wire: {err}";
     assert "Traceback" not in json.dumps(body) , body;
 }
@@ -129,14 +127,14 @@ def _assert_stack_logged(records: list[any], unit: str) {
     assert "error_paths.jac" in hits[0] , hits[0];
 }
 
-test "walker exception: a generic message on the wire, the stack in the server log" {
+test "walker exception: message on the wire, stack in the server log" {
     (resp, records) = _hit_with_capture("/walker/Boom");
     assert resp.status_code == 500 , resp.text;
     _assert_message_only(resp.json(), "Boom", "Walker execution failed");
     _assert_stack_logged(records, "Boom");
 }
 
-test "function exception: a generic message over HTTP and WebSocket, the stack in the server log" {
+test "function exception: message on the wire, stack in the server log" {
     (resp, records) = _hit_with_capture("/function/boom_fn");
     assert resp.status_code == 500 , resp.text;
     _assert_message_only(resp.json(), "boom_fn", "Function execution failed");
