@@ -123,12 +123,12 @@ test "the served workspace app is mounted under its own route" {
         ghost = {
             "Authorization": f"Bearer {srv.user_manager.create_jwt_token('ghost')}"
         };
-        for path in (
-            "/api/web/walker/NamesMissingUser",
-            "/api/web/function/names_missing_user"
+        for (path, generic) in (
+            ("/api/web/walker/NamesMissingUser", "Walker execution failed"),
+            ("/api/web/function/names_missing_user", "Function execution failed")
         ) {
             for (headers, status, message) in (
-                ({}, 500, "User not found"),
+                ({}, 500, generic),
                 (ghost, 401, "Unauthorized: unknown user")
             ) {
                 failed = client.post(path, json={}, headers=headers);

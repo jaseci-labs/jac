@@ -2775,6 +2775,7 @@ graph import {
     server.endpoints.pages --> scale.tests.server.test_build_status_endpoint {
         register_diagnostics_endpoints
     }
+    server.exchange ++> scale.server.websocket_ext { failure_message }
     server.exchange --> scale.tests.server.test_restspec { current_request, respond }
     server.hmr ++> compiler.driver.build_services.CompilerBuildServices.hot_reloader
         | scale.tests.server.test_build_status_endpoint { HotReloader }
@@ -15424,6 +15425,7 @@ graph import server {
         endpoints.colocated { settle_envelope },
         endpoints.walkers {
             apply_response_choice,
+            failure_message,
             has_response_choice,
             refusal_status,
             settle_envelope

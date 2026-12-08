@@ -1,4 +1,5 @@
-"""A raised exception reaches the caller as a message and the server log as a stack."""
+"""A raised exception reaches the server log as a stack and the caller as a generic
+message, unless the program chose a refusal status with respond() before raising."""
 
 import hashlib;
 import hmac;
@@ -94,15 +95,24 @@ def _stacks(records: list[any]) -> list[str] {
     ];
 }
 
-def _assert_message_only(resp: any, unit: str) {
-    assert resp.status_code == 500 , resp.text;
-    body = resp.json();
+def _ws_hit_with_capture(path: str) -> tuple[any, list[any]] {
+    def send(client: any) -> any {
+        with client.raw_client.websocket_connect(path) as ws {
+            ws.send_json({});
+            return ws.receive_json();
+        }
+    }
+    return _with_capture(send);
+}
+
+def _assert_generic_failure(body: dict[str, any], unit: str, message: str) {
     assert body["ok"] is False , body;
     err = body["error"];
-    assert err["code"] == "EXECUTION_ERROR" , err;
-    assert err["message"] == "boom" , err;
+    assert (err["code"], err["message"]) == ("EXECUTION_ERROR", message) , (
+        f"{unit} put its exception on the wire: {err}"
+    );
     assert "details" not in err , f"{unit} put details on the wire: {err}";
-    assert "Traceback" not in resp.text , resp.text;
+    assert "Traceback" not in json.dumps(body) , body;
 }
 
 def _assert_stack_logged(records: list[any], unit: str) {
@@ -119,16 +129,22 @@ def _assert_stack_logged(records: list[any], unit: str) {
     assert "error_paths.jac" in hits[0] , hits[0];
 }
 
-test "walker exception: message on the wire, stack in the server log" {
+test "walker exception: a generic message on the wire, the stack in the server log" {
     (resp, records) = _hit_with_capture("/walker/Boom");
-    _assert_message_only(resp, "Boom");
+    assert resp.status_code == 500 , resp.text;
+    _assert_generic_failure(resp.json(), "Boom", "Walker execution failed");
     _assert_stack_logged(records, "Boom");
 }
 
-test "function exception: message on the wire, stack in the server log" {
+test "function exception: a generic message over HTTP and WebSocket, the stack in the server log" {
     (resp, records) = _hit_with_capture("/function/boom_fn");
-    _assert_message_only(resp, "boom_fn");
+    assert resp.status_code == 500 , resp.text;
+    _assert_generic_failure(resp.json(), "boom_fn", "Function execution failed");
     _assert_stack_logged(records, "boom_fn");
+
+    (frame, records) = _ws_hit_with_capture("/ws/function/boom_ws");
+    _assert_generic_failure(frame, "boom_ws", "Function execution failed");
+    _assert_stack_logged(records, "boom_ws");
 }
 
 test "a bad target node is the caller's error and leaves no stack in the log" {
@@ -200,11 +216,14 @@ test "only a caller with no root answers 401, whatever a program's error says" {
         );
         server: any = client._server;
         ghost = server.user_manager.create_jwt_token("ghost");
-        for (token, status, code, message) in (
-            (member, 500, "EXECUTION_ERROR", "User not found"),
-            (ghost, 401, "UNAUTHORIZED", "Unauthorized: unknown user")
+        for (path, generic) in (
+            ("/walker/NamesMissingUser", "Walker execution failed"),
+            ("/function/names_missing_user", "Function execution failed")
         ) {
-            for path in ("/walker/NamesMissingUser", "/function/names_missing_user") {
+            for (token, status, code, message) in (
+                (member, 500, "EXECUTION_ERROR", generic),
+                (ghost, 401, "UNAUTHORIZED", "Unauthorized: unknown user")
+            ) {
                 resp = client.post(
                     path, json={}, headers={"Authorization": f"Bearer {token}"}
                 );

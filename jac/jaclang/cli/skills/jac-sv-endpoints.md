@@ -136,7 +136,8 @@ walker:protect get_order {
 - `body` is the raw bytes the client sent, exactly as received, so a provider's signature can be checked over them (below). A `multipart/form-data` upload is not kept as bytes: its `body` is empty and its parts arrive as `UploadFile` parameters.
 - `Authorization`, `Cookie` and `Proxy-Authorization` are not in the view; identity reaches the program through the framework, not through headers.
 - `respond(status=..., headers=...)` records the answer's status (200 to 599) and extra headers; the report envelope stays the body and its `ok` follows the status. The server owns `Content-Type`, `Content-Length`, `Transfer-Encoding` and `Connection`. Outside a request it returns `False`.
-- A refusal chosen with `respond` and then raised keeps that status and rolls the writes back; a crash after choosing a 2xx is still a 500.
+- A refusal chosen with `respond` and then raised keeps that status, rolls the writes back and answers the exception's message; a crash after choosing a 2xx is still a 500.
+- Any other exception answers 500 with a generic message (`Walker execution failed`, `Function execution failed`); its text and stack go to the server log only.
 - `respond` does not apply in webhook walkers or streaming responses yet.
 
 Without `respond`, every finished walker answers 200, so a refusal reported as `{"error": ...}` reaches the client as a success.

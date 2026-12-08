@@ -124,6 +124,13 @@ impl refusal_status -> (int | None) {
     return exchange.choice.status if exchange.choice.status >= 400 else None;
 }
 
+impl failure_message(result: dict[str, any], fallback: str) -> str {
+    if result.get('error_code') == 'execution_error' and refusal_status() is None {
+        return fallback;
+    }
+    return result.get('error', fallback);
+}
+
 impl has_response_choice -> bool {
     exchange = _exchange.get();
     if exchange is None {

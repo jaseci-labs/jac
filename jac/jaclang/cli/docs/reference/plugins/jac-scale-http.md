@@ -190,6 +190,13 @@ Failures keep the same shape with `"ok": false` and an `error` object:
 { "ok": false, "error": { "code": "EXECUTION_ERROR", "message": "..." } }
 ```
 
+When a walker or function raises, the caller gets the generic message
+`Walker execution failed` or `Function execution failed`, over HTTP (status 500)
+and WebSocket alike; the exception's text and stack go to the server log only.
+To send the caller a reason, choose an error status such as
+`respond(status=409)` (from `jaclang.server.exchange`) before raising: the
+answer keeps that status and the exception's message.
+
 Generated client stubs unwrap this for you. When calling from outside Jac,
 read `data.reports` for walkers and `data.result` for functions.
 
