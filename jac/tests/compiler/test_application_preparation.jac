@@ -1197,11 +1197,16 @@ obj _DevServer {
 }
 
 obj _MiddlewareExtension {
+    has fail: bool = False;
+
     def register(server: any) {
         async def extension_middleware(request: any, call_next: any) -> any {
             return await call_next(request);
         }
         server.add_middleware(extension_middleware);
+        if self.fail {
+            raise RuntimeError('register failed');
+        }
     }
 }
 
@@ -1306,8 +1311,13 @@ test "a dev refresh keeps one copy of each middleware, and one cut short keeps i
     server.extensions[0].register(server);
     server._extension_middleware = (1, 2);
     server.add_middleware(last_in_chain);
-    for _ in range(3) {
-        refresh(server);
+    for fail in [False, False, True, False] {
+        server.extensions = [_MiddlewareExtension(fail=fail)];
+        try {
+            refresh(server);
+        } except RuntimeError {
+            assert fail;
+        }
         names = [mw.__name__ for mw in server.app.middlewares];
         assert names
             == ['first_in_chain', 'extension_middleware', 'last_in_chain'] , names;
