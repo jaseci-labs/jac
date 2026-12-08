@@ -398,11 +398,11 @@ impl _prepare_sealed(
         );
         pos = data.find(SECTIONS_MAGIC, HEADER_SIZE);
         if pos >= 0 {
+            restored = compiler.selfhost.resolve(path, program);
             compiler._restore_sections(
-                path,
-                compiler.selfhost.resolve(path, program),
-                read_sections(data, pos + len(SECTIONS_MAGIC))
+                path, restored, read_sections(data, pos + len(SECTIONS_MAGIC))
             );
+            revision.semantic[path] = _module_semantic(path, restored);
         }
         revision.native[path] = compiler.get_native_interop_setup(path, program);
         return imports_of(revision.code[path], path);
@@ -415,6 +415,7 @@ impl _prepare_sealed(
             code=revision.code,
             manifests=revision.manifests,
             native=revision.native,
+            semantic=revision.semantic,
             dev=False
         ) for path in entries[1:]
     ];

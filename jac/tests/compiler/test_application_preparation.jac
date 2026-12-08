@@ -400,7 +400,12 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
             package_init = base / '__init__.jac';
             package_init.write_text('');
             models = base / 'models.jac';
-            models.write_text("node Stored { has value: str = 'kept'; }\n");
+            models.write_text(
+                "node Stored { has value: str = 'kept'; }\n"
+                    + "glob llm: any = None;\n"
+                    + "def describe(item: str) -> str by llm();\n"
+                    + "sem describe.item = 'the stored item';\n"
+            );
             service = base / 'service.jac';
             service.write_text('import from models { Stored }\n');
             path.write_text(
@@ -418,8 +423,10 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                 import from jaclang.data.type_identity { resolution_scope }
                 import from jaclang.runtime.prepared {
                     load_prepared_module,
-                    application_namespace
+                    application_namespace,
+                    semantic_for_scope
                 }
+                import from jaclang.runtime.semantic { FunctionInfo }
                 source_module: any = initialize_application(first);
                 payload: any = Serializer.serialize(
                     source_module.Record().__jac__, include_type=True
@@ -563,6 +570,13 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                 with resolution_scope(service_app) {
                     kept = Serializer.deserialize(stored_payload);
                     assert type(kept.archetype) is service_module.Stored;
+                }
+                for owner in [module.Stored, service_module.Stored] {
+                    described = semantic_for_scope(f'{owner.__module__}.describe');
+                    assert isinstance(described, FunctionInfo)
+                        and described.params[0].semstr == 'the stored item' , (
+                        f'sealed {owner.__module__} lost the sem of describe.item'
+                    );
                 }
                 assert sealed.image_for_bundle_dir(bundle) is not None;
                 assert prepared.client_compiler is None;
