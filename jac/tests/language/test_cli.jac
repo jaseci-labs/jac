@@ -140,11 +140,15 @@ def _capture(fn: any, args: list[any], kwargs: dict[str, any]) -> dict[str, any]
 appear in stdout, stderr or either (a tuple accepts any one of its texts), or
 give the whole stream as one string; `lacks`
 lists texts that must appear in neither; `lines` pairs a stdout line number with
-text that line must contain. Any other key must equal the view's value."""
+text that line must contain. Any other key must equal the view's value, and a
+view that records `raised` must not have raised unless `want` says it may."""
 def _wrong(view: dict[str, any], want: dict[str, any]) -> dict[str, any] {
     both = view.get("out", "") + view.get("err", "");
     streams = {"out": view.get("out", ""), "err": view.get("err", ""), "has": both};
     off: dict[str, any] = {};
+    if "raised" in view and "raised" not in want {
+        want = {"raised": False} | want;
+    }
     for (key, expected) in want.items() {
         if key in streams and isinstance(expected, str) {
             if streams[key] != expected {
@@ -646,9 +650,7 @@ test "commands on fixtures return their exit code and print their output" {
     wrong: dict[str, any] = {};
     try {
         for (label, fn, args, kwargs, want) in rows {
-            full: dict[str, any] = {"raised": False};
-            full.update(want);
-            off = _wrong(_capture(fn, args, kwargs), full);
+            off = _wrong(_capture(fn, args, kwargs), want);
             if off {
                 wrong[label] = off;
             }
@@ -1801,15 +1803,17 @@ test "jac check types the same from the JIR cache" {
             }
             # The first check writes the cache, the second reads it.
             outputs: list[str] = [];
+            raised = False;
             for _ in range(2) {
                 JacRuntime.program = JacProgram();
                 view = _capture(
                     analysis.check, [[os.path.join(tmpdir, "main.jac")]], {}
                 );
                 outputs.append(view["out"] + view["err"]);
+                raised = raised or view["raised"];
             }
-            if lost in outputs[1] {
-                wrong[lost] = outputs[1];
+            if raised or lost in outputs[1] {
+                wrong[lost] = outputs;
             }
         }
     }
