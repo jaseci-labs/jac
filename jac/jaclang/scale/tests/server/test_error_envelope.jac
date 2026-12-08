@@ -169,13 +169,16 @@ test "an unhandled server failure stays in the log, off the wire" {
     app = ServingApp();
     app.add_middleware(fail);
     def send(client: any) -> any {
-        return client.get("/anything");
+        return client.get("/anything\nforged");
     }
     (resp, records) = _with_capture(send, ServingTestClient(app=app));
     assert resp.status_code == 500 , resp.text;
     assert resp.json() == {"error": "Internal Server Error"} , resp.text;
     logged = [r.getMessage() for r in records];
     assert any("Traceback" in m and "secret detail" in m for m in logged) , logged;
+    assert any(
+        m.startswith("Unhandled error for GET /anything\\nforged\n") for m in logged
+    ) , logged;
 }
 
 test "webhook exception: opaque failure on the wire, one ERROR record in the log" {

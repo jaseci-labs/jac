@@ -1,5 +1,6 @@
 import json;
 import logging;
+import re;
 import sys;
 import time;
 import from urllib.parse { unquote_plus }
@@ -7,10 +8,13 @@ import from urllib.parse { unquote_plus }
 glob ACCESS_LOGGER_NAME: str = 'jaclang.serving.access',
      access_logger: logging.Logger = logging.getLogger(ACCESS_LOGGER_NAME),
      CREDENTIAL_QUERY_KEYS: set[str] = {'token', 'access_token', 'api_key'},
-     REDACTED_QUERY_VALUE: str = '[REDACTED]';
+     REDACTED_QUERY_VALUE: str = '[REDACTED]',
+     LINE_BREAKING_CHARS: re.Pattern = re.compile(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]');
 
 
 def _scrub_query(query: str) -> str;
+
+def log_safe(text: str) -> str;
 
 
 obj AccessRecord {

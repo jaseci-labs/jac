@@ -2018,7 +2018,7 @@ test "json access log formatter emits one object per request" {
         AccessRecord(
             client='10.0.0.9',
             method='POST',
-            path='/walker/Foo',
+            path='/walker/Foo\r\n127.0.0.1 "GET /admin HTTP/1.1" 200',
             status=201,
             bytes_sent=42,
             duration_ms=3.5,
@@ -2028,7 +2028,10 @@ test "json access log formatter emits one object per request" {
     );
     payload = json.loads(AccessJsonFormatter().format(rec));
     assert payload['method'] == 'POST';
-    assert payload['path'] == '/walker/Foo';
+    assert payload['path'] == '/walker/Foo\r\n127.0.0.1 "GET /admin HTTP/1.1" 200';
+    text = rec.access.as_text();
+    assert len(text.splitlines()) == 1 , text;
+    assert '/walker/Foo\\r\\n127.0.0.1' in text , text;
     assert payload['status'] == 201;
     assert payload['bytes'] == 42;
     assert payload['request_id'] == 'abc';
