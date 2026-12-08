@@ -97,17 +97,14 @@ impl _project_modules(program: any, `root: any) -> dict[str, uni.Module] {
 
 impl _semantic_metadata(revision: PreparedApplication, program: any) {
     for path in revision.code {
-        revision.semantic[path] = _module_semantic(path, program_for(path, program));
+        actual = program_for(path, program);
+        prefix = base_stem(path) + '.';
+        revision.semantic[path] = {
+            key: value
+            for (key, value) in actual.mtir_map.items()
+            if key.startswith(prefix)
+        };
     }
-}
-
-impl _module_semantic(path: str, program: any) -> dict[str, any] {
-    prefix = base_stem(path) + '.';
-    return {
-        key: value
-        for (key, value) in program.mtir_map.items()
-        if key.startswith(prefix)
-    };
 }
 
 impl _tree_source(
@@ -398,16 +395,17 @@ impl _prepare_sealed(
         );
         pos = data.find(SECTIONS_MAGIC, HEADER_SIZE);
         if pos >= 0 {
-            restored = compiler.selfhost.resolve(path, program);
             compiler._restore_sections(
-                path, restored, read_sections(data, pos + len(SECTIONS_MAGIC))
+                path,
+                compiler.selfhost.resolve(path, program),
+                read_sections(data, pos + len(SECTIONS_MAGIC))
             );
-            revision.semantic[path] = _module_semantic(path, restored);
         }
         revision.native[path] = compiler.get_native_interop_setup(path, program);
         return imports_of(revision.code[path], path);
     }
     _drain(pending, revision.code, expand);
+    _semantic_metadata(revision, program);
     revision.applications = [
         PreparedApplication(
             image_root,
