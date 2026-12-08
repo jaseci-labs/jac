@@ -195,7 +195,9 @@ When a walker or function raises, the caller gets the generic message
 and WebSocket alike; the exception's text and stack go to the server log only.
 To send the caller a reason, choose an error status such as
 `respond(status=409)` (from `jaclang.server.exchange`) before raising: the
-answer keeps that status and the exception's message.
+answer keeps that status and the exception's message. This covers calls that
+answer once; a streaming call that raises after it has started still ends its
+stream with an error frame carrying the exception's message.
 
 Generated client stubs unwrap this for you. When calling from outside Jac,
 read `data.reports` for walkers and `data.result` for functions.
