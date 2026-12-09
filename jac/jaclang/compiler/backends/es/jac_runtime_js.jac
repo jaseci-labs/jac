@@ -1553,11 +1553,19 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       // Python's format-spec mini-language:
       // [[fill]align][sign][#][0][width][grouping][.precision][type]
       if (!format_spec || format_spec === "") return String(value);
-      const m = format_spec.match(/^(?:([\s\S])?([<>=^]))?([+\- ])?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/);
+      const m = format_spec.match(/^(?:([\s\S])?([<>=^]))?([+\- ])?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/u);
       if (!m) return String(value);
       let [, fill, align, sign, alt, zero, widthStr, group, precStr, ftype] = m;
+      // Widths and precision count characters (code points), as in Python.
+      const width = widthStr ? parseInt(widthStr, 10) : 0;
+      const chars = (t) => [...t].length;
       const prec = precStr !== undefined ? parseInt(precStr, 10) : undefined;
       const numeric = ftype !== undefined ? ftype !== "s" : typeof value === "number" || typeof value === "bigint";
+      // Zero padding is fill "0" with "=" alignment unless the spec names its own.
+      if (zero) {
+        if (fill === undefined) fill = "0";
+        if (align === undefined) align = numeric ? "=" : "<";
+      }
       // toFixed and toExponential round exact ties up; Python rounds them to even.
       const round = (x, p, conv) => {
         const up = x[conv](p);
@@ -1566,14 +1574,19 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
         if (!/^50*$/.test(digits.slice(keep + (p > 0 ? 0 : 1))) || Number(digits[keep - 1]) % 2) return up;
         return digits.slice(0, keep) + (exp === undefined ? "" : "e" + exp);
       };
-      const fixed = (x, p) => round(x, p, "toFixed");
+      // toFixed switches to exponent form from 1e21; such values are whole, so print their digits.
+      const fixed = (x, p) => Math.abs(x) < 1e21 ? round(x, p, "toFixed") : BigInt(x).toString() + (p > 0 ? "." + "0".repeat(p) : "");
       const expo = (x, p) => round(x, p, "toExponential").replace(/e([+-])(\d)$/, "e$10$2");
       // "g", and no type with a precision: Python's general format.
       const general = (x, p, bare) => {
         p = p === undefined ? 6 : p === 0 ? 1 : p;
         const exp = x === 0 ? 0 : Number(x.toExponential(p - 1).split("e")[1]);
         let r = exp >= -4 && exp < (bare ? p - 1 : p) ? fixed(x, p - 1 - exp) : expo(x, p - 1);
-        if (!alt && r.includes(".")) r = r.replace(/\.?0+(?=e|$)/, "");
+        // Trailing zeros go from the digits only, never from the exponent ("1.5e-10").
+        if (!alt && r.includes(".")) {
+          const [digits, exp] = r.split("e");
+          r = digits.replace(/\.?0+$/, "") + (exp === undefined ? "" : "e" + exp);
+        }
         if (alt && !r.includes(".")) r = r.replace(/(?=e|$)/, ".");
         if (bare && !/[.e]/.test(r)) r += ".0";
         return r;
@@ -1581,7 +1594,7 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       let body, prefix = "", neg = false;
       if (!numeric) {
         body = String(value);
-        if (prec !== undefined) body = body.slice(0, prec);
+        if (prec !== undefined) body = [...body].slice(0, prec).join("");
       } else if (ftype === "c") {
         body = String.fromCodePoint(Number(value));
       } else {
@@ -1593,8 +1606,11 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
         } else if (ftype === "b" || ftype === "o" || ftype === "x" || ftype === "X") {
           body = n.toString({ b: 2, o: 8, x: 16, X: 16 }[ftype]);
           if (alt) prefix = "0" + ftype;
-        } else if (ftype === "d" || ftype === "n") {
+        } else if (ftype === "d" || (ftype === "n" && (typeof n === "bigint" || (Number.isInteger(n) && prec === undefined)))) {
           body = typeof n === "bigint" ? n.toString() : String(Math.trunc(n));
+        } else if (ftype === "n") {
+          // A fractional value: "n" is "g" without locale grouping.
+          body = general(Number(n), prec, false);
         } else if (ftype === "e" || ftype === "E") {
           body = expo(Number(n), prec === undefined ? 6 : prec);
         } else if (ftype === "f" || ftype === "F") {
@@ -1603,10 +1619,19 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
           body = fixed(Number(n) * 100, prec === undefined ? 6 : prec) + "%";
         } else if (ftype === "g" || ftype === "G" || prec !== undefined) {
           body = general(Number(n), prec, ftype === undefined);
+        } else if (typeof n === "number" && !Number.isInteger(n)) {
+          // Python's repr: shortest digits, exponent form below 1e-4 and from 1e16, two exponent digits.
+          const [mant, exp] = n.toExponential().split("e");
+          body = Number(exp) < -4 || Number(exp) >= 16 ? mant + "e" + exp[0] + exp.slice(1).padStart(2, "0") : String(n);
+          if (alt && !body.includes(".")) body = body.replace(/(?=e|$)/, ".");
         } else {
           body = String(n);
         }
         if (ftype === "X" || ftype === "E" || ftype === "F" || ftype === "G") body = body.toUpperCase();
+        // "#" keeps the decimal point even with no digits after it: f"{1.0:#.0f}" is "1.".
+        if (alt && ftype !== undefined && "eEfF%".includes(ftype) && /^\d/.test(body) && !body.includes(".")) {
+          body = body.replace(/(?=[eE%]|$)/, ".");
+        }
         if (group) {
           const hex = ftype !== undefined && "boxX".includes(ftype);
           const cut = hex ? -1 : body.search(/[.eE%]/);
@@ -1615,22 +1640,17 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
           let digits = cut < 0 ? body : body.slice(0, cut);
           body = digits.replace(every, group) + rest;
           // Zero padding is grouped too: f"{5:08,d}" is "0,000,005".
-          const width = widthStr ? parseInt(widthStr, 10) : 0;
           const signed = neg || sign === "+" || sign === " " ? 1 : 0;
-          while (zero && fill === undefined && align === undefined && signed + prefix.length + body.length < width) {
+          while (fill === "0" && align === "=" && signed + prefix.length + body.length < width) {
             digits = "0" + digits;
             body = digits.replace(every, group) + rest;
           }
         }
       }
       const head = (neg ? "-" : numeric && (sign === "+" || sign === " ") ? sign : "") + prefix;
-      if (zero) {
-        if (fill === undefined) fill = "0";
-        if (align === undefined) align = numeric ? "=" : "<";
-      }
       if (fill === undefined) fill = " ";
       if (align === undefined) align = numeric ? ">" : "<";
-      const padN = (widthStr ? parseInt(widthStr, 10) : 0) - head.length - body.length;
+      const padN = width - chars(head) - chars(body);
       if (padN <= 0) return head + body;
       if (align === "<") return head + body + fill.repeat(padN);
       if (align === "=") return head + fill.repeat(padN) + body;
