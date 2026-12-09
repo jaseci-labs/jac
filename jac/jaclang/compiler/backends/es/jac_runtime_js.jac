@@ -1553,34 +1553,57 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
       // Python's format-spec mini-language:
       // [[fill]align][sign][#][0][width][grouping][.precision][type]
       if (!format_spec || format_spec === "") return String(value);
-      const m = format_spec.match(/^(?:([\s\S])?([<>=^]))?([+\- ])?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/u);
+      const m = format_spec.match(/^(?:([\s\S])?([<>=^]))?([+\- ])?(z)?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([bcdeEfFgGnosxX%])?$/u);
       if (!m) return String(value);
-      let [, fill, align, sign, alt, zero, widthStr, group, precStr, ftype] = m;
+      let [, fill, align, sign, coerce, alt, zero, widthStr, group, precStr, ftype] = m;
       // Widths and precision count characters (code points), as in Python.
       const width = widthStr ? parseInt(widthStr, 10) : 0;
       const chars = (t) => [...t].length;
       const prec = precStr !== undefined ? parseInt(precStr, 10) : undefined;
-      const numeric = ftype !== undefined ? ftype !== "s" : typeof value === "number" || typeof value === "bigint";
+      const numeric = ftype !== undefined ? ftype !== "s" : typeof value === "number" || typeof value === "bigint" || typeof value === "boolean";
       // Zero padding is fill "0" with "=" alignment unless the spec names its own.
       if (zero) {
         if (fill === undefined) fill = "0";
         if (align === undefined) align = numeric ? "=" : "<";
       }
-      // toFixed and toExponential round exact ties up; Python rounds them to even.
-      const round = (x, p, conv) => {
-        const up = x[conv](p);
-        const [digits, exp] = x[conv](Math.min(100, p + 30)).split("e");
-        const keep = digits.indexOf(".") + (p > 0 ? p + 1 : 0);
-        if (!/^50*$/.test(digits.slice(keep + (p > 0 ? 0 : 1))) || Number(digits[keep - 1]) % 2) return up;
-        return digits.slice(0, keep) + (exp === undefined ? "" : "e" + exp);
+      // Digits come from the float's exact binary value, so they are exact at any size and
+      // precision, and exact ties round to even as in Python (toFixed rounds them up, and
+      // toFixed/toExponential stop at 100 digits). scaled(x, k) is x * 10^k rounded, for finite x >= 0.
+      const scaled = (x, k) => {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setFloat64(0, x);
+        const bits = view.getBigUint64(0);
+        const e = Number(bits >> 52n);
+        let num = bits & 0xfffffffffffffn, den = 1n;
+        if (e !== 0) num |= 1n << 52n;
+        const shift = e === 0 ? -1074 : e - 1075;
+        if (shift >= 0) num <<= BigInt(shift); else den <<= BigInt(-shift);
+        if (k >= 0) num *= 10n ** BigInt(k); else den *= 10n ** BigInt(-k);
+        const q = num / den, twice = (num % den) * 2n;
+        return twice > den || (twice === den && q % 2n === 1n) ? q + 1n : q;
       };
-      // toFixed switches to exponent form from 1e21; such values are whole, so print their digits.
-      const fixed = (x, p) => Math.abs(x) < 1e21 ? round(x, p, "toFixed") : BigInt(x).toString() + (p > 0 ? "." + "0".repeat(p) : "");
-      const expo = (x, p) => round(x, p, "toExponential").replace(/e([+-])(\d)$/, "e$10$2");
+      const fixed = (x, p) => {
+        const d = scaled(x, p).toString().padStart(p + 1, "0");
+        return p > 0 ? d.slice(0, -p) + "." + d.slice(-p) : d;
+      };
+      const expo = (x, p) => {
+        let exp = 0, d = "0".repeat(p + 1);
+        if (x !== 0) {
+          // The shortest repr's exponent can be one too high ("1e+23" is 9.99...e22), so start
+          // one lower and step up until the digits fit; a rounding carry also steps up once.
+          exp = Number(x.toExponential().split("e")[1]) - 1;
+          d = scaled(x, p - exp).toString();
+          while (d.length > p + 1) {
+            exp += 1;
+            d = scaled(x, p - exp).toString();
+          }
+        }
+        return d[0] + (p > 0 ? "." + d.slice(1) : "") + "e" + (exp < 0 ? "-" : "+") + String(Math.abs(exp)).padStart(2, "0");
+      };
       // "g", and no type with a precision: Python's general format.
       const general = (x, p, bare) => {
         p = p === undefined ? 6 : p === 0 ? 1 : p;
-        const exp = x === 0 ? 0 : Number(x.toExponential(p - 1).split("e")[1]);
+        const exp = Number(expo(x, p - 1).split("e")[1]);
         let r = exp >= -4 && exp < (bare ? p - 1 : p) ? fixed(x, p - 1 - exp) : expo(x, p - 1);
         // Trailing zeros go from the digits only, never from the exponent ("1.5e-10").
         if (!alt && r.includes(".")) {
@@ -1616,7 +1639,9 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
         } else if (ftype === "f" || ftype === "F") {
           body = fixed(Number(n), prec === undefined ? 6 : prec);
         } else if (ftype === "%") {
-          body = fixed(Number(n) * 100, prec === undefined ? 6 : prec) + "%";
+          // A huge value can overflow when scaled: Python shows "inf%".
+          const scaledUp = Number(n) * 100;
+          body = (Number.isFinite(scaledUp) ? fixed(scaledUp, prec === undefined ? 6 : prec) : "inf") + "%";
         } else if (ftype === "g" || ftype === "G" || prec !== undefined) {
           body = general(Number(n), prec, ftype === undefined);
         } else if (typeof n === "number" && !Number.isInteger(n)) {
@@ -1628,6 +1653,8 @@ glob JAC_RUNTIME_JS_OBJECT: str = r"""{
           body = String(n);
         }
         if (ftype === "X" || ftype === "E" || ftype === "F" || ftype === "G") body = body.toUpperCase();
+        // "z" drops the sign of a value that rounds to zero: f"{-0.001:z.1f}" is "0.0".
+        if (coerce && neg && /^\d/.test(body) && !/[1-9]/.test(body.split(/[eE]/)[0])) neg = false;
         // "#" keeps the decimal point even with no digits after it: f"{1.0:#.0f}" is "1.".
         if (alt && ftype !== undefined && "eEfF%".includes(ftype) && /^\d/.test(body) && !body.includes(".")) {
           body = body.replace(/(?=[eE%]|$)/, ".");

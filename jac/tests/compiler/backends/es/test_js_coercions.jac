@@ -185,7 +185,16 @@ test "client f-string format specs match Python" {
         (1.25e+22, ",.0f"),
         ("😀", ".1s"),
         ("😀", "5"),
-        ("a", "😀>4")
+        ("a", "😀>4"),
+        (1e+307, "%"),
+        (1e+307, ".17g"),
+        (1e+23, ".17g"),
+        (0.1, ".120f"),
+        (5e-324, ".3e"),
+        (True, ">5"),
+        (False, ".1f"),
+        (-0.001, "z.1f"),
+        (-0.001, "z.1e")
     ];
     calls = [
         "format(" + repr(value) + ", " + repr(spec) + ")" for (value, spec) in cases
