@@ -379,15 +379,14 @@ impl EsastGenPass._convert_assignment_target(
             if (not isinstance(kv, uni.KVPair) or (kv.key is None)) {
                 continue;
             }
-            key_expr = cast(
-                es.Expression,
-                kv.key.gen.es_ast
-                    or self.sync_loc(es.Identifier(name='key'), jac_node=kv.key)
-            );
+            (key_expr, computed) = self._dict_key(kv.key);
             (value_pattern, _, _) = self._convert_assignment_target(kv.value);
             assignment = self.sync_loc(
                 es.AssignmentProperty(
-                    key=key_expr, value=cast(es.Pattern, value_pattern), shorthand=False
+                    key=key_expr,
+                    value=cast(es.Pattern, value_pattern),
+                    shorthand=False,
+                    computed=computed
                 ),
                 jac_node=kv
             );

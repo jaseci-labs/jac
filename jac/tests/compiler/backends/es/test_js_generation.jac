@@ -520,9 +520,19 @@ test "each source's JavaScript has its snippets and balanced brackets" {
             ["let x = 1", "let x = 2"]
         ),
         "builtin name used as a dict key lowers to that key, not the 'key' fallback": (
-            'def make_cfg() -> dict[any, any] {\n    return {type: "email", label: "Email"};\n}\n',
-            ['type: "email"'],
-            ['key: "email"', '"key": "email"']
+            'def make_cfg() -> dict[any, any] {\n    return {type: "email", label: "Email", int: 1};\n}\n',
+            ['{type: "email", label: "Email", int: 1}'],
+            ["_jac", 'key: "email"', '"key": "email"']
+        ),
+        "dict destructuring keys lower like dict literal keys": (
+            'def unpack(o: dict[any, any], k: str) -> list[any] {\n    {type: t, "a": x, (k): y, k + "z": w} = o;\n    return [t, x, y, w];\n}\n',
+            ['let {type: t, "a": x, [k]: y, [(k + "z")]: w} = o;'],
+            ["_jac"]
+        ),
+        "self and reactive state names as dict keys stay names, not their values": (
+            'obj Box {\n    def cfg() -> dict[any, any] {\n        return {self: 1};\n    }\n}\n\ndef:pub Counter() -> JsxElement {\n    has count: int = 0;\n    d = {count: 1};\n    return <div>{d}</div>;\n}\n',
+            ["return {self: 1};", "let d = {count: 1};"],
+            ["{this: 1}", "{__jacS_count.val: 1}"]
         )
     };
     off = off_js(

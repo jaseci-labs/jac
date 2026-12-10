@@ -813,6 +813,7 @@ walker EsastGenPass(TreePass) {
     def _gen_seq_array(nd: uni.ListVal | uni.TupleVal | uni.SetVal) -> None;
     can exit_tuple_val with uni.TupleVal exit;
     can exit_dict_val with uni.DictVal exit;
+    def _dict_key(key: uni.Expr) -> tuple[es.Expression, bool];
     can exit_list_compr with uni.ListCompr exit;
     can exit_set_compr with uni.SetCompr exit;
     can exit_gen_compr with uni.GenCompr exit;

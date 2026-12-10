@@ -63,6 +63,9 @@ impl EsastGenPass._in_identifier_slot(nd: uni.UniNode) -> bool {
     if isinstance(parent, uni.KWPair) {
         return parent.key is nd;
     }
+    if isinstance(parent, uni.KVPair) {
+        return (parent.key is nd) and isinstance(parent.parent, uni.DictVal);
+    }
     if isinstance(parent, uni.AtomTrailer) {
         return parent.is_attr and (parent.right is nd);
     }
@@ -144,7 +147,7 @@ impl EsastGenPass.exit_builtin_type with uni.BuiltinType exit {
     }
     type_name = here.sym_name;
     prim_ref = None
-        if self._in_type_slot(here)
+        if self._in_type_slot(here) or self._in_identifier_slot(here)
         else self._primitive_type_ref(type_name, here);
     if prim_ref is not None {
         here.gen.es_ast = prim_ref;
@@ -605,31 +608,33 @@ impl EsastGenPass.exit_dict_val with uni.DictVal exit {
             }
             continue;
         }
-        key = cast(
-            es.Expression,
-            kv_pair.key.gen.es_ast
-                or self.sync_loc(es.Literal(value='key'), jac_node=kv_pair.key)
-        );
+        (key, computed) = self._dict_key(kv_pair.key);
         value = cast(
             es.Expression,
             kv_pair.value.gen.es_ast
                 or self.sync_loc(es.Literal(value=None), jac_node=kv_pair.value)
         );
         prop = self.sync_loc(
-            es.Property(
-                key=key,
-                value=value,
-                kind='init',
-                computed=not isinstance(
-                    kv_pair.key, (uni.Name, uni.Literal, uni.MultiString)
-                )
-            ),
+            es.Property(key=key, value=value, kind='init', computed=computed),
             jac_node=kv_pair
         );
         properties.append(prop);
     }
     obj_expr = self.sync_loc(es.ObjectExpression(properties=properties), jac_node=here);
     here.gen.es_ast = obj_expr;
+}
+
+impl EsastGenPass._dict_key(key: uni.Expr) -> tuple[es.Expression, bool] {
+    if isinstance(key, uni.Name) {
+        return (self.sync_loc(es.Identifier(name=key.sym_name), jac_node=key), False);
+    }
+    return (
+        cast(
+            es.Expression,
+            key.gen.es_ast or self.sync_loc(es.Literal(value='key'), jac_node=key)
+        ),
+        not isinstance(key, (uni.Literal, uni.MultiString))
+    );
 }
 
 impl EsastGenPass._gen_seq_array(nd: uni.ListVal | uni.TupleVal | uni.SetVal) -> None {
