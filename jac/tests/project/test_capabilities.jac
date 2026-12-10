@@ -46,271 +46,202 @@ def reset_config {
     config_mod._config = None;
 }
 
-def make_project(toml: str) -> tuple[str, Path] {
-    tmp = tempfile.mkdtemp(prefix="jac_cap_test_");
-    project_dir = Path(tmp) / "proj";
+"""Write `toml` and a main.jac entry under `base_dir/name`, and load its config."""
+def load_project(base_dir: Path, name: str, toml: str) -> JacConfig {
+    project_dir = base_dir / name;
     project_dir.mkdir();
     (project_dir / "jac.toml").write_text(toml);
-    return (tmp, project_dir);
+    (project_dir / "main.jac").write_text("with entry {\n    print(\"hi\");\n}\n");
+    reset_config();
+    return JacConfig.load(project_dir / "jac.toml");
 }
 
-glob SERVE_PKGS = ["python-dotenv"],
-     DEPLOY_PKGS = ["kubernetes", "docker"],
-     DB_DRIVER_PKGS = ["pymongo", "redis", "sqlalchemy", "psycopg", "psycopg2"];
+glob PLAIN_TOML = '[project]\nname = "svc"\nversion = "0.1.0"\nentry-point = "main"\n',
+     SERVICE_TOML = '[project]\nname = "svc"\nversion = "0.1.0"\nkind = "service"\nentry-point = "main"\n',
+     CLI_TOML = '[project]\nname = "cli"\nversion = "0.1.0"\nkind = "cli"\nentry-point = "main"\n',
+     MONITORING = '\n[scale.monitoring]\nenabled = true\n',
+     K8S_TARGET = '\n[scale.deploy]\ntarget = "kubernetes"\n';
 
 # ===== Registry =====
-test "registry builds a Capability per spec entry" {
+test "the registry builds one cached Capability per spec entry" {
     registry = get_capability_registry();
+    assert registry is get_capability_registry();
     assert set(registry.keys()) == set(CAPABILITY_SPECS.keys());
+    assert set(all_capability_names()) == set(CAPABILITY_SPECS.keys());
     for (name, cap) in registry.items() {
-        assert isinstance(cap, Capability);
-        assert cap.name == name;
-        assert cap.context in (RUNTIME, DEPLOY);
-        assert len(cap.deps) >= 1;
+        assert isinstance(cap, Capability) and cap.name == name , name;
+        assert len(cap.deps) >= 1 , name;
     }
-}
-
-test "registry is a cached singleton" {
-    assert get_capability_registry() is get_capability_registry();
-}
-
-test "serve is runtime, deploy.k8s is deploy-context" {
-    registry = get_capability_registry();
-    assert registry["serve"].context == RUNTIME;
-    assert registry["deploy.k8s"].context == DEPLOY;
-    assert "kubernetes" in registry["deploy.k8s"].deps;
-    assert "docker" in registry["deploy.k8s"].deps;
-}
-
-test "get_capability returns None for unknown" {
-    assert get_capability("nope") is None;
-    assert "serve" in all_capability_names();
-    assert "monitoring" in all_capability_names();
+    assert {
+        name
+        for (name, cap) in registry.items()
+        if cap.context == DEPLOY
+    }
+        == {"deploy.k8s"};
+    assert all(
+        cap.context == RUNTIME or name == "deploy.k8s"
+        for (name, cap) in registry.items()
+    );
+    assert set(registry["deploy.k8s"].deps) == {"docker", "kubernetes", "requests"};
+    # the data capabilities were retired with #8000
+    for name in ["data.mongo", "data.redis", "data.sql", "nope"] {
+        assert get_capability(name) is None , name;
+        assert name not in all_capability_names() , name;
+    }
 }
 
 # ===== Intent derivation =====
-test "retired data capabilities are gone from the registry (#8000)" {
-    for retired in ["data.mongo", "data.redis", "data.sql"] {
-        assert get_capability(retired) is None;
-        assert retired not in all_capability_names();
-    }
-}
-
-test "legacy database backends imply no capability (#8000)" {
-    # Pre-0.36 tomls carried [scale.database] backend = "mongo"/"redis"; those
-    # drivers are gone, so the intent maps to nothing rather than closing a
-    # served app over pymongo/redis.
-    assert derive_capabilities({"database": {"backend": "mongo"}}, []) == set();
-    assert derive_capabilities({"database": {"backend": "redis"}}, []) == set();
-    assert derive_capabilities({"events": {"backend": "redis"}}, []) == set();
-}
-
-test "deploy target implies deploy.k8s" {
-    caps = derive_capabilities({"deploy": {"target": "kubernetes"}}, []);
-    assert "deploy.k8s" in caps;
-}
-
-test "enabled flags imply capabilities" {
-    caps = derive_capabilities(
-        {
-            "monitoring": {"enabled": True},
-            "tracing": {"enabled": True},
-            "scheduler": {"enabled": False}
-        },
-        []
-    );
-    assert "monitoring" in caps;
-    assert "tracing" in caps;
-    assert "scheduler" not in caps;
-}
-
-test "storage backends derive capabilities" {
-    caps = derive_capabilities({"storage": {"backend": "s3"}}, []);
-    assert "storage.s3" in caps;
-}
-
-test "command-implied capabilities are merged in" {
-    caps = derive_capabilities(
-        {"monitoring": {"enabled": True}}, command_capabilities("serve", scale=True)
-    );
-    assert "serve" in caps;
-    assert "deploy.k8s" in caps;
-    assert "monitoring" in caps;
-}
-
-test "empty or non-dict intent yields only command caps" {
-    assert derive_capabilities({}, ["serve"]) == {"serve"};
-    assert derive_capabilities(None, ["serve"]) == {"serve"};
-    assert derive_capabilities({}, None) == set();
-}
-
-test "serve derives no database capability under any intent (#8000)" {
-    # #7137's auto-added data.mongo silently closed every served/deployed scale
-    # app over pymongo, which no code path can use since #7947. The Postgres
-    # driver is vendored with the runtime, never installed as a capability.
-    for intent in [
-        {},
-        {"gateway": {"colocate": False}},
-        {"database": {"type": "postgres"}}
-    ] {
-        for caps_cmds in [
-            command_capabilities("serve"),
-            command_capabilities("serve", scale=True)
-        ] {
-            caps = derive_capabilities(intent, caps_cmds);
-            data_caps = [
-                c
-                for c in caps
-                if c.startswith("data.")
-            ];
-            assert data_caps == [] , f"intent {intent} derived {data_caps}";
-        }
-    }
-}
-
-# ===== command_capabilities =====
-test "command_capabilities maps action and scale flag" {
+test "derive_capabilities maps scale intent and command capabilities" {
     assert command_capabilities("serve") == ["serve"];
     assert command_capabilities("serve", scale=True) == ["serve", "deploy.k8s"];
     assert command_capabilities("execute") == [];
     assert command_capabilities("build") == [];
+    serve = command_capabilities("serve");
+    scale_serve = command_capabilities("serve", scale=True);
+    rows: list[any] = [
+        # #8000: pre-0.36 [scale.database] mongo/redis backends map to nothing
+        ({"database": {"backend": "mongo"}}, [], set()),
+        ({"database": {"backend": "redis"}}, [], set()),
+        ({"events": {"backend": "redis"}}, [], set()),
+        ({"deploy": {"target": "kubernetes"}}, [], {"deploy.k8s"}),
+        (
+            {
+                "monitoring": {"enabled": True},
+                "tracing": {"enabled": True},
+                "scheduler": {"enabled": False}
+            },
+            [],
+            {"monitoring", "tracing"}
+        ),
+        ({"storage": {"backend": "s3"}}, [], {"storage.s3"}),
+        (
+            {"monitoring": {"enabled": True}},
+            scale_serve,
+            {"serve", "deploy.k8s", "monitoring"}
+        ),
+        ({}, ["serve"], {"serve"}),
+        (None, ["serve"], {"serve"}),
+        ({}, None, set()),
+        # #8000: serve adds no data capability (#7137 closed every served app
+        # over pymongo); the Postgres driver is vendored with the runtime
+        ({}, serve, {"serve"}),
+        ({"gateway": {"colocate": False}}, serve, {"serve"}),
+        ({"database": {"type": "postgres"}}, serve, {"serve"}),
+        ({}, scale_serve, {"serve", "deploy.k8s"}),
+        ({"gateway": {"colocate": False}}, scale_serve, {"serve", "deploy.k8s"}),
+        ({"database": {"type": "postgres"}}, scale_serve, {"serve", "deploy.k8s"})
+    ];
+    wrong = [
+        (intent, cmds, derive_capabilities(intent, cmds), want)
+        for (intent, cmds, want) in rows
+        if derive_capabilities(intent, cmds) != want
+    ];
+    assert not wrong , wrong;
 }
 
 # ===== Closure resolution =====
-test "runtime closure excludes deploy-context deps" {
-    closure = resolve_closure({"serve", "deploy.k8s"}, RUNTIME);
-    assert "deploy.k8s" not in closure.capabilities;
-    assert "serve" in closure.capabilities;
-    for pkg in DEPLOY_PKGS {
-        assert pkg not in closure.deps;
+test "closures keep deploy-only capabilities out of the runtime closure" {
+    # Each context's (capabilities, packages). The pod runtime never carries
+    # kubernetes, docker or a database driver; the operator's deploy closure
+    # carries everything.
+    rows: list[any] = [
+        (
+            {"serve", "deploy.k8s"},
+            (["serve"], ["python-dotenv"]),
+            (
+                ["deploy.k8s", "serve"],
+                ["docker", "kubernetes", "python-dotenv", "requests"]
+            )
+        ),
+        (
+            {"monitoring"},
+            (["monitoring"], ["prometheus-client", "requests"]),
+            (["monitoring"], ["prometheus-client", "requests"])
+        ),
+        (
+            derive_capabilities(
+                {"monitoring": {"enabled": True}},
+                command_capabilities("serve", scale=True)
+            ),
+            (
+                ["monitoring", "serve"],
+                ["prometheus-client", "python-dotenv", "requests"]
+            ),
+            (
+                ["deploy.k8s", "monitoring", "serve"],
+                [
+                    "docker",
+                    "kubernetes",
+                    "prometheus-client",
+                    "python-dotenv",
+                    "requests"
+                ]
+            )
+        ),
+        # a plain run pulls zero scale deps
+        (derive_capabilities({}, command_capabilities("execute")), ([], []), ([], []))
+    ];
+    wrong: list[any] = [];
+    for (caps, runtime, deploy) in rows {
+        closures = resolve_closures(caps);
+        for (ctx, want) in [(RUNTIME, runtime), (DEPLOY, deploy)] {
+            closure = closures[ctx];
+            got = (sorted(closure.capabilities), closure.package_names());
+            if got != want
+                or closure.context != ctx
+                or closure.is_empty() != (want == ([], []))
+                or resolve_closure(caps, ctx).deps != closure.deps {
+                wrong.append((sorted(caps), ctx, got, want));
+            }
+        }
     }
-    for pkg in SERVE_PKGS {
-        assert pkg in closure.deps;
-    }
-}
-
-test "deploy closure includes everything" {
-    closure = resolve_closure({"serve", "deploy.k8s"}, DEPLOY);
-    assert "deploy.k8s" in closure.capabilities;
-    assert "serve" in closure.capabilities;
-    for pkg in DEPLOY_PKGS {
-        assert pkg in closure.deps;
-    }
-}
-
-test "closure deps carry the registry pins" {
-    closure = resolve_closure({"monitoring"}, RUNTIME);
-    assert closure.deps["prometheus-client"] == ">=0.21.0,<1.0.0";
-}
-
-test "resolve_closure raises on unknown capability" {
+    assert not wrong , wrong;
+    # deps carry the registry pins
+    assert resolve_closure({"monitoring"}, RUNTIME).deps["prometheus-client"]
+        == ">=0.21.0,<1.0.0";
     raised = False;
     try {
         resolve_closure({"serve", "bogus"}, RUNTIME);
     } except ValueError as e {
         raised = True;
-        assert "bogus" in str(e);
-        assert "Available:" in str(e);
+        assert "bogus" in str(e) and "Available:" in str(e) , str(e);
     }
     assert raised , "Expected ValueError for unknown capability";
 }
 
-test "resolve_closures returns both contexts" {
-    closures = resolve_closures({"serve", "monitoring", "deploy.k8s"});
-    assert closures[RUNTIME].context == RUNTIME;
-    assert closures[DEPLOY].context == DEPLOY;
-    assert "kubernetes" not in closures[RUNTIME].deps;
-    assert "kubernetes" in closures[DEPLOY].deps;
-}
-
-test "CapabilityClosure helpers" {
-    empty = resolve_closure(set(), RUNTIME);
-    assert empty.is_empty();
-    full = resolve_closure({"serve"}, RUNTIME);
-    assert not full.is_empty();
-    assert full.package_names() == sorted(full.deps.keys());
-}
-
-# ===== Headline acceptance: the k8s split =====
-test "k8s split -- pod runtime never carries kubernetes, docker, or a db driver" {
-    intent = {"monitoring": {"enabled": True}};
-    caps = derive_capabilities(intent, command_capabilities("serve", scale=True));
-    closures = resolve_closures(caps);
-
-    runtime = closures[RUNTIME];
-    deploy = closures[DEPLOY];
-
-    # Runtime (pod image): serve + monitoring, never deploy clients and never
-    # a database driver -- Postgres support is vendored with the runtime.
-    assert "python-dotenv" in runtime.deps;
-    assert "prometheus-client" in runtime.deps;
-    assert "kubernetes" not in runtime.deps;
-    assert "docker" not in runtime.deps;
-    for pkg in DB_DRIVER_PKGS {
-        assert pkg not in runtime.deps , f"serve closure must not carry {pkg}";
-        assert pkg not in deploy.deps , f"deploy closure must not carry {pkg}";
-    }
-
-    # Deploy (operator/CI): everything, including kubernetes + docker.
-    assert "kubernetes" in deploy.deps;
-    assert "docker" in deploy.deps;
-}
-
-test "plain run pulls zero scale deps" {
-    closures = resolve_closures(
-        derive_capabilities({}, command_capabilities("execute"))
-    );
-    assert closures[RUNTIME].is_empty();
-    assert closures[DEPLOY].is_empty();
-}
-
 # ===== Config integration =====
-test "resolve_config_closures reads [scale] intent from jac.toml" {
-    reset_config();
-    (tmp, project_dir) = make_project(
-        '[project]\nname = "svc"\nversion = "0.1.0"\n\n[scale.monitoring]\nenabled = true\n'
-    );
+test "resolve_config_closures reads the [scale] intent from jac.toml" {
+    # (intent, runtime packages, deploy packages) for `jac serve --scale`
+    want = {
+        PLAIN_TOML + MONITORING: (
+            {"monitoring": {"enabled": True}},
+            ["prometheus-client", "python-dotenv", "requests"],
+            ["docker", "kubernetes", "prometheus-client", "python-dotenv", "requests"]
+        ),
+        # #8000: no scale sections, no database driver
+        PLAIN_TOML: (
+            {},
+            ["python-dotenv"],
+            ["docker", "kubernetes", "python-dotenv", "requests"]
+        )
+    };
+    tmp = Path(tempfile.mkdtemp(prefix="jac_cap_test_"));
+    got: dict[str, any] = {};
     try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        intent = scale_intent_from_config(config);
-        assert intent["monitoring"]["enabled"] is True;
-
-        closures = resolve_config_closures(config, action="serve", scale=True);
-        assert "prometheus-client" in closures[RUNTIME].deps;
-        assert "kubernetes" not in closures[RUNTIME].deps;
-        assert "kubernetes" in closures[DEPLOY].deps;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "scale serve with no scale sections carries no database driver (#8000)" {
-    reset_config();
-    (tmp, project_dir) = make_project('[project]\nname = "svc"\nversion = "0.1.0"\n');
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        closures = resolve_config_closures(config, action="serve", scale=True);
-        for pkg in DB_DRIVER_PKGS {
-            assert pkg not in closures[RUNTIME].deps;
-            assert pkg not in closures[DEPLOY].deps;
+        for (i, toml) in enumerate(want) {
+            config = load_project(tmp, f"p{i}", toml);
+            closures = resolve_config_closures(config, action="serve", scale=True);
+            got[toml] = (
+                scale_intent_from_config(config),
+                closures[RUNTIME].package_names(),
+                closures[DEPLOY].package_names()
+            );
         }
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
     }
-}
-
-test "scale_intent_from_config empty when no scale section" {
-    reset_config();
-    (tmp, project_dir) = make_project('[project]\nname = "svc"\nversion = "0.1.0"\n');
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        assert scale_intent_from_config(config) == {};
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
+    assert got == want , got;
 }
 
 # ===== Reverse lookup + capability-oriented errors =====
@@ -347,10 +278,9 @@ test "package_missing_error routes through the providing capability" {
 
 # ===== Installer integration (.jac/venv sync) =====
 test "python provider installs a capability closure into .jac/venv" {
-    reset_config();
-    (tmp, project_dir) = make_project('[project]\nname = "svc"\nversion = "0.1.0"\n');
+    tmp = Path(tempfile.mkdtemp(prefix="jac_cap_test_"));
     try {
-        config = JacConfig.load(project_dir / "jac.toml");
+        config = load_project(tmp, "proj", PLAIN_TOML);
         python = PythonProvider();
         closure = resolve_closure({"serve", "deploy.k8s"}, RUNTIME);
         specs = [
@@ -373,21 +303,9 @@ test "python provider installs a capability closure into .jac/venv" {
             # runtime closure must not push deploy clients to pip
             assert "kubernetes>=34.1.0,<35.0.0" not in installed_args;
         }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "installing an empty spec list is a no-op success" {
-    reset_config();
-    (tmp, project_dir) = make_project('[project]\nname = "svc"\nversion = "0.1.0"\n');
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
+        # installing an empty spec list is a no-op success
         with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            result = python.install_specs(config, [], InstallContext());
-            assert result;
+            assert python.install_specs(config, [], InstallContext());
             mock_pip.assert_not_called();
         }
     } finally {
@@ -465,131 +383,67 @@ test "ensure_global_capability is a no-op when tooling is already present" {
 }
 
 # ===== Install wiring (capability_dependencies) =====
-def make_service_project(scale_toml: str) -> tuple[str, Path] {
-    tmp = tempfile.mkdtemp(prefix="jac_capinst_");
-    project_dir = Path(tmp) / "svc";
-    project_dir.mkdir();
-    (project_dir / "jac.toml").write_text(
-        '[project]\nname = "svc"\nversion = "0.1.0"\nkind = "service"\n'
-        'entry-point = "main"\n\n'
-            + scale_toml
-    );
-    (project_dir / "main.jac").write_text("with entry {\n    print(\"hi\");\n}\n");
-    return (tmp, project_dir);
-}
-
-def _capability_specs(config: JacConfig, scale: bool) -> list[str] {
+test "capability_dependencies pins each package to the capability that pulled it in" {
+    # (toml, --scale, detected intents) -> {pip spec: origin}
+    serve_monitoring = {
+        "prometheus-client>=0.21.0,<1.0.0": "capability:monitoring",
+        "python-dotenv>=1.2.1,<2.0.0": "capability:serve",
+        "requests>=2.32.0,<3.0.0": "capability:monitoring"
+    };
+    deploy_k8s = {
+        "docker>=7.1.0,<8.0.0": "capability:deploy.k8s",
+        "kubernetes>=34.1.0,<35.0.0": "capability:deploy.k8s",
+        "python-dotenv>=1.2.1,<2.0.0": "capability:serve",
+        "requests>=2.32.0,<3.0.0": "capability:deploy.k8s"
+    };
+    rows: list[any] = [
+        # serve comes from the service kind, monitoring from [scale]
+        (SERVICE_TOML + MONITORING, False, [], serve_monitoring),
+        (
+            SERVICE_TOML + K8S_TARGET,
+            False,
+            [],
+            {"python-dotenv>=1.2.1,<2.0.0": "capability:serve"}
+        ),
+        (SERVICE_TOML + K8S_TARGET, True, [], deploy_k8s),
+        # #7206: no kind and a plain main.jac infer kind=cli, yet [scale] means served
+        (PLAIN_TOML + MONITORING, False, [], serve_monitoring),
+        (
+            PLAIN_TOML + MONITORING,
+            True,
+            [],
+            deploy_k8s | {"prometheus-client>=0.21.0,<1.0.0": "capability:monitoring"}
+        ),
+        (CLI_TOML, False, [], {}),
+        (
+            CLI_TOML,
+            False,
+            ["llm"],
+            {
+                "httpx>=0.27.0": "capability:llm",
+                "litellm>=1.102.1,<1.103.0": "capability:llm",
+                "loguru>=0.7.2,<0.8.0": "capability:llm",
+                "pillow>=12.0.0,<14.0.0": "capability:llm"
+            }
+        )
+    ];
     python = PythonProvider();
-    return python.specs_for(capability_dependencies(config, scale=scale));
-}
-
-test "capability_dependencies resolves runtime closure from config + kind" {
-    reset_config();
-    (tmp, project_dir) = make_service_project('[scale.monitoring]\nenabled = true\n');
+    tmp = Path(tempfile.mkdtemp(prefix="jac_capinst_"));
+    wrong: list[any] = [];
     try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        deps = capability_dependencies(config, scale=False);
-        specs = _capability_specs(config, scale=False);
-        joined = " ".join(specs);
-        # serve (command-implied by the service kind) + monitoring (config-implied)
-        assert "python-dotenv>=1.2.1,<2.0.0" in specs;
-        assert "prometheus-client>=0.21.0,<1.0.0" in specs;
-        # runtime closure must never carry deploy-only clients or a db driver
-        assert "kubernetes" not in joined;
-        assert "docker" not in joined;
-        assert "pymongo" not in joined;
-        assert "sqlalchemy" not in joined;
-        # every entry is traceable to the capability that pulled it in
-        origins = {d.name: d.origin for d in deps};
-        assert origins["prometheus-client"] == "capability:monitoring";
-        assert origins["python-dotenv"] == "capability:serve";
+        for (i, (toml, scale, intents, want)) in enumerate(rows) {
+            config = load_project(tmp, f"p{i}", toml);
+            deps = capability_dependencies(
+                config, scale=scale, detected_intents=intents
+            );
+            got = {python.specs_for([d])[0]: d.origin for d in deps};
+            if got != want or sorted(python.specs_for(deps)) != sorted(want) {
+                wrong.append((i, got));
+            }
+        }
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
     }
-}
-
-test "capability_dependencies --scale adds the deploy closure" {
-    reset_config();
-    (tmp, project_dir) = make_service_project(
-        '[scale.deploy]\ntarget = "kubernetes"\n'
-    );
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        specs = _capability_specs(config, scale=True);
-        assert "kubernetes>=34.1.0,<35.0.0" in specs;
-        assert "docker>=7.1.0,<8.0.0" in specs;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "scale app inferred as kind=cli still installs the serve closure (#7206)" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_capinst_");
-    project_dir = Path(tmp) / "svc";
-    project_dir.mkdir();
-    # No [project] kind + plain main.jac -> resolve_app_kind infers "cli"
-    # (action="execute"), yet [scale] means the app is served.
-    (project_dir / "jac.toml").write_text(
-        '[project]\nname = "svc"\nversion = "0.1.0"\nentry-point = "main"\n\n'
-        '[scale.monitoring]\nenabled = true\n'
-    );
-    (project_dir / "main.jac").write_text("with entry {\n    print(\"hi\");\n}\n");
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        # plain install: serve deps land despite kind=cli
-        runtime = _capability_specs(config, scale=False);
-        assert "python-dotenv>=1.2.1,<2.0.0" in runtime;
-        assert "prometheus-client>=0.21.0,<1.0.0" in runtime;
-        assert "kubernetes" not in " ".join(runtime);
-        # --scale additionally pulls the deploy clients
-        deploy = _capability_specs(config, scale=True);
-        assert "kubernetes>=34.1.0,<35.0.0" in deploy;
-        assert "docker>=7.1.0,<8.0.0" in deploy;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "capability_dependencies is empty for a plain cli project" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_capinst_");
-    project_dir = Path(tmp) / "cli";
-    project_dir.mkdir();
-    (project_dir / "jac.toml").write_text(
-        '[project]\nname = "cli"\nversion = "0.1.0"\nkind = "cli"\nentry-point = "main"\n'
-    );
-    (project_dir / "main.jac").write_text("with entry {\n    print(\"hi\");\n}\n");
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        assert capability_dependencies(config, scale=False) == [];
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "capability_dependencies honors detected intents" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_capinst_");
-    project_dir = Path(tmp) / "cli";
-    project_dir.mkdir();
-    (project_dir / "jac.toml").write_text(
-        '[project]\nname = "cli"\nversion = "0.1.0"\nkind = "cli"\nentry-point = "main"\n'
-    );
-    (project_dir / "main.jac").write_text("with entry {\n    print(\"hi\");\n}\n");
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        deps = capability_dependencies(config, detected_intents=["llm"]);
-        names = {d.name for d in deps};
-        assert "litellm" in names;
-        origins = {d.origin for d in deps};
-        assert origins == {"capability:llm"};
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
+    assert not wrong , wrong;
 }
