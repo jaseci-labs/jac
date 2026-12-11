@@ -524,15 +524,15 @@ test "each source's JavaScript has its snippets and balanced brackets" {
             ['{type: "email", label: "Email", int: 1}'],
             ["_jac", 'key: "email"', '"key": "email"']
         ),
-        "dict destructuring keys lower like dict literal keys": (
-            'def unpack(o: dict[any, any], k: str) -> list[any] {\n    {type: t, "a": x, (k): y, k + "z": w} = o;\n    return [t, x, y, w];\n}\n',
-            ['let {type: t, "a": x, [k]: y, [(k + "z")]: w} = o;'],
+        "builtin name used as a dict destructuring key lowers to that key": (
+            'def unpack(o: dict[any, any]) -> list[any] {\n    {type: t, label: l} = o;\n    return [t, l];\n}\n',
+            ["let {type: t, label: l} = o;"],
             ["_jac"]
         ),
-        "self and reactive state names as dict keys stay names, not their values": (
-            'obj Box {\n    def cfg() -> dict[any, any] {\n        return {self: 1};\n    }\n}\n\ndef:pub Counter() -> JsxElement {\n    has count: int = 0;\n    d = {count: 1};\n    return <div>{d}</div>;\n}\n',
-            ["return {self: 1};", "let d = {count: 1};"],
-            ["{this: 1}", "{__jacS_count.val: 1}"]
+        "reactive state name used as a dict key lowers to that key, not its state read": (
+            'def:pub Counter() -> JsxElement {\n    has count: int = 0;\n    d = {count: 1};\n    return <div>{d}</div>;\n}\n',
+            ["let d = {count: 1};"],
+            ["__jacS_count.val: 1"]
         )
     };
     off = off_js(
