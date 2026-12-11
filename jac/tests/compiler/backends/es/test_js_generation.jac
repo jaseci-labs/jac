@@ -520,9 +520,19 @@ test "each source's JavaScript has its snippets and balanced brackets" {
             ["let x = 1", "let x = 2"]
         ),
         "builtin name used as a dict key lowers to that key, not the 'key' fallback": (
-            'def make_cfg() -> dict[any, any] {\n    return {type: "email", label: "Email"};\n}\n',
-            ['type: "email"'],
-            ['key: "email"', '"key": "email"']
+            'def make_cfg() -> dict[any, any] {\n    return {type: "email", label: "Email", int: 1};\n}\n',
+            ['{type: "email", label: "Email", int: 1}'],
+            ["_jac", 'key: "email"', '"key": "email"']
+        ),
+        "builtin name used as a dict destructuring key lowers to that key": (
+            'def unpack(o: dict[any, any]) -> list[any] {\n    {type: t, label: l} = o;\n    return [t, l];\n}\n',
+            ["let {type: t, label: l} = o;"],
+            ["_jac"]
+        ),
+        "reactive state name used as a dict key lowers to that key, not its state read": (
+            'def:pub Counter() -> JsxElement {\n    has count: int = 0;\n    d = {count: 1};\n    return <div>{d}</div>;\n}\n',
+            ["let d = {count: 1};"],
+            ["__jacS_count.val: 1"]
         )
     };
     off = off_js(
