@@ -160,10 +160,6 @@ impl PgRuntime._sock_dir -> str {
 
 
 impl PgRuntime._prepare_sock_dir -> str {
-    # The cluster uses `trust` auth, so whoever can reach its socket is the
-    # superuser. The socket directory sits in the shared temp dir under a
-    # predictable name, so it must be private to this account: created 0700,
-    # and refused when another account (or a symlink) already holds the name.
     import stat;
     path = self._sock_dir();
     try {
@@ -201,9 +197,6 @@ impl PgRuntime._prepare_sock_dir -> str {
 
 impl PgRuntime.ensure -> ConnInfo {
     with self._lock {
-        # Before connecting at all, and also when the cluster is already
-        # running: one started by an older jac outlives it, and its socket
-        # stays reachable until the directory is tightened here.
         self._prepare_sock_dir();
         if self.is_running() {
             try {

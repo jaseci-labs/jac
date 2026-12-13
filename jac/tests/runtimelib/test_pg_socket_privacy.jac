@@ -200,7 +200,7 @@ test "a cluster an older jac left running is closed by the next ensure" {
 obj _FakeServer {
     has argv: list[str] = [];
 
-    def send_signal(signum: int) -> None {}
+    def send_signal(signum: int) {}
     def `wait -> int {
         return 0;
     }
