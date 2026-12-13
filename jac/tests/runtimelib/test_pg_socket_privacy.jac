@@ -17,7 +17,9 @@ import shutil;
 import stat;
 import tempfile;
 import jaclang.data.pgembed as pgembed;
-import from jaclang.data.pgembed { PgRuntime, PgPrivPlan, PgPrivMode }
+import signal;
+import subprocess;
+import from jaclang.data.pgembed { PgRuntime, PgPrivPlan, PgPrivMode, PgRunAs }
 
 
 obj Sandbox {
@@ -168,4 +170,107 @@ test "a socket directory owned by another account is refused" {
 test "the server options make postgres create its socket 0700" {
     rt = PgRuntime(data_dir="/nonexistent/pg/main", database="postgres");
     assert "-c unix_socket_permissions=0700" in rt._server_opts() , (rt._server_opts());
+}
+
+
+"""A cluster an older jac started keeps running after an upgrade. The next
+`ensure()` reuses it, and must close the socket directory without a restart:
+a 0700 directory makes the 0777 socket inside it unreachable."""
+test "a cluster an older jac left running is closed by the next ensure" {
+    box = _sandbox();
+    rt = PgRuntime(data_dir=box.data_dir, database="postgres");
+    try {
+        info = rt.ensure();
+        sock_dir = str(info.unix_socket_dir);
+        sock = os.path.join(sock_dir, f".s.PGSQL.{info.port}");
+        os.chmod(sock_dir, 0o755);
+        os.chmod(sock, 0o777);
+        again = PgRuntime(data_dir=box.data_dir, database="postgres");
+        again.ensure();
+        assert rt.is_running() , 'the running cluster should be reused';
+        assert _mode(sock_dir) == 0o700 , (
+            f"a running cluster's socket directory stayed {oct(_mode(sock_dir))}"
+        );
+    } finally {
+        _teardown(box, rt);
+    }
+}
+
+
+obj _FakeServer {
+    has argv: list[str] = [];
+
+    def send_signal(signum: int) -> None {}
+    def `wait -> int {
+        return 0;
+    }
+}
+
+
+"""`jac db serve` starts postgres itself rather than through `pg_ctl`, so its
+argv must carry the socket permission and its directory must be prepared."""
+test "jac db serve prepares the socket directory and asks for a 0700 socket" {
+    box = _sandbox();
+    rt = PgRuntime(data_dir=box.data_dir, database="postgres", tcp=True);
+    real_popen = subprocess.Popen;
+    old_term = signal.getsignal(signal.SIGTERM);
+    old_int = signal.getsignal(signal.SIGINT);
+    seen = _FakeServer();
+    try {
+        rt._initdb_if_needed(rt._resolve_binaries());
+        sock_dir = rt._sock_dir();
+        os.mkdir(sock_dir);
+        os.chmod(sock_dir, 0o777);
+
+        def _fake_popen(argv: list[str], **kwargs: object) -> _FakeServer {
+            seen.argv = list(argv);
+            return seen;
+        }
+        setattr(subprocess, "Popen", _fake_popen);
+        rt.serve();
+        setattr(subprocess, "Popen", real_popen);
+        assert "unix_socket_permissions=0700" in seen.argv , seen.argv;
+        assert f"unix_socket_directories={sock_dir}" in seen.argv , seen.argv;
+        assert _mode(sock_dir) == 0o700 , (
+            f"serve left the socket directory {oct(_mode(sock_dir))}"
+        );
+    } finally {
+        setattr(subprocess, "Popen", real_popen);
+        signal.signal(signal.SIGTERM, old_term);
+        signal.signal(signal.SIGINT, old_int);
+        _teardown(box, rt);
+    }
+}
+
+
+"""Run as root, jac drops postgres to an unprivileged account and hands it the
+socket directory, so a directory that account owns is accepted. The test can't
+run as root, so the runtime is told it is someone else and drops to this uid."""
+test "under a privilege drop the drop account's directory is accepted and closed" {
+    box = _sandbox();
+    rt = PgRuntime(data_dir=box.data_dir, database="postgres");
+    real_uid = pgembed._effective_uid;
+    try {
+        mine = os.getuid();
+        rt._priv = PgPrivPlan(
+            mode=PgPrivMode.DROP,
+            run_as=PgRunAs(name="pgdrop", uid=mine, gid=os.getgid())
+        );
+        sock_dir = rt._sock_dir();
+        os.mkdir(sock_dir);
+        os.chmod(sock_dir, 0o775);
+
+        def _root_like -> int {
+            return mine + 1;
+        }
+        pgembed._effective_uid = _root_like;
+        info = rt.ensure();
+        pgembed._effective_uid = real_uid;
+        assert str(info.unix_socket_dir) == sock_dir , info.unix_socket_dir;
+        assert rt.is_running() , 'postgres did not start as the drop account';
+        assert _mode(sock_dir) == 0o700 , oct(_mode(sock_dir));
+    } finally {
+        pgembed._effective_uid = real_uid;
+        _teardown(box, rt);
+    }
 }

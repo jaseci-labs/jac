@@ -201,6 +201,10 @@ impl PgRuntime._prepare_sock_dir -> str {
 
 impl PgRuntime.ensure -> ConnInfo {
     with self._lock {
+        # Before connecting at all, and also when the cluster is already
+        # running: one started by an older jac outlives it, and its socket
+        # stays reachable until the directory is tightened here.
+        self._prepare_sock_dir();
         if self.is_running() {
             try {
                 self._wait_ready(timeout=3.0);
