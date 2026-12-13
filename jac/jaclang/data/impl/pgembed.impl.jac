@@ -159,6 +159,46 @@ impl PgRuntime._sock_dir -> str {
 }
 
 
+impl PgRuntime._prepare_sock_dir -> str {
+    # The cluster uses `trust` auth, so whoever can reach its socket is the
+    # superuser. The socket directory sits in the shared temp dir under a
+    # predictable name, so it must be private to this account: created 0700,
+    # and refused when another account (or a symlink) already holds the name.
+    import stat;
+    path = self._sock_dir();
+    try {
+        os.mkdir(path, 0o700);
+    } except FileExistsError {}
+    me = _effective_uid();
+    if me < 0 {
+        return path;
+    }
+    target = self._run_as();
+    allowed = [me] if target is None else [me, target.uid];
+    info = os.lstat(path);
+    if not stat.S_ISDIR(info.st_mode) {
+        raise RuntimeError(
+            f"refusing to use the postgres socket directory {path}: something "
+            'other than a directory (a symlink or a file) holds its name. Remove '
+            'it, or set TMPDIR to a directory only this account can write.'
+        );
+    }
+    if info.st_uid not in allowed {
+        raise RuntimeError(
+            f"refusing to use the postgres socket directory {path}: it belongs "
+            f"to uid {info.st_uid}, not to this account, so that account could "
+            'reach the database. Remove it, or set TMPDIR to a directory only '
+            'this account can write.'
+        );
+    }
+    if stat.S_IMODE(info.st_mode) != 0o700 {
+        os.chmod(path, 0o700);
+    }
+    self._grant_dir(path);
+    return path;
+}
+
+
 impl PgRuntime.ensure -> ConnInfo {
     with self._lock {
         if self.is_running() {
@@ -338,14 +378,14 @@ impl PgRuntime._server_opts -> str {
     return (
         f"-p {self.port} {listen} "
         f"-c unix_socket_directories='{self._sock_dir()}' "
+        "-c unix_socket_permissions=0700 "
         f"-c dynamic_shared_memory_type=posix {tuning}"
     );
 }
 
 
 impl PgRuntime._start(bin_dir: str) -> None {
-    os.makedirs(self._sock_dir(), exist_ok=True);
-    self._grant_dir(self._sock_dir());
+    self._prepare_sock_dir();
     opts = self._server_opts();
     log_path = os.path.join(self.data_dir, 'server.log');
     res = subprocess.run(
@@ -602,8 +642,7 @@ impl PgRuntime._sweep_on_start -> None {
 impl PgRuntime.serve -> int {
     bin_dir = self._resolve_binaries();
     self._initdb_if_needed(bin_dir);
-    os.makedirs(self._sock_dir(), exist_ok=True);
-    self._grant_dir(self._sock_dir());
+    sock_dir = self._prepare_sock_dir();
     argv = [
         os.path.join(bin_dir, 'postgres'),
         '-D',
@@ -613,7 +652,9 @@ impl PgRuntime.serve -> int {
         '-c',
         'listen_addresses=*',
         '-c',
-        f"unix_socket_directories={self._sock_dir()}",
+        f"unix_socket_directories={sock_dir}",
+        '-c',
+        'unix_socket_permissions=0700',
         '-c',
         'dynamic_shared_memory_type=posix'
     ];

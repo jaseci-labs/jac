@@ -82,6 +82,7 @@ obj PgRuntime {
     def drop_database(database: str, force: bool = False) -> bool;
     def databases(with_size: bool = True) -> list[DbRecord];
     def _sock_dir -> str;
+    def _prepare_sock_dir -> str;
     def _priv_plan -> PgPrivPlan;
     def _run_as -> (PgRunAs | None);
     def _as_user -> dict[str, any];
