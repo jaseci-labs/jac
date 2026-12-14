@@ -95,6 +95,8 @@ test "a parent version range vendors its sdist-only dependency for the pod" {
     require_network();
     target = WheelTarget(arch="aarch64", python_version="3.12", glibc=POD_GLIBC);
     with tempfile.TemporaryDirectory(prefix="jac-pod-sdist-") as tmp {
+        # http-ece 1.2.1 is published as an sdist only (1.2.2+ ships a wheel),
+        # so pinning it keeps this test on the build-from-source path.
         constraints = Path(tmp) / "constraints.txt";
         constraints.write_text("http-ece==1.2.1\n");
         pip_env = {
