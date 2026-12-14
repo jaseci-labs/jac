@@ -75,6 +75,7 @@ walker:pub GetWalkerWithParams {
     has name: str,
         age: int,
         tags: list[str] = [],
+        labels: list[str] | None = None,
         flag: bool = True;
 
     can get_data with Root entry {
@@ -83,6 +84,7 @@ walker:pub GetWalkerWithParams {
             "name": self.name,
             "age": self.age,
             "tags": self.tags,
+            "labels": self.labels,
             "flag": self.flag
         };
     }
