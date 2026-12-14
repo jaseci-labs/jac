@@ -95,17 +95,25 @@ test "a parent version range vendors its sdist-only dependency for the pod" {
     require_network();
     target = WheelTarget(arch="aarch64", python_version="3.12", glibc=POD_GLIBC);
     with tempfile.TemporaryDirectory(prefix="jac-pod-sdist-") as tmp {
-        saved_cache = os.environ.get("PIP_CACHE_DIR");
-        os.environ["PIP_CACHE_DIR"] = str(Path(tmp) / "pip-cache");
+        constraints = Path(tmp) / "constraints.txt";
+        constraints.write_text("http-ece==1.2.1\n");
+        pip_env = {
+            "PIP_CACHE_DIR": str(Path(tmp) / "pip-cache"),
+            "PIP_CONSTRAINT": str(constraints)
+        };
+        saved = {key: os.environ.get(key) for key in pip_env};
+        os.environ.update(pip_env);
         try {
             result = download_wheels(
                 ["pywebpush>=2.0.0"], Path(tmp) / "wheels", target=target
             );
         } finally {
-            if saved_cache is None {
-                del os.environ["PIP_CACHE_DIR"];
-            } else {
-                os.environ["PIP_CACHE_DIR"] = saved_cache;
+            for (key, value) in saved.items() {
+                if value is None {
+                    del os.environ[key];
+                } else {
+                    os.environ[key] = value;
+                }
             }
         }
         assert result.ok , result.detail;
