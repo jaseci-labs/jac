@@ -85,6 +85,7 @@ Emitted by the parser and lexer during source code parsing.
 | `E0021` | Expected `:<+` or `:+>` to close connect operator |
 | `E0022` | Expected ':' or '{' after lambda parameters |
 | `E0023` | Expected augmented assignment in for-loop step (for init while cond with step) |
+| `E0112` | Expression is nested more than {limit} levels deep |
 
 ### Statement-Level Errors
 

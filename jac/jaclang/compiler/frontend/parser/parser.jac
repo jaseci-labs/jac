@@ -25,7 +25,8 @@ glob _TOK_NAMED_BY_VALUE: frozenset[TokenKind] = frozenset(
                  if kind == TokenKind.KW_NOT
                  else (kind.value if kind in _TOK_NAMED_BY_VALUE else kind.name)
          ) for kind in TokenKind
-     };
+     },
+     MAX_EXPR_NESTING: int = 200;
 
 def _string_lit_text(raw: str) -> str;
 
@@ -43,6 +44,8 @@ obj Parser {
         _view_body_depth: int = 0,
         _lambda_block: bool = False,
         _no_connect_op_depth: int = 0,
+        _nest_depth: int = 0,
+        _nest_overflow_at: int = -1,
         _gen_test_idx: int = 0;
 
     def postinit;
@@ -75,6 +78,9 @@ obj Parser {
     );
 
     def _reject_paren_filter;
+    def _muted -> bool;
+    def _nest_in;
+    def _nest_out(expr: Expr) -> Expr;
     def make_uni_token(tok: LexToken) -> Token;
     def make_name(tok: LexToken, is_enum_stmt: bool = False) -> Name;
     def make_special_name(tok: LexToken) -> Name;

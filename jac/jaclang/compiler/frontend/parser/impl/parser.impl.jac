@@ -110,6 +110,9 @@ impl Parser.consume_uni(kind: TokenKind, value: str | None = None) -> Token {
 }
 
 impl Parser.error(message: str) {
+    if self._muted() {
+        return;
+    }
     self.error_count += 1;
     self.diags.append(
         SrcDiag(message=message, code_str="", loc=self.current().loc, is_error=True)
@@ -125,9 +128,35 @@ impl Parser._reject_paren_filter {
     );
 }
 
+impl Parser._muted -> bool {
+    at = self._nest_overflow_at;
+    return at >= 0 and at < len(self.diags) and self.diags[at].code_str == "E0112";
+}
+
+impl Parser._nest_in {
+    self._nest_depth += 1;
+    if self._nest_depth > MAX_EXPR_NESTING and not self._muted() {
+        self.emit_diag(
+            f"Expression is nested more than {MAX_EXPR_NESTING} levels deep",
+            "E0112",
+            help="Assign the inner parts to named variables and build the expression from those."
+        );
+        self._nest_overflow_at = len(self.diags) - 1;
+        self.pos = self._tokens_len - 1;
+    }
+}
+
+impl Parser._nest_out(expr: Expr) -> Expr {
+    self._nest_depth -= 1;
+    return expr;
+}
+
 impl Parser.emit_diag(
     message: str, code_str: str, loc: SourceLoc | None = None, help: str = ""
 ) {
+    if self._muted() {
+        return;
+    }
     sloc = loc if loc is not None else self.current().loc;
     self.error_count += 1;
     self.diags.append(
@@ -138,6 +167,9 @@ impl Parser.emit_diag(
 impl Parser.emit_warn(
     message: str, code_str: str, loc: SourceLoc | None = None, help: str = ""
 ) {
+    if self._muted() {
+        return;
+    }
     sloc = loc if loc is not None else self.current().loc;
     self.diags.append(
         SrcDiag(message=message, code_str=code_str, loc=sloc, is_error=False, help=help)
@@ -473,8 +505,9 @@ impl Parser.parse_module -> Module {
 }
 
 impl Parser.parse_expression(allow_cast: bool = True) -> Expr {
+    self._nest_in();
     if self.check(TokenKind.KW_LAMBDA) {
-        return self.parse_lambda_expr();
+        return self._nest_out(self.parse_lambda_expr());
     }
 
     expr = self.parse_concurrent_expr(allow_cast);
@@ -489,14 +522,16 @@ impl Parser.parse_expression(allow_cast: bool = True) -> Expr {
         cond_cfg = CfgExpr(expr=condition, kid=[condition]);
         val_cfg = CfgExpr(expr=expr, kid=[expr]);
         else_cfg = CfgExpr(expr=else_value, kid=[else_value]);
-        return IfElseExpr(
-            condition=cond_cfg,
-            value=val_cfg,
-            else_value=else_cfg,
-            kid=[val_cfg, if_uni, cond_cfg, else_uni, else_cfg]
+        return self._nest_out(
+            IfElseExpr(
+                condition=cond_cfg,
+                value=val_cfg,
+                else_value=else_cfg,
+                kid=[val_cfg, if_uni, cond_cfg, else_uni, else_cfg]
+            )
         );
     }
-    return expr;
+    return self._nest_out(expr);
 }
 
 impl Parser._check_js_arrow_fault -> bool {
