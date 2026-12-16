@@ -15779,7 +15779,10 @@ graph import server.identity {
 }
 
 graph import server.serving {
-    accesslog ++> server { AccessRecord, emit as emit_access }
+    accesslog ++> [
+        app { log_safe },
+        server { AccessRecord, emit as emit_access },
+    ]
     app ++> health | openapi | server { ServingApp }
     coerce ++> app {
         RequestValidationError,
