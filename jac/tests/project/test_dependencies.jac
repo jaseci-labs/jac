@@ -97,27 +97,155 @@ def setup_mock_venv(project_dir: Path) -> tuple[JacConfig, str, str] {
     return (config, str(bin_dir), str(site_packages));
 }
 
-# ===== venv mechanics =====
-test "ensure_venv creates" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        venv_dir = project_dir / ".jac" / "venv";
-        assert not venv_dir.exists();
+"""A stand-in for `_run_project_pip`: records each pip argument list and answers
+with `replies` in order (the last one repeats; none means a quiet success)."""
+def _fake_pip(replies: list[any], calls: list[any]) -> any {
+    def answer(config: any, args: list[str], *rest: any) -> tuple[int, str, str] {
+        calls.append(list(args));
+        return replies[min(len(calls), len(replies)) - 1] if replies else (0, "", "");
+    }
+    return answer;
+}
 
-        with patch(
-            "jaclang.project.pyvenv._bundled_runtime_python", return_value=None
-        ), patch("venv.EnvBuilder") as mock_builder_class {
-            mock_builder = MagicMock();
-            mock_builder_class.return_value = mock_builder;
-            ensure_venv(config.get_venv_dir());
-            mock_builder_class.assert_called_once();
-            mock_builder.create.assert_called_once_with(str(venv_dir));
+"""Run `jac <command>` with `kwargs` in a project made from `toml` ("" for the
+default project, None for no project at all) whose venv dir exists. pip answers
+with `replies`; with `npm`, an npm provider is registered whose installs are
+recorded. Shows the exit code, the pip and npm calls, and the saved jac.toml."""
+def _run_command(
+    command: str,
+    kwargs: dict[str, any],
+    toml: str | None,
+    replies: list[any],
+    npm: bool
+) -> dict[str, any] {
+    import from jaclang.client.npm_provider { NpmProvider }
+    reset_config();
+    reset_provider_registry();
+    tmp = tempfile.mkdtemp(prefix="jac_test_");
+    original_cwd = os.getcwd();
+    calls: list[any] = [];
+    npm_calls: list[any] = [];
+    def npm_install(*args: any, **kw: any) -> bool {
+        npm_calls.append(sorted([d.name for d in args[1]]));
+        return True;
+    }
+    try {
+        before = "";
+        if toml is None {
+            os.chdir(tmp);
+        } else {
+            project_path = create_test_project(tmp, toml);
+            os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
+            os.chdir(project_path);
+            before = Path("jac.toml").read_text();
         }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
+        if npm {
+            get_provider_registry().register(NpmProvider());
+        }
+        with patch("jaclang.project.providers.ensure_venv"), patch.object(
+            PythonProvider, "_run_project_pip"
+        ) as mock_pip, patch.object(
+            PythonProvider, "_snapshot_installed", return_value=(False, set())
+        ), patch.object(NpmProvider, "install_all") as mock_npm {
+            mock_pip.side_effect = _fake_pip(replies, calls);
+            mock_npm.side_effect = npm_install;
+            rc = getattr(proj_cmds, command)(**kwargs);
+        }
+        view: dict[str, any] = {
+            "rc": rc,
+            "pip": calls,
+            "pip last": calls[-1] if calls else None,
+            "npm": npm_calls
+        };
+        if toml is not None {
+            saved = Path("jac.toml").read_text();
+            config = JacConfig.load(Path("jac.toml"));
+            view = view
+                | {
+                    "toml": saved,
+                    "toml kept": saved == before,
+                    "pypi": dict(config.pypi_dependencies),
+                    "dev": dict(config.pypi_dev_dependencies),
+                    "git": dict(config.pypi_git_dependencies)
+                };
+        }
+        return view;
+    } finally {
+        os.chdir(original_cwd);
+        shutil.rmtree(tmp, ignore_errors=True);
+        reset_provider_registry();
+        reset_config();
+    }
+}
+
+"""Where a command's view differs from what a row wants. "pip install" lists
+arguments the pip install call must carry, "toml has" text the saved jac.toml
+must keep, and a dotted key such as "pypi.numpy" reads into the view
+("<missing>" when absent)."""
+def _off(view: dict[str, any], want: dict[str, any]) -> dict[str, any] {
+    off: dict[str, any] = {};
+    for key in want {
+        if key == "pip install" {
+            installs = [
+                c
+                for c in view["pip"]
+                if c and c[0] == "install"
+            ];
+            got = installs[0] if installs else [];
+            if any([a not in got for a in want[key]]) {
+                off[key] = got;
+            }
+        } elif key == "toml has" {
+            if any([t not in view["toml"] for t in want[key]]) {
+                off[key] = view["toml"];
+            }
+        } else {
+            at: any = view;
+            for part in key.split(".") {
+                at = at.get(part, "<missing>") if isinstance(at, dict) else "<missing>";
+            }
+            if at != want[key] {
+                off[key] = at;
+            }
+        }
+    }
+    return off;
+}
+
+# ===== venv mechanics =====
+test "ensure_venv creates a missing or broken venv and keeps a working one" {
+    for (state, creates) in [
+        ("missing", True),
+        ("valid", False),
+        ("corrupted", True)
+    ] {
+        reset_config();
+        (tmp, project_dir) = make_temp_project();
+        try {
+            venv_dir = JacConfig.load(project_dir / "jac.toml").get_venv_dir();
+            if state != "missing" {
+                venv_dir.mkdir(parents=True, exist_ok=True);
+                (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin");
+            }
+            if state == "valid" {
+                (venv_dir / "bin").mkdir(exist_ok=True);
+                (venv_dir / "bin" / "python").write_text("#!/usr/bin/env python");
+            }
+            with patch(
+                "jaclang.project.pyvenv._bundled_runtime_python", return_value=None
+            ), patch("venv.EnvBuilder") as builder {
+                ensure_venv(venv_dir, verbose=True);
+            }
+            created = [c.args for c in builder.return_value.create.call_args_list];
+            assert created == ([(str(venv_dir), )] if creates else []) , (
+                state,
+                created
+            );
+        } finally {
+            shutil.rmtree(tmp, ignore_errors=True);
+            reset_config();
+        }
     }
 }
 
@@ -148,53 +276,6 @@ test "ensure_venv seeds the build backend" {
         assert "wheel" in seed_cmd;
         # bounded so a hung index cannot block venv creation forever
         assert seed_calls[0].kwargs.get("timeout") is not None;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "ensure_venv skips existing valid" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin");
-        bin_dir = venv_dir / "bin";
-        bin_dir.mkdir(exist_ok=True);
-        (bin_dir / "python").write_text("#!/usr/bin/env python");
-
-        with patch("venv.EnvBuilder") as mock_builder_class {
-            ensure_venv(config.get_venv_dir());
-            mock_builder_class.return_value.create.assert_not_called();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "ensure_venv recreates corrupted" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin");
-
-        with patch(
-            "jaclang.project.pyvenv._bundled_runtime_python", return_value=None
-        ), patch("venv.EnvBuilder") as mock_builder_class {
-            mock_builder = MagicMock();
-            mock_builder_class.return_value = mock_builder;
-            ensure_venv(config.get_venv_dir(), verbose=True);
-            mock_builder.create.assert_called_once_with(str(venv_dir));
-        }
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
@@ -245,25 +326,26 @@ def _make_fused_venv_stub(project_dir: Path) -> Path {
     return venv_dir;
 }
 
-test "bundled runtime python is None outside standalone" {
+test "pip runs as `python -m pip` on the bundled CPython in a sealed runtime, else sys.executable" {
     with patch.dict(os.environ, {}, clear=False) {
         os.environ.pop("JAC_STANDALONE", None);
         assert _bundled_runtime_python() is None;
-    }
-}
-
-test "pip runs on the bundled CPython in a sealed runtime, else sys.executable" {
-    with patch.dict(os.environ, {}, clear=False) {
-        os.environ.pop("JAC_STANDALONE", None);
         assert pip_python() == sys.executable;
     }
+    bundled = "/fake/rt/python/bin/python3.14";
     with patch(
-        "jaclang.project.pyvenv._bundled_runtime_python",
-        return_value="/fake/rt/python/bin/python3.14"
+        "jaclang.project.pyvenv._bundled_runtime_python", return_value=bundled
     ) {
-        assert pip_python() == "/fake/rt/python/bin/python3.14";
-        assert pip_command(pip_python(), ["wheel"])
-            == ["/fake/rt/python/bin/python3.14", "-m", "pip", "wheel"];
+        assert pip_python() == bundled;
+        assert pip_command(pip_python(), ["wheel"]) == [bundled, "-m", "pip", "wheel"];
+    }
+    # No external package manager: flags pass through unchanged.
+    for args in [
+        ["install", "requests"],
+        ["install", "--force-reinstall", "--prefer-binary", "pkg"]
+    ] {
+        assert pip_command("/path/to/python", args)
+            == ["/path/to/python", "-m", "pip"] + args;
     }
 }
 
@@ -326,439 +408,257 @@ test "ensure_venv recreates fused jac-as-python venvs" {
 }
 
 # ===== PythonProvider install/uninstall =====
-test "PythonProvider install_specs success" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-            PythonProvider, "_run_project_pip"
-        ) as mock_pip {
-            mock_pip.return_value = (0, "Successfully installed", "");
-            result = python.install_specs(
-                config, ["requests>=2.28.0"], InstallContext()
-            );
-            assert result is True;
-            assert mock_pip.call_count == 3;
-            call_args = mock_pip.call_args_list[1].args[1];
-            assert "install" in call_args;
-            assert "--upgrade" in call_args;
-            assert "requests>=2.28.0" in call_args;
-            assert "--target" not in call_args;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
+test "PythonProvider.install_specs runs one pip install and says whether it worked" {
+    git_spec = make_git_spec("https://github.com/user/plugin.git", branch="main");
+    assert git_spec == "git+https://github.com/user/plugin.git@main";
+    # (specs, install flags, pip's answer, result)
+    rows = [
+        (["requests>=2.28.0"], [], (0, "Successfully installed", ""), True),
+        (["nonexistent-package"], [], (1, "", "Package not found"), False),
+        (["requests"], [], (0, "", ""), True),
+        ([git_spec], [], (0, "", ""), True),
+        (
+            ["requests>=2.28.0"],
+            ["--no-cache-dir"],
+            (0, "Successfully installed requests-2.31.0", ""),
+            True
+        )
+    ];
+    for (specs, flags, reply, ok) in rows {
         reset_config();
-    }
-}
-
-test "PythonProvider install_specs failure" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-            PythonProvider, "_run_project_pip"
-        ) as mock_pip {
-            mock_pip.return_value = (1, "", "Package not found");
-            result = python.install_specs(
-                config, ["nonexistent-package"], InstallContext()
-            );
-            assert result is False;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider install without version" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-            PythonProvider, "_run_project_pip"
-        ) as mock_pip {
-            mock_pip.return_value = (0, "", "");
-            python.install_specs(config, ["requests"], InstallContext());
-            call_args = mock_pip.call_args_list[1].args[1];
-            assert "requests" in call_args;
-            has_version = False;
-            for arg in call_args {
-                if "requests==" in str(arg) {
-                    has_version = True;
-                }
+        (tmp, project_dir) = make_temp_project();
+        try {
+            config = JacConfig.load(project_dir / "jac.toml");
+            calls: list[any] = [];
+            with patch("jaclang.project.providers.ensure_venv"), patch.object(
+                PythonProvider, "_run_project_pip"
+            ) as mock_pip {
+                mock_pip.side_effect = _fake_pip([reply], calls);
+                result = PythonProvider().install_specs(
+                    config, specs, InstallContext(install_flags=flags)
+                );
             }
-            assert not has_version;
+            # A package list before the install, and after it when it worked.
+            want = [
+                ["list", "--format=json"],
+                ["install", "--upgrade"] + flags + specs
+            ];
+            if ok {
+                want.append(["list", "--format=json"]);
+            }
+            assert (result, calls) == (ok, want) , (specs, result, calls);
+        } finally {
+            shutil.rmtree(tmp, ignore_errors=True);
+            reset_config();
         }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
     }
 }
 
-test "PythonProvider installs git specs" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-            PythonProvider, "_run_project_pip"
-        ) as mock_pip {
-            mock_pip.return_value = (0, "", "");
-            spec = make_git_spec("https://github.com/user/plugin.git", branch="main");
-            result = python.install_specs(config, [spec], InstallContext());
-            assert result is True;
-            call_args = mock_pip.call_args_list[1].args[1];
-            assert "git+https://github.com/user/plugin.git@main" in call_args;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
+test "summarize_pip_failure names the failing spec only when it can, and keeps pip's last error" {
+    traceback = "ERROR: Exception:\nTraceback (most recent call last):\n  File \"pip/_internal/x.py\", line 109\nBuilding wheel for numpy (pyproject.toml) did not run successfully.\npip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'\n";
+    direct = "mypkg @ https://example.com/mypkg.tar.gz";
+    vcs = "git+https://github.com/acme/coollib.git@main";
+    # (specs, stderr, package named, detail)
+    rows = [
+        # A traceback collapses to pip's last line; the named spec is pinned.
+        (
+            ["sympy>=1.10.0", "numpy==1.24.3"],
+            traceback,
+            "numpy==1.24.3",
+            "pip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'"
+        ),
+        # An explicit ERROR line wins.
+        (
+            ["foopkg==9.9.9"],
+            "WARNING: Retrying...\nERROR: No matching distribution found for foopkg==9.9.9\n",
+            "foopkg==9.9.9",
+            "No matching distribution found for foopkg==9.9.9"
+        ),
+        # Two specs, neither named: no guess.
+        (
+            ["flask>=3.0", "django>=5.0"],
+            "ERROR: something went wrong during install\n",
+            None,
+            "something went wrong during install"
+        ),
+        # "name @ url" still carries a plain name before the "@".
+        (
+            [direct, "flask>=3.0"],
+            "ERROR: Could not install packages due to an error building mypkg\n",
+            direct,
+            "Could not install packages due to an error building mypkg"
+        ),
+        # git+/URL specs have no plain name, so "git" in stderr names nothing.
+        (
+            [vcs, "flask>=3.0"],
+            "ERROR: git clone of https://github.com/acme/coollib.git failed\n",
+            None,
+            "git clone of https://github.com/acme/coollib.git failed"
+        )
+    ];
+    for (specs, stderr, package, detail) in rows {
+        assert summarize_pip_failure(specs, stderr) == (package, detail) , specs;
     }
 }
 
-test "PythonProvider install_flags passed to pip" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-        ctx = InstallContext(install_flags=["--no-cache-dir"]);
-        with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-            PythonProvider, "_run_project_pip"
-        ) as mock_pip {
-            mock_pip.return_value = (0, "Successfully installed requests-2.31.0", "");
-            python.install_specs(config, ["requests>=2.28.0"], ctx);
-            call_args = mock_pip.call_args_list[1].args[1];
-            assert "install" in call_args;
-            assert "--upgrade" in call_args;
-            assert "--no-cache-dir" in call_args;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "summarize_pip_failure names package and keeps final error line" {
-    # Traceback collapses to pip's last line; the named spec is pinned.
-    stderr = "ERROR: Exception:\nTraceback (most recent call last):\n  File \"pip/_internal/x.py\", line 109\nBuilding wheel for numpy (pyproject.toml) did not run successfully.\npip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'\n";
-    (package, detail) = summarize_pip_failure(
-        ["sympy>=1.10.0", "numpy==1.24.3"], stderr
-    );
-    assert package == "numpy==1.24.3";
-    assert detail
-        == "pip._vendor.pyproject_hooks._impl.BackendUnavailable: Cannot import 'setuptools.build_meta'";
-}
-
-test "summarize_pip_failure prefers explicit ERROR line" {
-    stderr = "WARNING: Retrying...\nERROR: No matching distribution found for foopkg==9.9.9\n";
-    (package, detail) = summarize_pip_failure(["foopkg==9.9.9"], stderr);
-    assert package == "foopkg==9.9.9";
-    assert detail == "No matching distribution found for foopkg==9.9.9";
-}
-
-test "summarize_pip_failure leaves ambiguous batch unpinned" {
-    # Two specs, neither uniquely named: don't guess a culprit.
-    stderr = "ERROR: something went wrong during install\n";
-    (package, detail) = summarize_pip_failure(["flask>=3.0", "django>=5.0"], stderr);
-    assert package is None;
-    assert detail == "something went wrong during install";
-}
-
-test "summarize_pip_failure names a PEP 440 direct-reference spec" {
-    # "name @ url" specs still carry a plain name before the "@".
-    spec = "mypkg @ https://example.com/mypkg.tar.gz";
-    stderr = "ERROR: Could not install packages due to an error building mypkg\n";
-    (package, detail) = summarize_pip_failure([spec, "flask>=3.0"], stderr);
-    assert package == spec;
-    assert detail == "Could not install packages due to an error building mypkg";
-}
-
-test "summarize_pip_failure does not match VCS/URL specs by name" {
-    # git+/URL specs have no plain name, so a stderr mentioning "git" must not
-    # be misattributed to the git dep; an unpinnable batch stays None.
-    spec = "git+https://github.com/acme/coollib.git@main";
-    stderr = "ERROR: git clone of https://github.com/acme/coollib.git failed\n";
-    (package, detail) = summarize_pip_failure([spec, "flask>=3.0"], stderr);
-    assert package is None;
-    assert detail == "git clone of https://github.com/acme/coollib.git failed";
-}
-
-test "PythonProvider is_installed" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-
-        with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            mock_pip.return_value = (0, "Name: requests\nVersion: 2.28.0", "");
-            assert python.is_installed(config, "requests") is True;
-            assert mock_pip.call_args.args[1] == ["show", "requests"];
-            mock_pip.return_value = (
-                1,
-                "",
-                "WARNING: Package(s) not found: nonexistent"
-            );
-            assert python.is_installed(config, "nonexistent") is False;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider get_installed_version" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-
-        with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            mock_pip.return_value = (
-                0,
-                "Name: numpy\nVersion: 2.4.1\nSummary: Fundamental package\n",
-                ""
-            );
-            version = python.get_installed_version(config, "numpy");
-            assert version == "2.4.1";
-            assert mock_pip.call_args.args[1] == ["show", "numpy"];
-            mock_pip.return_value = (
-                1,
-                "",
-                "WARNING: Package(s) not found: nonexistent"
-            );
-            version = python.get_installed_version(config, "nonexistent");
-            assert version is None;
-            mock_pip.return_value = (
-                0,
-                "Name: strange-pkg\nSummary: Missing version field\n",
-                ""
-            );
-            version = python.get_installed_version(config, "strange-pkg");
-            assert version is None;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider get_installed_version no venv" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-        version = python.get_installed_version(config, "requests");
-        assert version is None;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider list_installed" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-
-        with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            mock_pip.return_value = (
-                0,
-                '[{"name":"requests","version":"2.28.0"},{"name":"numpy","version":"1.24.0"},{"name":"pip","version":"23.0"},{"name":"setuptools","version":"67.0"}]',
-                ""
-            );
-            installed = python.list_installed(config);
-            assert "requests" in installed;
-            assert "numpy" in installed;
-            assert "pip" not in installed;
-            assert "setuptools" not in installed;
-            assert mock_pip.call_args.args[1] == ["list", "--format=json"];
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider uninstall" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-
-        with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            mock_pip.side_effect = [
+test "PythonProvider asks pip show, list and uninstall in the venv, and nothing without one" {
+    listing = '[{"name":"requests","version":"2.28.0"},{"name":"numpy","version":"1.24.0"},{"name":"pip","version":"23.0"},{"name":"setuptools","version":"67.0"}]';
+    not_found = (1, "", "WARNING: Package(s) not found: nonexistent");
+    # (method, package, venv exists, pip's answers, result, pip calls)
+    rows = [
+        (
+            "is_installed",
+            "requests",
+            True,
+            [(0, "Name: requests\nVersion: 2.28.0", "")],
+            True,
+            [["show", "requests"]]
+        ),
+        (
+            "is_installed",
+            "nonexistent",
+            True,
+            [not_found],
+            False,
+            [["show", "nonexistent"]]
+        ),
+        (
+            "get_installed_version",
+            "numpy",
+            True,
+            [(0, "Name: numpy\nVersion: 2.4.1\nSummary: Fundamental package\n", "")],
+            "2.4.1",
+            [["show", "numpy"]]
+        ),
+        (
+            "get_installed_version",
+            "nonexistent",
+            True,
+            [not_found],
+            None,
+            [["show", "nonexistent"]]
+        ),
+        (
+            "get_installed_version",
+            "strange-pkg",
+            True,
+            [(0, "Name: strange-pkg\nSummary: Missing version field\n", "")],
+            None,
+            [["show", "strange-pkg"]]
+        ),
+        ("get_installed_version", "requests", False, [], None, []),
+        # pip's own tooling is not a project package.
+        (
+            "list_installed",
+            "",
+            True,
+            [(0, listing, "")],
+            ["numpy", "requests"],
+            [["list", "--format=json"]]
+        ),
+        (
+            "uninstall",
+            "testpkg",
+            True,
+            [
                 (0, "Name: testpkg\nVersion: 1.0.0", ""),
                 (0, "Successfully uninstalled testpkg-1.0.0", "")
-            ];
-            result = python.uninstall(config, "testpkg", InstallContext(verbose=True));
-            assert result is True;
-            assert mock_pip.call_count == 2;
-            assert mock_pip.call_args_list[0].args[1] == ["show", "testpkg"];
-            assert mock_pip.call_args.args[1] == ["uninstall", "-y", "testpkg"];
+            ],
+            True,
+            [["show", "testpkg"], ["uninstall", "-y", "testpkg"]]
+        ),
+        (
+            "uninstall",
+            "testpkg",
+            True,
+            [(1, "", "WARNING: Skipping testpkg as it is not installed.")],
+            False,
+            [["show", "testpkg"]]
+        ),
+        ("uninstall", "testpkg", False, [], False, [])
+    ];
+    wrong: list[any] = [];
+    for (method, name, venv, replies, want, want_calls) in rows {
+        reset_config();
+        (tmp, project_dir) = make_temp_project();
+        try {
+            config = JacConfig.load(project_dir / "jac.toml");
+            if venv {
+                config.get_venv_dir().mkdir(parents=True, exist_ok=True);
+            }
+            python = PythonProvider();
+            calls: list[any] = [];
+            result: any = None;
+            with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
+                mock_pip.side_effect = _fake_pip(replies, calls);
+                if method == "list_installed" {
+                    result = python.list_installed(config);
+                } elif method == "uninstall" {
+                    result = python.uninstall(
+                        config, name, InstallContext(verbose=True)
+                    );
+                } else {
+                    result = getattr(python, method)(config, name);
+                }
+            }
+            if (result, calls) != (want, want_calls) {
+                wrong.append((method, name, venv, result, calls));
+            }
+        } finally {
+            shutil.rmtree(tmp, ignore_errors=True);
+            reset_config();
         }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
     }
-}
-
-test "PythonProvider uninstall not installed" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-
-        venv_dir = project_dir / ".jac" / "venv";
-        venv_dir.mkdir(parents=True, exist_ok=True);
-
-        with patch.object(PythonProvider, "_run_project_pip") as mock_pip {
-            mock_pip.return_value = (
-                1,
-                "",
-                "WARNING: Skipping testpkg as it is not installed."
-            );
-            result = python.uninstall(config, "testpkg", InstallContext());
-            assert result is False;
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "PythonProvider uninstall no venv" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-        result = python.uninstall(config, "testpkg", InstallContext());
-        assert result is False;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
+    assert wrong == [] , wrong;
 }
 
 # ===== PythonProvider spec parsing / resolution =====
-test "python parse_spec with version" {
+test "python parse_spec splits a name from its version constraint" {
     python = PythonProvider();
-    (name, version) = python.parse_spec("requests>=2.28.0");
-    assert name == "requests";
-    assert version == ">=2.28.0";
+    rows = [
+        ("requests>=2.28.0", ("requests", ">=2.28.0")),
+        ("requests", ("requests", "")),
+        ("numpy==1.24.0", ("numpy", "==1.24.0")),
+        ("django~=4.0", ("django", "~=4.0"))
+    ];
+    for (spec, want) in rows {
+        assert python.parse_spec(spec) == want , spec;
+    }
 }
 
-test "python parse_spec without version" {
-    python = PythonProvider();
-    (name, version) = python.parse_spec("requests");
-    assert name == "requests";
-    assert version == "";
-}
-
-test "python parse_spec with equals" {
-    python = PythonProvider();
-    (name, version) = python.parse_spec("numpy==1.24.0");
-    assert name == "numpy";
-    assert version == "==1.24.0";
-}
-
-test "python parse_spec with tilde" {
-    python = PythonProvider();
-    (name, version) = python.parse_spec("django~=4.0");
-    assert name == "django";
-    assert version == "~=4.0";
-}
-
-test "python resolve manifest dependencies" {
+test "python resolve reads manifest deps, dev deps only when asked, and git deps" {
     reset_config();
     (tmp, project_dir) = make_temp_project();
     try {
         config = JacConfig.load(project_dir / "jac.toml");
         python = PythonProvider();
-        resolved = python.resolve(config, include_dev=False);
-        assert len(resolved) >= 1;
-        names = [r.name for r in resolved];
-        assert "requests" in names;
-        assert "pytest" not in names;
-        origins = {r.origin for r in resolved};
-        assert origins == {"manifest"};
+        def shown(deps: list[ResolvedDependency]) -> list[any] {
+            return sorted([(d.name, d.dev, d.source, d.origin) for d in deps]);
+        }
+        requests = ("requests", False, "pypi", "manifest");
+        assert shown(python.resolve(config, include_dev=False)) == [requests];
+        assert shown(python.resolve(config, include_dev=True))
+            == [("pytest", True, "pypi", "manifest"), requests];
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
     }
-}
-
-test "python resolve with dev" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        python = PythonProvider();
-        resolved = python.resolve(config, include_dev=True);
-        names = [r.name for r in resolved];
-        assert "requests" in names;
-        assert "pytest" in names;
-        dev_flags = {r.name: r.dev for r in resolved};
-        assert dev_flags["pytest"] is True;
-        assert dev_flags["requests"] is False;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "python resolve git dependencies" {
-    reset_config();
     tmp = tempfile.mkdtemp(prefix="jac_test_");
     try {
         toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = ">=2.28.0"\nmy-lib = {git = "https://github.com/user/my-lib.git", branch = "main"}\n';
         project_path = create_test_project(tmp, toml);
         config = JacConfig.load(Path(project_path) / "jac.toml");
         python = PythonProvider();
-        resolved = python.resolve(config);
         git_deps = [
             r
-            for r in resolved
+            for r in python.resolve(config)
             if r.source == "git"
         ];
         assert len(git_deps) == 1;
         assert git_deps[0].name == "my-lib";
         assert git_deps[0].data["git"] == "https://github.com/user/my-lib.git";
-        assert (
-            python.pip_spec(git_deps[0])
-            == "git+https://github.com/user/my-lib.git@main"
-        );
+        assert python.pip_spec(git_deps[0])
+            == "git+https://github.com/user/my-lib.git@main";
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
@@ -766,18 +666,18 @@ test "python resolve git dependencies" {
 }
 
 # ===== ResolvedDependency =====
-test "ResolvedDependency create" {
+test "ResolvedDependency defaults to a python manifest pypi dep and carries what it is given" {
     dep = ResolvedDependency(name="requests", version=">=2.28.0");
-    assert dep.name == "requests";
-    assert dep.version == ">=2.28.0";
-    assert dep.ecosystem == "python";
-    assert dep.source == "pypi";
-    assert dep.origin == "manifest";
-    assert dep.dev is False;
-    assert dep.data == {};
-}
-
-test "ResolvedDependency carries ecosystem and origin" {
+    assert (
+        dep.name,
+        dep.version,
+        dep.ecosystem,
+        dep.source,
+        dep.origin,
+        dep.dev,
+        dep.data
+    )
+        == ("requests", ">=2.28.0", "python", "pypi", "manifest", False, {});
     dep = ResolvedDependency(
         name="react",
         version="^18.2.0",
@@ -786,9 +686,8 @@ test "ResolvedDependency carries ecosystem and origin" {
         origin="self-heal:client-core",
         dev=True
     );
-    assert dep.ecosystem == "npm";
-    assert dep.origin == "self-heal:client-core";
-    assert dep.dev is True;
+    assert (dep.ecosystem, dep.origin, dep.dev)
+        == ("npm", "self-heal:client-core", True);
 }
 
 # ===== Provider registry / resolve_plan =====
@@ -857,146 +756,48 @@ test "resolve_plan skips capabilities when disabled" {
 }
 
 # ===== TestGetVenvSitePackages =====
-test "get_venv_site_packages uses pyvenv.cfg version not host python" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        venv_dir = Path(tmp) / ".jac" / "venv";
-        site_packages = venv_dir / "lib" / "python3.11" / "site-packages";
-        site_packages.mkdir(parents=True, exist_ok=True);
-        (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\nversion = 3.11.0\n");
-        resolved = get_venv_site_packages(venv_dir);
-        assert resolved == site_packages;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "get_venv_site_packages discovers lib/python when pyvenv.cfg missing" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        venv_dir = Path(tmp) / "venv";
-        site_packages = venv_dir / "lib" / "python3.10" / "site-packages";
-        site_packages.mkdir(parents=True, exist_ok=True);
-        resolved = get_venv_site_packages(venv_dir);
-        assert resolved == site_packages;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
+test "get_venv_site_packages follows pyvenv.cfg's version, else finds lib/python*" {
+    # The venv's own python version, never the host's.
+    rows = [("version = 3.11.0\n", "python3.11"), ("", "python3.10")];
+    for (version_line, python_dir) in rows {
+        tmp = tempfile.mkdtemp(prefix="jac_test_");
+        try {
+            venv_dir = Path(tmp) / ".jac" / "venv";
+            site_packages = venv_dir / "lib" / python_dir / "site-packages";
+            site_packages.mkdir(parents=True, exist_ok=True);
+            if version_line {
+                (venv_dir / "pyvenv.cfg").write_text(
+                    "home = /usr/bin\n" + version_line
+                );
+            }
+            assert get_venv_site_packages(venv_dir) == site_packages , python_dir;
+        } finally {
+            shutil.rmtree(tmp, ignore_errors=True);
+        }
     }
 }
 
 # ===== TestPathManagement =====
-test "add_venv_to_path" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    saved_path = list(sys.path);
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        site_packages = get_venv_site_packages(config.get_venv_dir());
-        site_packages.mkdir(parents=True, exist_ok=True);
-        site_str = str(site_packages);
-        if site_str in sys.path {
-            sys.path.remove(site_str);
-        }
-        add_venv_to_path(config);
-        assert site_str in sys.path;
-        sys.path.remove(site_str);
-    } finally {
-        sys.path.clear();
-        sys.path.extend(saved_path);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "remove_venv_from_path" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    saved_path = list(sys.path);
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        site_packages = get_venv_site_packages(config.get_venv_dir());
-        site_packages.mkdir(parents=True, exist_ok=True);
-        site_str = str(site_packages);
-        if site_str not in sys.path {
-            sys.path.insert(0, site_str);
-        }
-        remove_venv_from_path(config);
-        assert site_str not in sys.path;
-    } finally {
-        sys.path.clear();
-        sys.path.extend(saved_path);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "is_venv_in_path" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    saved_path = list(sys.path);
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        site_packages = get_venv_site_packages(config.get_venv_dir());
-        site_packages.mkdir(parents=True, exist_ok=True);
-        site_str = str(site_packages);
-
-        if site_str in sys.path {
-            sys.path.remove(site_str);
-        }
-        assert is_venv_in_path(config) is False;
-
-        sys.path.insert(0, site_str);
-        assert is_venv_in_path(config) is True;
-
-        sys.path.remove(site_str);
-    } finally {
-        sys.path.clear();
-        sys.path.extend(saved_path);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "add_venv_no_config" {
-    reset_config();
-    add_venv_to_path(None);
-    reset_config();
-}
-
-test "add_venv_dir_not_exists" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    saved_path = list(sys.path);
-    try {
-        config = JacConfig.load(project_dir / "jac.toml");
-        site_packages = get_venv_site_packages(config.get_venv_dir());
-        site_str = str(site_packages);
-        if site_str in sys.path {
-            sys.path.remove(site_str);
-        }
-        add_venv_to_path(config);
-        assert site_str not in sys.path;
-    } finally {
-        sys.path.clear();
-        sys.path.extend(saved_path);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "add_venv_to_path adds bin to PATH env" {
+test "add/remove_venv_to_path put the venv's site-packages on sys.path and its bin on PATH" {
     reset_config();
     (tmp, project_dir) = make_temp_project();
     saved_path = list(sys.path);
     saved_env_path = os.environ.get("PATH", "");
+    def on_path(bin_str: str) -> bool {
+        return os.path.realpath(bin_str)
+            in [
+                os.path.realpath(p)
+                for p in os.environ.get("PATH", "").split(os.pathsep)
+            ];
+    }
     try {
-        (config, bin_str, _) = setup_mock_venv(project_dir);
-
-        # Ensure bin_str is not in PATH before test
+        # No config, or no site-packages yet: nothing is added.
+        add_venv_to_path(None);
+        config = JacConfig.load(project_dir / "jac.toml");
+        absent = str(get_venv_site_packages(config.get_venv_dir()));
+        add_venv_to_path(config);
+        assert absent not in sys.path;
+        (config, bin_str, site_str) = setup_mock_venv(project_dir);
         os.environ["PATH"] = os.pathsep.join(
             [
                 p
@@ -1004,42 +805,14 @@ test "add_venv_to_path adds bin to PATH env" {
                 if p != bin_str
             ]
         );
-
+        assert (site_str in sys.path, on_path(bin_str), is_venv_in_path(config))
+            == (False, False, False);
         add_venv_to_path(config);
-
-        path_entries = [
-            os.path.realpath(p) for p in os.environ.get("PATH", "").split(os.pathsep)
-        ];
-        assert os.path.realpath(bin_str) in path_entries;
-    } finally {
-        sys.path.clear();
-        sys.path.extend(saved_path);
-        os.environ["PATH"] = saved_env_path;
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "remove_venv_from_path removes bin from PATH env" {
-    reset_config();
-    (tmp, project_dir) = make_temp_project();
-    saved_path = list(sys.path);
-    saved_env_path = os.environ.get("PATH", "");
-    try {
-        (config, bin_str, site_str) = setup_mock_venv(project_dir);
-
-        # Add bin to PATH and site-packages to sys.path before test
-        os.environ["PATH"] = bin_str + os.pathsep + saved_env_path;
-        if site_str not in sys.path {
-            sys.path.insert(0, site_str);
-        }
-
+        assert (site_str in sys.path, on_path(bin_str), is_venv_in_path(config))
+            == (True, True, True);
         remove_venv_from_path(config);
-
-        path_entries = [
-            os.path.realpath(p) for p in os.environ.get("PATH", "").split(os.pathsep)
-        ];
-        assert os.path.realpath(bin_str) not in path_entries;
+        assert (site_str in sys.path, on_path(bin_str), is_venv_in_path(config))
+            == (False, False, False);
     } finally {
         sys.path.clear();
         sys.path.extend(saved_path);
@@ -1050,567 +823,252 @@ test "remove_venv_from_path removes bin from PATH env" {
 }
 
 # ===== TestProjectCommands =====
-test "install with pip and git deps" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = ">=2.28.0"\nmy-lib = {git = "https://github.com/user/my-lib.git", branch = "main"}\n';
-        project_path = create_test_project(tmp, toml);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (
-                    0,
-                    "Successfully installed requests-2.31.0",
-                    ""
-                );
-                result = proj_cmds.install();
+test "jac install, update and remove install what they should and record it in jac.toml" {
+    git_toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = ">=2.28.0"\nmy-lib = {git = "https://github.com/user/my-lib.git", branch = "main"}\n';
+    fullstack = '[project]\nname = "fullstack"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = "~=2.31"\nflask = "~=3.0"\n\n[dependencies.npm]\nreact = "^19.2.0"\ntypescript = "^5.0.0"\n\n[dev-dependencies.pypi]\npytest = ">=8.0.0"\n';
+    npm_only = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[dependencies.npm]\nreact = "18.0"\n';
+    bcrypt = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\n# bcrypt 5.x breaks stored hashes; do not bump.\nbcrypt = ">=4.0.0,<5.0.0"\n';
+    pinned = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = "~=2.28"\nflask = "~=3.0"\n\n[dev-dependencies.pypi]\npytest = "~=8.0"\n';
+    empty = '[project]\nname = "empty"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[dev-dependencies.pypi]\n';
+    git_url = "https://github.com/user/my-lib.git";
+    def shows(name: str, version: str) -> tuple[int, str, str] {
+        return (0, f"Name: {name}\nVersion: {version}", "");
+    }
+    ok = (0, "Successfully installed", "");
+    # (command, arguments, jac.toml ("" the default project, None no project),
+    #  pip's answers, register npm, what should come of it). The default project
+    # has requests >=2.28.0 and flask ~=3.0, and pytest >=8.0.0 for dev.
+    rows = [
+        # A full install upgrades every dependency, git ones included, and hands
+        # npm dependencies to the npm provider unless --no-npm.
+        (
+            "install",
+            {},
+            git_toml,
+            [],
+            False,
+            {
+                "rc": 0,
+                "pip install": [
+                    "--upgrade",
+                    "git+https://github.com/user/my-lib.git@main"
+                ]
             }
-            assert result == 0;
-            mock_pip.assert_called();
-            call_args = mock_pip.call_args_list[1].args[1];
-            assert "install" in call_args;
-            assert "--upgrade" in call_args;
-            assert "git+https://github.com/user/my-lib.git@main" in call_args;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install pip and npm deps" {
-    reset_config();
-    reset_provider_registry();
-    import from jaclang.cli.commands { project as proj_cmds }
-    import from jaclang.client.npm_provider { NpmProvider }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "fullstack"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = "~=2.31"\nflask = "~=3.0"\n\n[dependencies.npm]\nreact = "^19.2.0"\ntypescript = "^5.0.0"\n\n[dev-dependencies.pypi]\npytest = ">=8.0.0"\n';
-        project_path = create_test_project(tmp, toml);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            get_provider_registry().register(NpmProvider());
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                NpmProvider, "install_all"
-            ) as mock_npm_install {
-                mock_pip.return_value = (
-                    0,
-                    "Successfully installed requests-2.31.0 flask-3.0.0",
-                    ""
-                );
-                mock_npm_install.return_value = True;
-                result = proj_cmds.install();
+        ),
+        (
+            "install",
+            {},
+            fullstack,
+            [],
+            True,
+            {"rc": 0, "pip install": ["--upgrade"], "npm": [["react", "typescript"]]}
+        ),
+        ("install", {}, npm_only, [], True, {"rc": 0, "npm": [["react"]]}),
+        ("install", {"npm": False}, npm_only, [], True, {"rc": 0, "npm": []}),
+        ("install", {}, empty, [], False, {"rc": 0}),
+        # Outside a project nothing installs: there is no venv to install into.
+        ("install", {}, None, [], False, {"rc": 1}),
+        (
+            "install",
+            {"pypi": True, "packages": ["requests"]},
+            None,
+            [],
+            False,
+            {"rc": 1}
+        ),
+        (
+            "install",
+            {"pypi": True, "packages": ["pip"], "no_deps": True},
+            None,
+            [],
+            False,
+            {"rc": 1, "pip": []}
+        ),
+        # A named install records the installed version as ~=major.minor ...
+        (
+            "install",
+            {"pypi": True, "packages": ["numpy"]},
+            "",
+            [ok, shows("numpy", "1.26.4")],
+            False,
+            {"rc": 0, "pypi.numpy": "~=1.26"}
+        ),
+        (
+            "install",
+            {"pypi": True, "packages": ["numpy", "pandas"]},
+            "",
+            [ok, shows("numpy", "2.4.2"), shows("pandas", "3.0.0")],
+            False,
+            {"rc": 0, "pypi.numpy": "~=2.4", "pypi.pandas": "~=3.0"}
+        ),
+        (
+            "install",
+            {"pypi": True, "packages": ["pytest-cov"], "dev": True},
+            "",
+            [ok, shows("pytest-cov", "7.0.0")],
+            False,
+            {"rc": 0, "dev.pytest-cov": "~=7.0", "pypi.pytest-cov": "<missing>"}
+        ),
+        # ... a typed constraint as written ...
+        (
+            "install",
+            {"pypi": True, "packages": ["numpy>=1.24"]},
+            "",
+            [ok],
+            False,
+            {"rc": 0, "pypi.numpy": ">=1.24"}
+        ),
+        # ... installs within a declared constraint, keeping it and its comment ...
+        (
+            "install",
+            {"pypi": True, "packages": ["bcrypt"]},
+            bcrypt,
+            [ok, shows("bcrypt", "4.3.0")],
+            False,
+            {
+                "rc": 0,
+                "pip install": ["bcrypt>=4.0.0,<5.0.0"],
+                "pypi.bcrypt": ">=4.0.0,<5.0.0",
+                "toml has": ["# bcrypt 5.x breaks stored hashes; do not bump."]
             }
-            assert result == 0;
-            mock_pip.assert_called();
-            pip_call_args = mock_pip.call_args_list[1].args[1];
-            assert "install" in pip_call_args;
-            assert "--upgrade" in pip_call_args;
-            mock_npm_install.assert_called_once();
-            npm_deps = mock_npm_install.call_args.args[1];
-            npm_names = [d.name for d in npm_deps];
-            assert "react" in npm_names;
-            assert "typescript" in npm_names;
-        } finally {
-            os.chdir(original_cwd);
-            reset_provider_registry();
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install npm-only project dispatches the npm provider" {
-    reset_config();
-    reset_provider_registry();
-    import from jaclang.cli.commands { project as proj_cmds }
-    import from jaclang.client.npm_provider { NpmProvider }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[dependencies.npm]\nreact = "18.0"\n';
-        project_path = create_test_project(tmp, toml);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            get_provider_registry().register(NpmProvider());
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                NpmProvider, "install_all"
-            ) as mock_npm_install {
-                mock_pip.return_value = (0, "", "");
-                mock_npm_install.return_value = True;
-                result = proj_cmds.install();
+        ),
+        # ... while a typed constraint replaces the declared pin.
+        (
+            "install",
+            {"pypi": True, "packages": ["bcrypt~=5.0"]},
+            bcrypt,
+            [ok],
+            False,
+            {"rc": 0, "pip install": ["bcrypt~=5.0"], "pypi.bcrypt": "~=5.0"}
+        ),
+        (
+            "install",
+            {"pypi": True, "git": git_url},
+            "",
+            [ok],
+            False,
+            {"rc": 0, "git.my-lib.git": git_url}
+        ),
+        # --no-save and a failed pip install leave jac.toml as it was.
+        (
+            "install",
+            {"pypi": True, "packages": ["numpy"], "no_save": True},
+            "",
+            [ok],
+            False,
+            {"rc": 0, "toml kept": True}
+        ),
+        (
+            "install",
+            {"pypi": True, "packages": ["badpkg"]},
+            "",
+            [(1, "", "ERROR: No matching distribution found for badpkg")],
+            False,
+            {"rc": 1, "toml kept": True}
+        ),
+        # One positional is the git alias; more is ambiguous and installs nothing.
+        (
+            "install",
+            {
+                "pypi": True,
+                "packages": ["mylib", "extra"],
+                "git": "https://github.com/u/plugin.git"
+            },
+            "",
+            [],
+            False,
+            {"rc": 1, "pip": []}
+        ),
+        # update always upgrades, then re-pins what changed (an open >= stays).
+        (
+            "update",
+            {"pypi": True},
+            "",
+            [ok, shows("requests", "2.31.0"), shows("flask", "3.1.0")],
+            False,
+            {
+                "rc": 0,
+                "pip install": ["--upgrade"],
+                "pypi.requests": ">=2.28.0",
+                "pypi.flask": "~=3.1"
             }
-            assert result == 0;
-            mock_npm_install.assert_called_once();
-        } finally {
-            os.chdir(original_cwd);
-            reset_provider_registry();
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install --no-npm skips the npm provider on a full install" {
-    reset_config();
-    reset_provider_registry();
-    import from jaclang.cli.commands { project as proj_cmds }
-    import from jaclang.client.npm_provider { NpmProvider }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[dependencies.npm]\nreact = "18.0"\n';
-        project_path = create_test_project(tmp, toml);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            get_provider_registry().register(NpmProvider());
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                NpmProvider, "install_all"
-            ) as mock_npm_install {
-                mock_pip.return_value = (0, "", "");
-                mock_npm_install.return_value = True;
-                result = proj_cmds.install(npm=False);
+        ),
+        (
+            "update",
+            {"pypi": True, "packages": ["requests"]},
+            pinned,
+            [ok, shows("requests", "2.32.0")],
+            False,
+            {"rc": 0, "pypi.requests": "~=2.32", "pypi.flask": "~=3.0"}
+        ),
+        (
+            "update",
+            {"pypi": True, "dev": True},
+            pinned,
+            [
+                ok,
+                shows("requests", "2.32.0"),
+                shows("flask", "3.1.0"),
+                shows("pytest", "8.3.0")
+            ],
+            False,
+            {
+                "rc": 0,
+                "pypi.requests": "~=2.32",
+                "pypi.flask": "~=3.1",
+                "dev.pytest": "~=8.3"
             }
-            assert result == 0;
-            mock_npm_install.assert_not_called();
-        } finally {
-            os.chdir(original_cwd);
-            reset_provider_registry();
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install no toml" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    original_cwd = os.getcwd();
-    os.chdir(tmp);
-    reset_config();
-    try {
-        result = proj_cmds.install();
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "install pkg no toml errors" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    original_cwd = os.getcwd();
-    os.chdir(tmp);
-    reset_config();
-    try {
-        result = proj_cmds.install(pypi=True, packages=["requests"]);
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "install pkg resolves version" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        venv_dir = os.path.join(project_path, ".jac", "venv");
-        os.makedirs(venv_dir, exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed numpy-1.26.4", ""),
-                    (0, "Name: numpy\nVersion: 1.26.4\nSummary: ...", "")
-                ];
-                result = proj_cmds.install(pypi=True, packages=["numpy"]);
+        ),
+        (
+            "update",
+            {"pypi": True, "packages": ["nonexistent"]},
+            "",
+            [],
+            False,
+            {"rc": 1}
+        ),
+        ("update", {"pypi": True}, None, [], False, {"rc": 1}),
+        # remove uninstalls and drops the entry, from dev deps too without --dev.
+        (
+            "remove",
+            {"pypi": True, "packages": ["requests"]},
+            "",
+            [(0, "Successfully uninstalled requests-2.31.0", "")],
+            False,
+            {
+                "rc": 0,
+                "pypi.requests": "<missing>",
+                "pypi.flask": "~=3.0",
+                "pip last": ["uninstall", "-y", "requests"]
             }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "numpy" in config.pypi_dependencies;
-            assert config.pypi_dependencies["numpy"] == "~=1.26";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
+        ),
+        (
+            "remove",
+            {"pypi": True, "packages": ["pytest"]},
+            "",
+            [(0, "Successfully uninstalled pytest-8.0.0", "")],
+            False,
+            {"rc": 0, "dev.pytest": "<missing>"}
+        ),
+        (
+            "remove",
+            {"pypi": True, "packages": ["nonexistent"]},
+            "",
+            [],
+            False,
+            {"rc": 0}
+        ),
+        ("remove", {}, "", [], False, {"rc": 1}),
+        ("remove", {"pypi": True, "packages": ["requests"]}, None, [], False, {"rc": 1})
+    ];
+    wrong: dict[str, any] = {};
+    for (command, kwargs, toml, replies, npm, want) in rows {
+        off = _off(_run_command(command, kwargs, toml, replies, npm), want);
+        if off {
+            wrong[f"{command} {kwargs} {'no project' if toml is None else ''}"] = off;
         }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
     }
-}
-
-test "install pkg with explicit version" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (0, "Successfully installed numpy-1.24.0", "");
-                result = proj_cmds.install(pypi=True, packages=["numpy>=1.24"]);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "numpy" in config.pypi_dependencies;
-            assert config.pypi_dependencies["numpy"] == ">=1.24";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install honors declared version constraint" {
-    # `jac install bcrypt` with `bcrypt = ">=4.0.0,<5.0.0"` already declared
-    # must resolve WITHIN that constraint (pip gets the constrained spec, not a
-    # bare name) and must not rewrite the pin or destroy manifest comments.
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\n# bcrypt 5.x breaks stored hashes; do not bump.\nbcrypt = ">=4.0.0,<5.0.0"\n';
-        project_path = create_test_project(tmp, toml);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed bcrypt-4.3.0", ""),
-                    (0, "Name: bcrypt\nVersion: 4.3.0", "")
-                ];
-                result = proj_cmds.install(pypi=True, packages=["bcrypt"]);
-            }
-            assert result == 0;
-            install_args = mock_pip.call_args_list[0].args[1];
-            assert "bcrypt>=4.0.0,<5.0.0" in install_args , (
-                f"pip must receive the declared constraint, got: {install_args}"
-            );
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["bcrypt"] == ">=4.0.0,<5.0.0" , (
-                "an explicit manifest constraint must never be rewritten"
-            );
-            saved = (Path(project_path) / "jac.toml").read_text();
-            assert "# bcrypt 5.x breaks stored hashes; do not bump." in saved , (
-                "jac install must not destroy jac.toml comments"
-            );
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install explicit spec replaces declared pin" {
-    # An explicit constraint typed on the command line is an intentional
-    # change: it must win over (and replace) the declared pin.
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nbcrypt = ">=4.0.0,<5.0.0"\n';
-        project_path = create_test_project(tmp, toml);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.return_value = (0, "Successfully installed bcrypt-5.0.0", "");
-                result = proj_cmds.install(pypi=True, packages=["bcrypt~=5.0"]);
-            }
-            assert result == 0;
-            install_args = mock_pip.call_args_list[0].args[1];
-            assert "bcrypt~=5.0" in install_args;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["bcrypt"] == "~=5.0" , (
-                "an explicit CLI constraint must replace the declared pin"
-            );
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "update all deps" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed requests-2.31.0 flask-3.1.0", ""),
-                    (0, "Name: requests\nVersion: 2.31.0", ""),
-                    (0, "Name: flask\nVersion: 3.1.0", "")
-                ];
-                result = proj_cmds.update(pypi=True);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["requests"] == ">=2.28.0";
-            assert config.pypi_dependencies["flask"] == "~=3.1";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "update specific package" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = "~=2.28"\nflask = "~=3.0"\n\n[dev-dependencies.pypi]\npytest = ">=8.0.0"\n';
-        project_path = create_test_project(tmp, toml);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed requests-2.32.0", ""),
-                    (0, "Name: requests\nVersion: 2.32.0", "")
-                ];
-                result = proj_cmds.update(pypi=True, packages=["requests"]);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["requests"] == "~=2.32";
-            assert config.pypi_dependencies["flask"] == "~=3.0";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "update unknown package errors" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            result = proj_cmds.update(pypi=True, packages=["nonexistent"]);
-            assert result == 1;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "update no toml errors" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    original_cwd = os.getcwd();
-    os.chdir(tmp);
-    reset_config();
-    try {
-        result = proj_cmds.update(pypi=True);
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "install pkg dev dependency" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed pytest-cov-7.0.0", ""),
-                    (0, "Name: pytest-cov\nVersion: 7.0.0", "")
-                ];
-                result = proj_cmds.install(
-                    pypi=True, packages=["pytest-cov"], dev=True
-                );
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "pytest-cov" in config.pypi_dev_dependencies;
-            assert config.pypi_dev_dependencies["pytest-cov"] == "~=7.0";
-            assert "pytest-cov" not in config.pypi_dependencies;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install multiple pkgs records all" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                # Packages install in a single batched pip call, then each
-                # version is resolved with its own `pip show`.
-                mock_pip.side_effect = [
-                    (0, "Successfully installed numpy-2.4.2 pandas-3.0.0", ""),
-                    (0, "Name: numpy\nVersion: 2.4.2", ""),
-                    (0, "Name: pandas\nVersion: 3.0.0", "")
-                ];
-                result = proj_cmds.install(pypi=True, packages=["numpy", "pandas"]);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["numpy"] == "~=2.4";
-            assert config.pypi_dependencies["pandas"] == "~=3.0";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install --git rejects multiple positional names" {
-    # A single positional is the git dependency alias; more than one is
-    # ambiguous and used to be silently dropped, so it must now error.
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch.object(PythonProvider, "install_specs") as mock_install {
-                result = proj_cmds.install(
-                    pypi=True,
-                    packages=["mylib", "extra"],
-                    git="https://github.com/u/plugin.git"
-                );
-            }
-            assert result == 1;
-            # The guard fires before anything is installed.
-            mock_install.assert_not_called();
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
+    assert wrong == {} , wrong;
 }
 
 test "install --npm warns when a venv-only save flag is ignored" {
@@ -1645,363 +1103,37 @@ test "install --npm warns when a venv-only save flag is ignored" {
     }
 }
 
-test "install pkg pip failure no toml update" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        toml_path = os.path.join(project_path, "jac.toml");
-        f = open(toml_path);
-        original_toml = f.read();
-        f.close();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (
-                    1,
-                    "",
-                    "ERROR: No matching distribution found for badpkg"
-                );
-                result = proj_cmds.install(pypi=True, packages=["badpkg"]);
-            }
-            assert result == 1;
-            f = open(toml_path);
-            current_toml = f.read();
-            f.close();
-            assert current_toml == original_toml;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install git dependency" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (0, "Successfully installed my-lib", "");
-                result = proj_cmds.install(
-                    pypi=True, git="https://github.com/user/my-lib.git"
-                );
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "my-lib" in config.pypi_git_dependencies;
-            assert config.pypi_git_dependencies["my-lib"]["git"]
-                == "https://github.com/user/my-lib.git";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install pkg no save skips toml" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        toml_path = os.path.join(project_path, "jac.toml");
-        f = open(toml_path);
-        original_toml = f.read();
-        f.close();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.return_value = (0, "Successfully installed numpy-1.26.4", "");
-                result = proj_cmds.install(pypi=True, packages=["numpy"], no_save=True);
-            }
-            assert result == 0;
-            f = open(toml_path);
-            current_toml = f.read();
-            f.close();
-            assert current_toml == original_toml;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "update with dev deps" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "testproj"\nversion = "0.1.0"\n\n[dependencies.pypi]\nrequests = "~=2.28"\nflask = "~=3.0"\n\n[dev-dependencies.pypi]\npytest = "~=8.0"\n';
-        project_path = create_test_project(tmp, toml);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed", ""),
-                    (0, "Name: requests\nVersion: 2.32.0", ""),
-                    (0, "Name: flask\nVersion: 3.1.0", ""),
-                    (0, "Name: pytest\nVersion: 8.3.0", "")
-                ];
-                result = proj_cmds.update(pypi=True, dev=True);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert config.pypi_dependencies["requests"] == "~=2.32";
-            assert config.pypi_dependencies["flask"] == "~=3.1";
-            assert config.pypi_dev_dependencies["pytest"] == "~=8.3";
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install empty deps" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        toml = '[project]\nname = "empty"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[dev-dependencies.pypi]\n';
-        project_path = create_test_project(tmp, toml);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            result = proj_cmds.install();
-            assert result == 0;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "remove package" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (
-                    0,
-                    "Successfully uninstalled requests-2.31.0",
-                    ""
-                );
-                result = proj_cmds.remove(pypi=True, packages=["requests"]);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "requests" not in config.pypi_dependencies;
-            assert "flask" in config.pypi_dependencies;
-            assert mock_pip.call_args.args[1] == ["uninstall", "-y", "requests"];
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "remove dev dep without flag" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip {
-                mock_pip.return_value = (
-                    0,
-                    "Successfully uninstalled pytest-8.0.0",
-                    ""
-                );
-                result = proj_cmds.remove(pypi=True, packages=["pytest"]);
-            }
-            assert result == 0;
-            config = JacConfig.load(Path(project_path) / "jac.toml");
-            assert "pytest" not in config.pypi_dev_dependencies;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "remove no args errors" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            result = proj_cmds.remove();
-            assert result == 1;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "remove no toml errors" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    original_cwd = os.getcwd();
-    os.chdir(tmp);
-    reset_config();
-    try {
-        result = proj_cmds.remove(pypi=True, packages=["requests"]);
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "remove nonexistent package" {
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            result = proj_cmds.remove(pypi=True, packages=["nonexistent"]);
-            assert result == 0;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
 # ===== Extras resolution =====
 glob EXTRAS_TOML = '[project]\nname = "mypkg"\nversion = "0.1.0"\n\n[dependencies.pypi]\n\n[optional-dependencies.data]\npymongo = ">=4.0,<5.0"\nredis = ">=7.0,<8.0"\n\n[optional-dependencies.monitoring]\nprometheus-client = ">=0.21.0,<1.0.0"\n\n[optional-dependencies.all]\n"mypkg[data,monitoring]" = "*"\n\n[optional-dependencies.test]\n"mypkg[all]" = "*"\n"testcontainers[mongodb,redis]" = "*"\nrequests = "*"\n';
 
-test "resolve_extras basic group" {
+test "resolve_extras expands groups, nested groups included, once each" {
     reset_config();
     tmp = tempfile.mkdtemp(prefix="jac_test_");
     try {
         project_path = create_test_project(tmp, EXTRAS_TOML);
         config = JacConfig.load(Path(project_path) / "jac.toml");
         python = PythonProvider();
-        specs = python.specs_for(python.resolve_extras(config, ["data"]));
-        assert "pymongo>=4.0,<5.0" in specs;
-        assert "redis>=7.0,<8.0" in specs;
-        assert len(specs) == 2;
-        specs = python.specs_for(python.resolve_extras(config, ["test"]));
-        assert "pymongo>=4.0,<5.0" in specs;
-        assert "redis>=7.0,<8.0" in specs;
-        assert "prometheus-client>=0.21.0,<1.0.0" in specs;
-        assert "testcontainers[mongodb,redis]" in specs;
-        assert "requests" in specs;
-        assert len(specs) == 5;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "resolve_extras multiple groups no duplicates" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp, EXTRAS_TOML);
-        config = JacConfig.load(Path(project_path) / "jac.toml");
-        python = PythonProvider();
-        specs = python.specs_for(python.resolve_extras(config, ["data", "all"]));
-        pkg_names = [s.split(">=")[0].split("~=")[0].split("==")[0] for s in specs];
-        assert pkg_names.count("pymongo") == 1;
-        assert pkg_names.count("redis") == 1;
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
-}
-
-test "resolve_extras unknown group raises ValueError" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp, EXTRAS_TOML);
-        config = JacConfig.load(Path(project_path) / "jac.toml");
-        python = PythonProvider();
-        raised = False;
+        data = ["pymongo>=4.0,<5.0", "redis>=7.0,<8.0"];
+        monitoring = ["prometheus-client>=0.21.0,<1.0.0"];
+        rows = [
+            (["data"], data),
+            (
+                ["test"],
+                data + monitoring + ["requests", "testcontainers[mongodb,redis]"]
+            ),
+            (["data", "all"], data + monitoring)
+        ];
+        for (groups, want) in rows {
+            specs = python.specs_for(python.resolve_extras(config, groups));
+            assert sorted(specs) == sorted(want) , (groups, specs);
+        }
+        raised = "";
         try {
             python.resolve_extras(config, ["typo"]);
         } except ValueError as e {
-            raised = True;
-            assert "typo" in str(e);
-            assert "Available:" in str(e);
+            raised = str(e);
         }
-        assert raised , "Expected ValueError for unknown extras group";
+        assert "typo" in raised and "Available:" in raised , raised;
     } finally {
         shutil.rmtree(tmp, ignore_errors=True);
         reset_config();
@@ -2023,113 +1155,6 @@ test "make_pip_spec special version values" {
     assert make_pip_spec("celery", "!=4.0") == "celery!=4.0";
     # Bare version gets an == prefix
     assert make_pip_spec("mylib", "1.2.3") == "mylib==1.2.3";
-}
-
-# ===== pip_command (bundled pip only) =====
-# The single binary bundles pip/ensurepip; every install runs the project venv's
-# own python against bundled pip. No external package manager (uv) and no host
-# python are ever consulted, so the command is identical regardless of host state.
-test "pip_command always uses the venv python's bundled pip" {
-    cmd = pip_command("/path/to/python", ["install", "requests"]);
-    assert cmd[0] == "/path/to/python";
-    assert cmd[1] == "-m";
-    assert cmd[2] == "pip";
-    assert cmd[3] == "install";
-    assert "requests" in cmd;
-}
-
-test "pip_command passes flags through unchanged" {
-    cmd = pip_command(
-        "/path/to/python", ["install", "--force-reinstall", "--prefer-binary", "pkg"]
-    );
-    assert cmd
-        == [
-            "/path/to/python",
-            "-m",
-            "pip",
-            "install",
-            "--force-reinstall",
-            "--prefer-binary",
-            "pkg"
-        ];
-}
-
-test "update always uses upgrade flag" {
-    reset_config();
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    try {
-        project_path = create_test_project(tmp);
-        os.makedirs(os.path.join(project_path, ".jac", "venv"), exist_ok=True);
-        original_cwd = os.getcwd();
-        os.chdir(project_path);
-        reset_config();
-        try {
-            with patch("jaclang.project.providers.ensure_venv") as _ev, patch.object(
-                PythonProvider, "_run_project_pip"
-            ) as mock_pip, patch.object(
-                PythonProvider, "_snapshot_installed"
-            ) as mock_snap {
-                mock_snap.return_value = (False, set());
-                mock_pip.side_effect = [
-                    (0, "Successfully installed requests-2.31.0 flask-3.1.0", ""),
-                    (0, "Name: requests\nVersion: 2.31.0", ""),
-                    (0, "Name: flask\nVersion: 3.1.0", "")
-                ];
-                result = proj_cmds.update(pypi=True);
-            }
-            assert result == 0;
-            first_call_args = mock_pip.call_args_list[0].args[1];
-            assert "--upgrade" in first_call_args;
-        } finally {
-            os.chdir(original_cwd);
-            reset_config();
-        }
-    } finally {
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-# ===== TestInstallPackageIntoActivatedEnv =====
-test "jac install <pkg> outside a project errors" {
-    # `jac install <pkg>` installs into the project venv, so it requires a
-    # project. Outside one it errors instead of installing globally.
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    tmp = tempfile.mkdtemp(prefix="jac_test_");
-    original_cwd = os.getcwd();
-    try {
-        os.chdir(tmp);
-        reset_config();
-        result = proj_cmds.install(pypi=True, packages=["pip"], no_deps=True);
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        reset_config();
-        shutil.rmtree(tmp, ignore_errors=True);
-    }
-}
-
-test "install package failure returns error code" {
-    # Error path: a failed install into the project venv propagates as exit 1.
-    reset_config();
-    import from jaclang.cli.commands { project as proj_cmds }
-    (tmp, project_dir) = make_temp_project();
-    original_cwd = os.getcwd();
-    try {
-        os.chdir(project_dir);
-        reset_config();
-        with patch.object(
-            PythonProvider, "install_specs", MagicMock(return_value=False)
-        ) {
-            result = proj_cmds.install(pypi=True, packages=["badpkg"]);
-        }
-        assert result == 1;
-    } finally {
-        os.chdir(original_cwd);
-        reset_config();
-        shutil.rmtree(tmp, ignore_errors=True);
-        reset_config();
-    }
 }
 
 # ===== sealed-venv marker fast path =====
@@ -2213,7 +1238,6 @@ test "install_specs honors the sealed-venv marker" {
         }
     }
 }
-
 
 test "jac install keeps a sealed venv when jac.lock pins differ" {
     import from jaclang.packages.commands { install_project }
