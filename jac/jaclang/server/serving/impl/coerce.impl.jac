@@ -221,8 +221,11 @@ impl bind_parameters(
         raise RequestValidationError(errors=errors);
     }
     if ep.forward_undeclared_query_params {
+        model_param = body_param_name(get_callback_spec(ep), kwargs)
+            if ep.request_model is not None
+            else None;
         for name in request.query_params.keys() {
-            if name not in declared and name not in kwargs {
+            if name not in declared and name not in kwargs and name != model_param {
                 kwargs[name] = request.query_params.get(name);
             }
         }
@@ -293,7 +296,7 @@ impl filter_kwargs_for_callback(
     if not spec.introspectable {
         return kwargs;
     }
-    if spec.wants_request and 'request' not in kwargs {
+    if spec.wants_request {
         kwargs['request'] = request;
     }
     if spec.accepts_var_kw {
