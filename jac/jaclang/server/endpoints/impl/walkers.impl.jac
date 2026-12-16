@@ -61,7 +61,7 @@ impl _stream(result: any) -> StreamingResponse {
 impl _failure(result: dict[str, any], fallback: str) -> TransportResponse {
     return TransportResponse.fail(
         code=str(result.get('error_code') or 'EXECUTION_ERROR').upper(),
-        message=result.get('error', fallback),
+        message=failure_message(result, fallback),
         meta=Meta(
             extra={
                 'http_status': int(result.get('http_status') or refusal_status() or 500)
