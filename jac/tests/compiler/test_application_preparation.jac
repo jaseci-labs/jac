@@ -16,8 +16,9 @@ import from jaclang.runtime.prepared {
 }
 
 glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
-         3: {
+         4: {
              'manifest': {
+                 'ambiguous_functions',
                  'app',
                  'client',
                  'endpoint_effects',
@@ -30,6 +31,7 @@ glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
                  'surface'
              },
              'module': {
+                 'ambiguous_functions',
                  'app',
                  'client',
                  'endpoint_effects',
@@ -43,6 +45,7 @@ glob SERVE_MANIFEST_SHAPES: dict[int, dict[str, set[str]]] = {
                  'exposure',
                  'kind',
                  'placement',
+                 'qualified',
                  'reflect',
                  'route',
                  'scheduled',
@@ -78,8 +81,17 @@ test "sealing retains each colocated service's access metadata" {
         path = base / 'main.jac';
         path.write_text(
             'import from scoring { top_score }\n'
+                + 'import books;\nimport users;\n'
                 + 'def:pub ping -> int { return 1; }\n'
         );
+        for module in ('books', 'users') {
+            (base / f'{module}.jac').write_text(
+                f'def:pub get -> str {{ return "{module}"; }}\n'
+                    + 'walker:pub ping { can run with Root entry { report 1; } }\n'
+                    + '@schedule(trigger=ScheduleTrigger.STATIC, interval=60)\n'
+                    + 'def:pub tick -> None { return; }\n'
+            );
+        }
         (base / 'scoring.jac').write_text(
             'walker:pub Score { can run with Root entry { report 42; } }\n'
                 + 'def private_score -> int { return 42; }\n'
@@ -105,7 +117,20 @@ test "sealing retains each colocated service's access metadata" {
             );
             assert modules['scoring.jac']['surface']['top_score']['exposure']
                 == 'public';
-            assert 'ping' in manifest['surface'];
+            surface = manifest['surface'];
+            # A shared name is served only by module; walker twins and schedules are not.
+            assert {
+                name: surface[name].get('qualified')
+                for name in surface
+                if name.split('.')[-1] in ('get', 'ping', 'tick')
+            }
+                == {
+                    'books.get': 'books.get',
+                    'users.get': 'users.get',
+                    'ping': 'main.ping',
+                    'tick': ''
+                } , sorted(surface);
+            assert manifest['ambiguous_functions'] == ['get'];
             assert 'top_score' not in manifest['surface'] , (
                 "an app importing a colocated service's function must not serve it"
             );
@@ -868,6 +893,41 @@ test "prepare warns about unmarked endpoints on cold and cached applications" {
             }
         } finally {
             forget(str(path));
+        }
+    }
+    # A name two modules share loses its plain path, so every server start says so.
+    for (toml, dev, warns) in [
+        (
+            '[project]\nname="clash"\n[apps.api]\nkind="service"\nentry-point="main"\n',
+            None,
+            True
+        ),
+        ('', True, True),
+        ('', None, False)
+    ] {
+        with tempfile.TemporaryDirectory() as tmp {
+            base = Path(tmp);
+            if toml {
+                (base / 'jac.toml').write_text(toml);
+            }
+            path = base / 'main.jac';
+            path.write_text('import books;\nimport users;\n');
+            for module in ('books', 'users') {
+                (base / f'{module}.jac').write_text(
+                    'def:pub get -> int { return 1; }\n'
+                );
+            }
+            try {
+                with patch.object(console, 'warning') as warning {
+                    prepare_application(str(path), JacProgram(), tmp, dev=dev);
+                    messages = str(warning.call_args_list);
+                    assert ('/function/get is not served' in messages) == warns , (
+                        f"toml={bool(toml)} dev={dev}: {messages}"
+                    );
+                }
+            } finally {
+                forget(str(path));
+            }
         }
     }
 }

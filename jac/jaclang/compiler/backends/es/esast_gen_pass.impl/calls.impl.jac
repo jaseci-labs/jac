@@ -962,6 +962,8 @@ impl EsastGenPass._try_lower_server_rpc_call(
     source_module = ability_node.find_parent_of_type(uni.Module);
     assert source_module is not None;
     contract_id = endpoint_key(source_module, "func", ability_node.sym_name);
+    import from jaclang.compiler.frontend.codeinfo { endpoint_route_name }
+    route_name = endpoint_route_name(source_module, ability_node.sym_name);
     rpc_options = es.ObjectExpression(
         properties=[
             es.Property(
@@ -1004,7 +1006,7 @@ impl EsastGenPass._try_lower_server_rpc_call(
         es.CallExpression(
             callee=self.sync_loc(es.Identifier(name='__jacCallFunction'), jac_node=nd),
             arguments=[
-                self.sync_loc(es.Literal(value=ability_node.sym_name), jac_node=nd),
+                self.sync_loc(es.Literal(value=route_name), jac_node=nd),
                 args_obj,
                 rpc_options
             ]
@@ -1085,13 +1087,22 @@ impl EsastGenPass._build_server_forwarder(
             )
         );
     }
+    import from jaclang.compiler.frontend.codeinfo { endpoint_route_name }
     call_expr: es.Expression = self.sync_loc(
         es.CallExpression(
             callee=self.sync_loc(
                 es.Identifier(name='__jacCallFunction'), jac_node=jac_node
             ),
             arguments=[
-                self.sync_loc(es.Literal(value=func_name), jac_node=jac_node),
+                self.sync_loc(
+                    es.Literal(
+                        value=endpoint_route_name(
+                            ability_node.find_parent_of_type(uni.Module) or self.module,
+                            func_name
+                        )
+                    ),
+                    jac_node=jac_node
+                ),
                 self.sync_loc(es.ObjectExpression(properties=props), jac_node=jac_node)
             ]
         ),

@@ -458,6 +458,11 @@ impl function_callback(
 
 impl register_function_endpoints(server: JacAPIServer) {
     introspector = server.introspector;
+    claimed = {
+        (HTTPMethod(spec.method or HTTPMethod.POST), str(spec.path))
+        for (_name, _kind, spec) in introspector.restspec_routes()
+        if spec.path
+    };
     for rec in introspector.served('function') {
         func_name = rec.name;
         if introspector.is_scheduled(func_name) {
@@ -471,25 +476,35 @@ impl register_function_endpoints(server: JacAPIServer) {
         method: HTTPMethod = (
             HTTPMethod(restspec.method) if restspec?.method else HTTPMethod.POST
         );
-        path: str = str(restspec.path) if restspec?.path else f"/function/{func_name}";
+        declared = str(restspec.path) if restspec?.path else '';
+        default_path = f"/function/{func_name}";
+        module_path = f"/function/{rec.qualified or func_name}";
+        paths = {declared or default_path};
+        if declared in ('', default_path) and (method, module_path) not in claimed {
+            paths.add(module_path);
+        }
         raw_body: bool = restspec is not None and not restspec.envelope;
         raw_media: (str | None) = (
             str(restspec.produces or 'text/plain') if raw_body else None
         );
-        server.add_endpoint(
-            JEndPoint(
-                method=method,
-                path=path,
-                callback=function_callback(server, func_name, restspec),
-                parameter_source=_function_parameter_source(server, func_name, method),
-                media_type=raw_media,
-                tags=['Functions'],
-                summary=f"Call {func_name}",
-                description=f"Call the {func_name} function.",
-                requires_auth=introspector.is_auth_required_for_function(func_name),
-                forward_undeclared_query_params=False
-            )
-        );
+        for path in sorted(paths) {
+            server.add_endpoint(
+                JEndPoint(
+                    method=method,
+                    path=path,
+                    callback=function_callback(server, func_name, restspec),
+                    parameter_source=_function_parameter_source(
+                        server, func_name, method
+                    ),
+                    media_type=raw_media,
+                    tags=['Functions'],
+                    summary=f"Call {func_name}",
+                    description=f"Call the {func_name} function.",
+                    requires_auth=introspector.is_auth_required_for_function(func_name),
+                    forward_undeclared_query_params=False
+                )
+            );
+        }
     }
 }
 

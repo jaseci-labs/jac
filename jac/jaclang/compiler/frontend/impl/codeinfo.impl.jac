@@ -1027,17 +1027,21 @@ impl CodeGenTarget.drop_native_ir {
 }
 
 impl endpoint_descriptor(module: Module, kind: str, name: str) -> dict[str, str] {
-    import os;
     path = module.loc.mod_path;
     host = active_host();
     workspace = host.workspace(path);
     owner = host.app_for_path(path) if workspace else None;
     app = owner.name if owner is not None else "";
-    source = os.path.relpath(path, workspace.project_root)
-        if workspace
-        else module.name;
-    source = source.replace(os.sep, "/");
+    source = module_source(path, workspace.project_root) if workspace else module.name;
     return {"app": app, "module": source, "kind": kind, "name": name};
+}
+
+impl endpoint_route_name(module: Module, name: str) -> str {
+    path = module.loc.mod_path;
+    workspace = active_host().workspace(path);
+    return qualified_name(module_source(path, workspace.project_root), name)
+        if workspace
+        else name;
 }
 
 impl endpoint_key(module: Module, kind: str, name: str) -> str {
