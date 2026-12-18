@@ -669,6 +669,7 @@ Emitted by `jac check --lint`. Rules can be configured in [`jac.toml`](config/in
 | `W3054` | `remove-dead-import` | Import of '{name}' from '{module}' is neither wired nor read | default |
 | `W3055` | `separate-impls` | Body of '{name}' belongs in a separate impl | all |
 | `W3056` | `impls-in-annex` | impl '{name}' belongs in an annex inside an impl folder (or: Annex '{file}' belongs inside an impl folder) | all |
+| `W3057` | `remove-redundant-import` | Import of '{name}' repeats the import of the same name from the same place in its module or file | default |
 
 > **all group**: `strip-comments`, `strip-docstrings`, `separate-impls` and `impls-in-annex` are on under `select = ["all"]` and off under `["default"]`. The first two delete comments and docstrings (`strip-docstrings` also deletes a string written as a statement inside a body); `separate-impls` moves bodies into `impl` blocks, and `impls-in-annex` moves those blocks into an annex inside an impl folder. Each can be named explicitly or listed in `ignore`; see the [config reference](config/index.md#checklint).
 
