@@ -5654,6 +5654,10 @@ graph import compiler {
         backends.native.na_ir_gen_pass.NaIRGenPass._ret_tuple_hints {
             NativeTupleLayout
         },
+        backends.native.na_ir_gen_pass.NaIRGenPass._slot_lowering_active {
+            FMT_KERNEL_REL,
+            kernel_unit_path
+        },
         backends.native.na_ir_gen_pass.NaIRGenPass._symbol_for {
             native_def_symbol,
             native_symbol_name,

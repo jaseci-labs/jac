@@ -1302,11 +1302,6 @@ impl NaIRGenPass._slot_lowering_active -> bool {
     if self.module.gen.nogc_enforced or self._target_is_wasm() {
         return True;
     }
-    import from jaclang.compiler.frontend.codeinfo {
-        FMT_KERNEL_REL,
-        kernel_unit_path,
-        real_path
-    }
     return bool(self.prog.options.nogc_enforce_all)
         and bool(self.module?.loc)
         and real_path(self.module.loc.mod_path)
