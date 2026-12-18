@@ -2242,6 +2242,7 @@ impl NaIRGenPass._emit_dyn_spec_format(
         and self._is_owned(sval) {
         self._emit_rc_release_typed(sval, op="fstr_dyn_tmp", loc="");
     }
+    self._emit_pending_error_check();
     return self._mark_owned(res);
 }
 
