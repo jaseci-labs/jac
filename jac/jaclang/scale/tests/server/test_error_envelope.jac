@@ -94,13 +94,14 @@ def _stacks(records: list[any]) -> list[str] {
     ];
 }
 
-def _assert_message_only(resp: any, unit: str) {
+def _assert_message_only(resp: any, unit: str, fallback: str) {
     assert resp.status_code == 500 , resp.text;
     body = resp.json();
     assert body["ok"] is False , body;
     err = body["error"];
     assert err["code"] == "EXECUTION_ERROR" , err;
-    assert err["message"] == "boom" , err;
+    assert err["message"] == fallback , err;
+    assert "boom" not in resp.text , f"{unit} leaked the exception text: {resp.text}";
     assert "details" not in err , f"{unit} put details on the wire: {err}";
     assert "Traceback" not in resp.text , resp.text;
 }
@@ -121,13 +122,13 @@ def _assert_stack_logged(records: list[any], unit: str) {
 
 test "walker exception: message on the wire, stack in the server log" {
     (resp, records) = _hit_with_capture("/walker/Boom");
-    _assert_message_only(resp, "Boom");
+    _assert_message_only(resp, "Boom", "Walker execution failed");
     _assert_stack_logged(records, "Boom");
 }
 
 test "function exception: message on the wire, stack in the server log" {
     (resp, records) = _hit_with_capture("/function/boom_fn");
-    _assert_message_only(resp, "boom_fn");
+    _assert_message_only(resp, "boom_fn", "Function execution failed");
     _assert_stack_logged(records, "boom_fn");
 }
 
