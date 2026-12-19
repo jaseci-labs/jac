@@ -2209,241 +2209,114 @@ impl MonitoringDeployer.destroy(
     cluster_role_binding_name = f"{namespace}-{ksm_name}";
     prometheus_cluster_role_name = f"{namespace}-{prometheus_name}";
 
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, prometheus_name, namespace, 'Deployment'
-    );
+    delete_if_exists(apps_v1.delete_namespaced_deployment, prometheus_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{prometheus_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service,
-        f"{prometheus_name}-service",
-        namespace,
-        'Service'
+        core_v1.delete_namespaced_service, f"{prometheus_name}-service", namespace
     );
-    try {
-        core_v1.delete_namespaced_config_map(
-            name=f"{prometheus_name}-config", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_if_exists(
+        core_v1.delete_namespaced_config_map, f"{prometheus_name}-config", namespace
+    );
     delete_k8s_secret(core_v1, namespace, f"{prometheus_name}-scrape-secret");
-    try {
-        core_v1.delete_namespaced_service_account(
-            name=f"{prometheus_name}-sa", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_if_exists(
+        core_v1.delete_namespaced_service_account, f"{prometheus_name}-sa", namespace
+    );
 
+    delete_if_exists(apps_v1.delete_namespaced_deployment, ksm_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_deployment, ksm_name, namespace, 'Deployment'
+        core_v1.delete_namespaced_service, f"{ksm_name}-service", namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{ksm_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service_account, f"{ksm_name}-sa", namespace
     );
-    try {
-        core_v1.delete_namespaced_service_account(
-            name=f"{ksm_name}-sa", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
 
     rbac_v1 = client.RbacAuthorizationV1Api();
-    try {
-        rbac_v1.delete_cluster_role(name=cluster_role_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        rbac_v1.delete_cluster_role_binding(name=cluster_role_binding_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-
-    try {
-        rbac_v1.delete_cluster_role(name=prometheus_cluster_role_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        rbac_v1.delete_cluster_role_binding(name=prometheus_cluster_role_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-
-    try {
-        apps_v1.delete_namespaced_daemon_set(name=ne_name, namespace=namespace);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    delete_if_exists(
-        core_v1.delete_namespaced_service, f"{ne_name}-service", namespace, 'Service'
+    delete_cluster_scoped_if_exists(rbac_v1.delete_cluster_role, cluster_role_name);
+    delete_cluster_scoped_if_exists(
+        rbac_v1.delete_cluster_role_binding, cluster_role_binding_name
     );
 
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, loki_name, namespace, 'Deployment'
+    delete_cluster_scoped_if_exists(
+        rbac_v1.delete_cluster_role, prometheus_cluster_role_name
     );
+    delete_cluster_scoped_if_exists(
+        rbac_v1.delete_cluster_role_binding, prometheus_cluster_role_name
+    );
+
+    delete_if_exists(apps_v1.delete_namespaced_daemon_set, ne_name, namespace);
+    delete_if_exists(
+        core_v1.delete_namespaced_service, f"{ne_name}-service", namespace
+    );
+
+    delete_if_exists(apps_v1.delete_namespaced_deployment, loki_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{loki_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{loki_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{loki_name}-service", namespace
     );
-    try {
-        core_v1.delete_namespaced_config_map(
-            name=f"{loki_name}-config", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        core_v1.delete_namespaced_service_account(
-            name=f"{loki_name}-sa", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_if_exists(
+        core_v1.delete_namespaced_config_map, f"{loki_name}-config", namespace
+    );
+    delete_if_exists(
+        core_v1.delete_namespaced_service_account, f"{loki_name}-sa", namespace
+    );
 
-    try {
-        apps_v1.delete_namespaced_daemon_set(name=alloy_name, namespace=namespace);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        core_v1.delete_namespaced_config_map(
-            name=f"{alloy_name}-config", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        core_v1.delete_namespaced_service_account(
-            name=f"{alloy_name}-sa", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_if_exists(apps_v1.delete_namespaced_daemon_set, alloy_name, namespace);
+    delete_if_exists(
+        core_v1.delete_namespaced_config_map, f"{alloy_name}-config", namespace
+    );
+    delete_if_exists(
+        core_v1.delete_namespaced_service_account, f"{alloy_name}-sa", namespace
+    );
 
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{alloy_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{alloy_name}-service", namespace
     );
     alloy_cr_name = f"{namespace}-{alloy_name}";
-    try {
-        rbac_v1.delete_cluster_role(name=alloy_cr_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        rbac_v1.delete_cluster_role_binding(name=alloy_cr_name);
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_cluster_scoped_if_exists(rbac_v1.delete_cluster_role, alloy_cr_name);
+    delete_cluster_scoped_if_exists(rbac_v1.delete_cluster_role_binding, alloy_cr_name);
 
     tempo_name = f"{app_name}-tempo";
-    delete_if_exists(
-        apps_v1.delete_namespaced_deployment, tempo_name, namespace, 'Deployment'
-    );
+    delete_if_exists(apps_v1.delete_namespaced_deployment, tempo_name, namespace);
     delete_if_exists(
         core_v1.delete_namespaced_persistent_volume_claim,
         f"{tempo_name}-data",
-        namespace,
-        'PersistentVolumeClaim'
+        namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service, f"{tempo_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{tempo_name}-service", namespace
     );
-    try {
-        core_v1.delete_namespaced_config_map(
-            name=f"{tempo_name}-config", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
-    try {
-        core_v1.delete_namespaced_service_account(
-            name=f"{tempo_name}-sa", namespace=namespace
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_if_exists(
+        core_v1.delete_namespaced_config_map, f"{tempo_name}-config", namespace
+    );
+    delete_if_exists(
+        core_v1.delete_namespaced_service_account, f"{tempo_name}-sa", namespace
+    );
 
+    delete_if_exists(apps_v1.delete_namespaced_deployment, grafana_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_deployment, grafana_name, namespace, 'Deployment'
-    );
-    delete_if_exists(
-        core_v1.delete_namespaced_service,
-        f"{grafana_name}-service",
-        namespace,
-        'Service'
+        core_v1.delete_namespaced_service, f"{grafana_name}-service", namespace
     );
     for cm_name in [
         f"{grafana_name}-datasources",
         f"{grafana_name}-dashboard-provider",
         f"{grafana_name}-dashboard"
     ] {
-        try {
-            core_v1.delete_namespaced_config_map(name=cm_name, namespace=namespace);
-        } except ApiException as e {
-            if e.status != 404 {
-                raise;
-            }
-        }
+        delete_if_exists(core_v1.delete_namespaced_config_map, cm_name, namespace);
     }
     delete_k8s_secret(core_v1, namespace, f"{grafana_name}-secret");
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{prometheus_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{prometheus_name}-sa", namespace
     );
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{grafana_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{grafana_name}-sa", namespace
     );
 
     if self.logger {
@@ -2933,8 +2806,7 @@ impl MonitoringDeployer._ensure_data_pvc(
         delete_if_exists(
             apps_v1.delete_namespaced_deployment,
             manifest['metadata']['labels']['app'],
-            namespace,
-            'Deployment'
+            namespace
         );
         wait_until_deleted(
             lambda { core_v1.read_namespaced_persistent_volume_claim(
