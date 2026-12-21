@@ -1019,10 +1019,12 @@ impl JacAPIServer.build_app -> ServingApp {
     self.app = app;
     self._endpoints = [];
     self._install_middleware();
+    first = len(app.middlewares);
     self.register_endpoints();
     for ext in (self.extensions or []) {
         ext.register(self);
     }
+    self._extension_middleware = (first, len(app.middlewares));
     if os.environ.get('JAC_SV_SIBLING') != '1' {
         self.add_middleware(robots_middleware(self));
     }
@@ -1129,11 +1131,21 @@ impl JacAPIServer._refresh_dev_endpoints -> None {
     app = self.require_app();
     app.clear_routes();
     self._endpoints = [];
+    (first, last) = self._extension_middleware;
+    previous = list(app.middlewares);
+    del app.middlewares[first:];
 
-    self.register_endpoints();
-    for ext in (self.extensions or []) {
-        ext.register(self);
+    try {
+        self.register_endpoints();
+        for ext in (self.extensions or []) {
+            ext.register(self);
+        }
+    } except Exception {
+        app.middlewares[:] = previous;
+        raise;
     }
+    self._extension_middleware = (first, len(app.middlewares));
+    app.middlewares.extend(previous[last:]);
     self._configure_openapi_security();
     register_docs_endpoints(app);
 }

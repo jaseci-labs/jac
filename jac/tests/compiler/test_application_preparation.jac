@@ -1179,7 +1179,35 @@ obj _ReloadingIntrospector {
 obj _DevServer {
     has introspector: _ReloadingIntrospector,
         app: any = None,
-        _hmr_pending: bool = True;
+        _hmr_pending: bool = True,
+        extensions: list[any] = [],
+        _endpoints: list[any] = [],
+        _extension_middleware: tuple[int, int] = (0, 0);
+
+    def require_app -> any {
+        return self.app;
+    }
+
+    def add_middleware(fn: any) {
+        self.app.add_middleware(fn);
+    }
+
+    def register_endpoints {}
+    def _configure_openapi_security {}
+}
+
+obj _MiddlewareExtension {
+    has fail: bool = False;
+
+    def register(server: any) {
+        async def extension_middleware(request: any, call_next: any) -> any {
+            return await call_next(request);
+        }
+        server.add_middleware(extension_middleware);
+        if self.fail {
+            raise RuntimeError('register failed');
+        }
+    }
 }
 
 test "a dev reload waits for the preparation lock before it takes the import lock" {
@@ -1236,10 +1264,11 @@ test "a dev reload waits for the preparation lock before it takes the import loc
     );
 }
 
-test "a dev refresh cut short by a save or a failed build keeps its routes" {
+test "a dev refresh keeps one copy of each middleware, and one cut short keeps its routes" {
     import from jaclang.client.artifact { ClientBundleError }
     import from jaclang.runtime.preparation_lock { BuildFailed, SourcesChanged }
     import from jaclang.server.server { JacAPIServer }
+    import from jaclang.server.serving.app { ServingApp }
     refresh: any = JacAPIServer._refresh_dev_endpoints;
     def failing(error: Exception) -> any {
         def fail {
@@ -1265,6 +1294,33 @@ test "a dev refresh cut short by a save or a failed build keeps its routes" {
         }
         assert raised is expected , label;
         assert server._hmr_pending is pending , label;
+    }
+    def first_in_chain(request: any, call_next: any) -> any {
+        return call_next(request);
+    }
+    def last_in_chain(request: any, call_next: any) -> any {
+        return call_next(request);
+    }
+    def unchanged {}
+    server = _DevServer(
+        introspector=_ReloadingIntrospector(reload=unchanged),
+        app=ServingApp(),
+        extensions=[_MiddlewareExtension()]
+    );
+    server.add_middleware(first_in_chain);
+    server.extensions[0].register(server);
+    server._extension_middleware = (1, 2);
+    server.add_middleware(last_in_chain);
+    for fail in [False, False, True, False] {
+        server.extensions = [_MiddlewareExtension(fail=fail)];
+        try {
+            refresh(server);
+        } except RuntimeError {
+            assert fail;
+        }
+        names = [mw.__name__ for mw in server.app.middlewares];
+        assert names
+            == ['first_in_chain', 'extension_middleware', 'last_in_chain'] , names;
     }
 }
 
