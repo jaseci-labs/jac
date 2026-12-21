@@ -51,6 +51,8 @@ def module_record(
 
 def _record_at(real: str) -> (PlacementSummary | None);
 
+def _record_in(data: bytes, base_dir: str = "") -> (PlacementSummary | None);
+
 
 def _toolchain_rel(source_path: str) -> (str | None);
 

@@ -395,6 +395,7 @@ impl _placement_section(data: bytes, jac_path: str, pkg_root: str) -> (bytes | N
 }
 
 impl _unit_extra(jac_path: str, pkg_root: str, embed_src: bool) -> dict[int, bytes] {
+    given_root = pkg_root;
     pkg_root = os.path.realpath(pkg_root);
     extra: dict[int, bytes] = {};
     try {
@@ -406,6 +407,17 @@ impl _unit_extra(jac_path: str, pkg_root: str, embed_src: bool) -> dict[int, byt
                 if raw is not None {
                     extra[section] = raw;
                 }
+            }
+            text = read_section_bytes(data, SEC_PYSRC);
+            if text is not None {
+                portable: bytes = text;
+                for prefix in (given_root, pkg_root) {
+                    portable = portable.replace(
+                        f"{prefix}{os.sep}".encode(),
+                        f"{PRECOMPILE_SENTINEL}{os.sep}".encode()
+                    );
+                }
+                extra[SEC_PYSRC] = zlib.compress(portable, 9);
             }
             if extra {
                 paths = read_jir_paths(data);

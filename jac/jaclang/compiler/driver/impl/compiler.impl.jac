@@ -628,6 +628,12 @@ impl JacCompiler._persist_module_cache(
     }
     try {
         sections = unit_sections(unit_products(result, actual_program), cache_bc);
+        if is_compiler_source_path(full_target) {
+            text = generated_python(result.gen);
+            if text {
+                sections[SEC_PYSRC] = text.encode('utf-8');
+            }
+        }
         registry = actual_program.native_units();
         if registry.record_module(result, actual_program.options) is not None {
             sections.update(registry.product_sections(full_target));
