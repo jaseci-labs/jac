@@ -24,7 +24,8 @@ glob FIXTURE_BASE = str(Path(__file__).parent / "fixtures"),
      MAIN_JAC_CONTENT = "\"\"\"Test main file.\"\"\"\n\nwith entry {\n    print(\"Hello, World!\");\n}\n",
      BASE_TOML = "[project]\nname = \"jactastic\"\n\n[serve]\nport = 8090\n\n[client]\n\n[dependencies.npm]\njac-client-node = \"1.0.4\"\n\n[dev-dependencies.pypi]\nwatchdog = \">=3.0\"\n",
      PROD_TOML = "[serve]\nport = 80\n\n[client]\nminify = true\n\n[byllm]\ndefault_model = \"gpt-4\"\n",
-     LOCAL_TOML = "[serve]\nport = 9000\n\n[run]\ncache = false\n";
+     LOCAL_TOML = "[serve]\nport = 9000\n\n[run]\ncache = false\n",
+     FULL_TOML = "\n[project]\nname = \"full-project\"\nversion = \"1.2.3\"\ndescription = \"A full project\"\nauthors = [\"Jane Doe <jane@example.com>\"]\nlicense = \"MIT\"\nentry-point = \"app\"\n\n[dependencies.pypi]\nnumpy = \">=1.24.0\"\npandas = \">=2.0.0\"\n\n[run]\nsession = \"my_session\"\nmain = false\ncache = false\n\n[build]\ndir = \".jac\"\n\n[test]\ndirectory = \"tests\"\nverbose = true\nfail_fast = true\nmax_failures = 5\n\n[serve]\nport = 9000\n\n[cache]\nenabled = false\ndir = \".cache\"\n\n[scripts]\nstart = \"jac run app.jac\"\nlint = \"jac lint . --fix\"\n\n[byllm]\ndefault_model = \"gpt-4\"\ntemperature = 0.7\n\n[environments.development]\n[environments.development.serve]\nport = 3000\n\n[environments.production]\n[environments.production.serve]\nport = 8000\n";
 
 """Identity helper: routes duck-typed values past the checker."""
 def _as_any(v: any) -> any {
@@ -51,99 +52,129 @@ def write_multi_profile(project_dir: Path) {
     (project_dir / "jac.local.toml").write_text(LOCAL_TOML);
 }
 
-# ===========================================================================
-# TestInterpolateEnvVars
-# ===========================================================================
-test "interpolate simple env var" {
-    config_mod._config = None;
-    os.environ["TEST_VAR"] = "hello";
-    result = interpolate_env_vars("prefix-${TEST_VAR}-suffix");
-    assert result == "prefix-hello-suffix";
-    del os.environ["TEST_VAR"];
-}
-
-test "interpolate env var with default" {
-    config_mod._config = None;
-    os.environ.pop("NONEXISTENT_VAR", None);
-    result = interpolate_env_vars("${NONEXISTENT_VAR:-default_value}");
-    assert result == "default_value";
-}
-
-test "interpolate env var with default when set" {
-    config_mod._config = None;
-    os.environ["MY_VAR"] = "actual";
-    result = interpolate_env_vars("${MY_VAR:-default}");
-    assert result == "actual";
-    del os.environ["MY_VAR"];
-}
-
-test "interpolate required env var missing" {
-    config_mod._config = None;
-    os.environ.pop("REQUIRED_VAR", None);
-    raised = False;
-    try {
-        interpolate_env_vars("${REQUIRED_VAR}");
-    } except ValueError as e {
-        raised = True;
-        assert "REQUIRED_VAR is not set" in str(e);
+"""Read a dotted path from a config: attributes, then dict keys. `files` lists
+the config files relative to the project root (a file outside it keeps its full
+path, marked); a path that is not there reads as "<missing>"."""
+def _at(cfg: any, path: str) -> any {
+    if path == "files" {
+        base_dir = cfg.project_root;
+        return None
+            if cfg.config_files is None
+            else [
+                f.relative_to(base_dir).as_posix()
+                    if base_dir is not None
+                        and f.is_absolute()
+                        and f.is_relative_to(base_dir)
+                    else f"{f} (outside {base_dir})" for f in cfg.config_files
+            ];
     }
-    assert raised , "Expected ValueError for missing required env var";
-}
-
-test "interpolate required env var with custom error" {
-    config_mod._config = None;
-    os.environ.pop("MY_SECRET", None);
-    raised = False;
-    try {
-        interpolate_env_vars("${MY_SECRET:?Secret must be configured}");
-    } except ValueError as e {
-        raised = True;
-        assert "Secret must be configured" in str(e);
+    at = cfg;
+    for part in path.split(".") {
+        if isinstance(at, dict) {
+            if part not in at {
+                return "<missing>";
+            }
+            at = at[part];
+        } elif hasattr(at, part) {
+            at = getattr(at, part);
+        } else {
+            return "<missing>";
+        }
     }
-    assert raised , "Expected ValueError with custom error message";
+    return at;
 }
 
-test "interpolate multiple env vars" {
+"""Every path whose value differs from what the row wants, as path -> got."""
+def _off(cfg: any, want: dict[str, any]) -> dict[str, any] {
+    return {
+        path: _at(cfg, path)
+        for path in want
+        if _at(cfg, path) != want[path]
+    };
+}
+
+"""Write each file into a fresh project dir (keyed by name) and return the dir."""
+def _project_with(tmpdir: str, files: dict[str, str]) -> Path {
+    project_dir = make_temp_project(Path(tmpdir));
+    for name in files {
+        (project_dir / name).write_text(files[name]);
+    }
+    return project_dir;
+}
+
+# ===========================================================================
+# ${VAR} interpolation
+# ===========================================================================
+test "interpolate_env_vars expands, defaults and refuses as asked" {
+    import from unittest.mock { patch }
     config_mod._config = None;
-    os.environ["HOST"] = "localhost";
-    os.environ["PORT"] = "8080";
-    result = interpolate_env_vars("http://${HOST}:${PORT}/api");
-    assert result == "http://localhost:8080/api";
-    del os.environ["HOST"];
-    del os.environ["PORT"];
-}
-
-test "interpolate against a given environment instead of the process one" {
-    os.environ["JAC_PROCESS_ONLY"] = "from-process";
-    environ = {"POD_VAR": "from-pod"};
-    cases = [
-        ("${POD_VAR}", "from-pod"),
-        ("${JAC_PROCESS_ONLY:-fallback}", "fallback"),
-        ("echo ${1}", "echo ${1}"),
-        ("${JAC_PROCESS_ONLY}", "Environment variable JAC_PROCESS_ONLY is not set"),
+    pod = {"POD_VAR": "from-pod"};
+    # (value, the environment to read (None: the process's), result, or a
+    # ValueError whose text the raised error must contain)
+    rows: list[any] = [
+        ("prefix-${TEST_VAR}-suffix", None, "prefix-hello-suffix"),
+        ("${NONEXISTENT_VAR:-default_value}", None, "default_value"),
+        ("${MY_VAR:-default}", None, "actual"),
+        ("http://${HOST}:${PORT}/api", None, "http://localhost:8080/api"),
+        ("${REQUIRED_VAR}", None, ValueError("REQUIRED_VAR is not set")),
+        (
+            "${MY_SECRET:?Secret must be configured}",
+            None,
+            ValueError("Secret must be configured")
+        ),
+        (123, None, 123),
+        (None, None, None),
+        # A given environment replaces the process one.
+        ("${POD_VAR}", pod, "from-pod"),
+        ("${JAC_PROCESS_ONLY:-fallback}", pod, "fallback"),
+        ("echo ${1}", pod, "echo ${1}"),
+        (
+            "${JAC_PROCESS_ONLY}",
+            pod,
+            ValueError("Environment variable JAC_PROCESS_ONLY is not set")
+        ),
         (
             "${JAC_PROCESS_ONLY:?pods need it}",
-            "JAC_PROCESS_ONLY is required: pods need it"
+            pod,
+            ValueError("JAC_PROCESS_ONLY is required: pods need it")
         ),
-        ("${POD_VAR:+on}", "Unsupported form ${POD_VAR:+on}"),
-        ("${POD_VAR:0:3}", "Unsupported form ${POD_VAR:0:3}"),
-        ("${POD_VAR-default}", "Unsupported form ${POD_VAR-default}"),
-        ("${POD_VAR?msg}", "Unsupported form ${POD_VAR?msg}"),
-        ("echo ${1:+on}", "echo ${1:+on}"),
-        ("echo ${#arr[@]}", "echo ${#arr[@]}")
+        ("${POD_VAR:+on}", pod, ValueError("Unsupported form ${POD_VAR:+on}")),
+        ("${POD_VAR:0:3}", pod, ValueError("Unsupported form ${POD_VAR:0:3}")),
+        ("${POD_VAR-default}", pod, ValueError("Unsupported form ${POD_VAR-default}")),
+        ("${POD_VAR?msg}", pod, ValueError("Unsupported form ${POD_VAR?msg}")),
+        ("echo ${1:+on}", pod, "echo ${1:+on}"),
+        ("echo ${#arr[@]}", pod, "echo ${#arr[@]}")
     ];
-    try {
-        for (value, expected) in cases {
-            try {
-                got = interpolate_env_vars(value, environ);
-            } except ValueError as e {
-                got = str(e);
-            }
-            assert expected in got , f"{value}: expected {expected!r}, got {got!r}";
+    process = {
+        "TEST_VAR": "hello",
+        "MY_VAR": "actual",
+        "HOST": "localhost",
+        "PORT": "8080",
+        "JAC_PROCESS_ONLY": "from-process"
+    };
+    wrong: dict[str, any] = {};
+    with patch.dict(os.environ, process) {
+        for name in ["NONEXISTENT_VAR", "REQUIRED_VAR", "MY_SECRET"] {
+            os.environ.pop(name, None);
         }
-    } finally {
-        del os.environ["JAC_PROCESS_ONLY"];
+        for (i, (value, environ, want)) in enumerate(rows) {
+            got: any = None;
+            try {
+                got = interpolate_env_vars(_as_any(value))
+                    if environ is None
+                    else interpolate_env_vars(_as_any(value), environ);
+            } except ValueError as e {
+                got = e;
+            }
+            ok = (isinstance(got, ValueError) and str(want) in str(got))
+                if isinstance(want, ValueError)
+                else (not isinstance(got, ValueError) and got == want);
+            if not ok {
+                wrong[f"{i} {value!r}"] = repr(got);
+            }
+        }
     }
+    assert wrong == {} , wrong;
 }
 
 test "config load records the references it could not resolve" {
@@ -213,77 +244,39 @@ test "config load records the references it could not resolve" {
     }
 }
 
-test "interpolate non string passthrough" {
-    config_mod._config = None;
-    assert interpolate_env_vars(_as_any(123)) == 123;
-    assert interpolate_env_vars(_as_any(None)) is None;
-}
-
 # ===========================================================================
-# TestFindProjectRoot
+# Finding the project
 # ===========================================================================
-test "find project in current dir" {
+test "find_project_root climbs from a dir or a file to the nearest jac.toml" {
     config_mod._config = None;
     with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        result = find_project_root(temp_project);
-        assert result is not None;
-        (project_root, toml_path) = result;
-        assert project_root.resolve() == temp_project.resolve();
-        assert toml_path.resolve() == (temp_project / "jac.toml").resolve();
-    }
-}
-
-test "find project in parent dir" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        subdir = temp_project / "src" / "submodule";
-        subdir.mkdir(parents=True);
-        result = find_project_root(subdir);
-        assert result is not None;
-        (project_root, toml_path) = result;
-        assert project_root.resolve() == temp_project.resolve();
-        assert toml_path.resolve() == (temp_project / "jac.toml").resolve();
-    }
-}
-
-test "no project found" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        empty_dir = Path(tmpdir) / "empty";
-        empty_dir.mkdir();
-        result = find_project_root(empty_dir);
-        assert result is None;
-    }
-}
-
-test "is in project" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
+        project = make_temp_project(Path(tmpdir));
+        (project / "src" / "submodule").mkdir();
+        empty = Path(tmpdir) / "empty";
+        empty.mkdir();
+        rows = [
+            (project, project),
+            (project / "src" / "submodule", project),
+            (project / "src" / "main.jac", project),
+            (empty, None)
+        ];
+        for (start, want) in rows {
+            found = find_project_root(start);
+            got = None if found is None else (found[0].resolve(), found[1].resolve());
+            expected = None
+                if want is None
+                else (want.resolve(), (want / "jac.toml").resolve());
+            assert got == expected , f"{start}: {got}";
+        }
         original_cwd = os.getcwd();
         try {
-            os.chdir(temp_project);
+            os.chdir(project);
             assert is_in_project() is True;
             os.chdir(Path(tmpdir));
             assert is_in_project() is False;
         } finally {
             os.chdir(original_cwd);
         }
-    }
-}
-
-test "find project anchored on a file path" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        main_jac = temp_project / "src" / "main.jac";
-        # Passing a FILE (not a dir) resolves to its enclosing project.
-        result = find_project_root(main_jac);
-        assert result is not None;
-        (project_root, _) = result;
-        assert project_root.resolve() == temp_project.resolve();
     }
 }
 
@@ -362,462 +355,208 @@ test "explicit set_config overrides file-anchored resolution" {
 }
 
 # ===========================================================================
-# TestJacConfigLoad
+# Loading and parsing
 # ===========================================================================
-test "load basic config" {
+test "the sample jac.toml loads, from its file or by discovery, with every value it sets" {
     config_mod._config = None;
     with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.project.name == "test-project";
-        assert cfg.project.version == "0.1.0";
-        assert cfg.project.description == "A test project";
-        assert cfg.project.entry_point == "main";
-    }
-}
-
-test "load dependencies" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "requests" in cfg.pypi_dependencies;
-        assert cfg.pypi_dependencies["requests"] == ">=2.28.0";
-    }
-}
-
-test "load dev dependencies" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "pytest" in cfg.pypi_dev_dependencies;
-        assert cfg.pypi_dev_dependencies["pytest"] == ">=8.0.0";
-    }
-}
-
-test "load run config" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.run.main is True;
-        assert cfg.run.cache is True;
-        assert cfg.run.diagnostics == "error";
-    }
-}
-
-test "client_errors verbose defaults to false when section omitted" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.client_errors.verbose is False;
-    }
-}
-
-test "client_errors verbose loads from jac.toml" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = Path(tmpdir) / "verbose_project";
-        temp_project.mkdir();
-        (temp_project / "jac.toml").write_text(
-            "[project]\nname = \"v\"\n\n[client_errors]\nverbose = true\n"
-        );
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.client_errors.verbose is True;
-    }
-}
-
-test "client framework defaults to react" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.client.framework == "react";
-    }
-}
-
-test "client framework loads from jac.toml" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = Path(tmpdir) / "fw_project";
-        temp_project.mkdir();
-        (temp_project / "jac.toml").write_text(
-            "[project]\nname = \"fw\"\n\n[client]\nframework = \"preact\"\n"
-        );
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.client.framework == "preact";
-    }
-}
-
-test "load scripts" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "test" in cfg.scripts;
-        assert cfg.scripts["test"] == "jac test";
-    }
-}
-
-test "load nonexistent file" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        raised = False;
+        project = make_temp_project(Path(tmpdir));
+        want = {
+            "project.name": "test-project",
+            "project.version": "0.1.0",
+            "project.description": "A test project",
+            "project.entry_point": "main",
+            "pypi_dependencies": {"requests": ">=2.28.0"},
+            "pypi_dev_dependencies": {"pytest": ">=8.0.0"},
+            "run.main": True,
+            "run.cache": True,
+            "run.diagnostics": "error",
+            "scripts": {"test": "jac test"},
+            # Sections the file leaves out keep their defaults.
+            "client_errors.verbose": False,
+            "client.framework": "react",
+            "serve.port": 8000,
+            "storage.storage_type": "local",
+            "check.exclude": [],
+            "_raw_data.serve": "<missing>",
+            "project_root": project,
+            "toml_path": project / "jac.toml",
+            "files": ["jac.toml"],
+            "active_profile": ""
+        };
+        loaded = JacConfig.load(project / "jac.toml");
+        assert _off(loaded, want) == {} , _off(loaded, want);
+        assert loaded.is_valid() is True and JacConfig().is_valid() is False;
+        # Discovery climbs to the project and says when it had to.
+        for (start, climbed) in [(project, False), (project / "src", True)] {
+            found = JacConfig.discover(start);
+            assert found is not None , start;
+            assert _off(found, want | {"discovered_from_ancestor": climbed}) == {} , (
+                f"{start}: {_off(found, want | {'discovered_from_ancestor': climbed})}"
+            );
+        }
+        assert JacConfig.discover(Path(tmpdir)) is None;
+        missing = "";
         try {
             JacConfig.load(Path(tmpdir) / "nonexistent.toml");
-        } except FileNotFoundError {
-            raised = True;
+        } except FileNotFoundError as e {
+            missing = str(e);
         }
-        assert raised , "Expected FileNotFoundError for nonexistent file";
+        assert missing , "Expected FileNotFoundError for nonexistent file";
     }
 }
 
-test "project root set" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.project_root == temp_project;
-        assert cfg.toml_path == temp_project / "jac.toml";
+test "each jac.toml table reads into its config section" {
+    serve = "\n[serve]\n";
+    rows = [
+        (
+            "\n[project]\nname = \"minimal\"\n",
+            {
+                "project.name": "minimal",
+                "project.version": "0.1.0",
+                # An empty jobs knob means "unset": the per-command test_jobs /
+                # check_jobs / fmt_jobs fall through to the shared [dev] jobs,
+                # the environment, then auto. A non-empty default would shadow it.
+                "dev.test_jobs": "",
+                "dev.jobs": "",
+                "dev.jaclang_source": ""
+            }
+        ),
+        # on_conflict: absent and typos are the safe default (retry); case and
+        # whitespace are normalized so a mis-cased value still means fail-fast.
+        (serve + "port = 8000\n", {"serve.on_conflict": "retry"}),
+        (serve + "on_conflict = \"fail\"\n", {"serve.on_conflict": "fail"}),
+        (serve + "on_conflict = \" Fail \"\n", {"serve.on_conflict": "fail"}),
+        (serve + "on_conflict = \"retri\"\n", {"serve.on_conflict": "retry"}),
+        (
+            "\n[dev]\njaclang_source = \"jac\"\ntest_jobs = \"4\"\n",
+            {"dev.jaclang_source": "jac", "dev.test_jobs": "4"}
+        ),
+        # A bare integer is coerced to str so it flows into the worker count.
+        ("\n[dev]\ntest_jobs = 0\n", {"dev.test_jobs": "0"}),
+        # A retired key leaves the rest of its table read.
+        (
+            "\n[build]\ndir = \".out\"\nnative_closure_cap = 8\n",
+            {"build.dir": ".out", "build.native_closure_cap": "<missing>"}
+        ),
+        (
+            "[project]\nname = \"v\"\n\n[client_errors]\nverbose = true\n",
+            {"client_errors.verbose": True}
+        ),
+        (
+            "[project]\nname = \"fw\"\n\n[client]\nframework = \"preact\"\n",
+            {"client.framework": "preact"}
+        ),
+        (
+            FULL_TOML,
+            {
+                "project.name": "full-project",
+                "project.version": "1.2.3",
+                "project.description": "A full project",
+                "project.license": "MIT",
+                "project.entry_point": "app",
+                "pypi_dependencies": {"numpy": ">=1.24.0", "pandas": ">=2.0.0"},
+                "run.session": "my_session",
+                "run.main": False,
+                "run.cache": False,
+                "build.dir": ".jac",
+                "test.directory": "tests",
+                "test.verbose": True,
+                "test.fail_fast": True,
+                "test.max_failures": 5,
+                "serve.port": 9000,
+                "cache.enabled": False,
+                "cache.dir": ".cache",
+                "scripts": {"start": "jac run app.jac", "lint": "jac lint . --fix"},
+                "plugins.byllm.default_model": "gpt-4",
+                "environments.development.serve.port": 3000,
+                "environments.production.serve.port": 8000
+            }
+        )
+    ];
+    wrong: dict[str, any] = {};
+    for (i, (toml_str, want)) in enumerate(rows) {
+        config_mod._config = None;
+        off = _off(JacConfig.from_toml_str(toml_str), want);
+        if off {
+            wrong[f"{i} {toml_str.strip().splitlines()[-1]}"] = off;
+        }
     }
+    assert wrong == {} , wrong;
 }
 
-# ===========================================================================
-# TestJacConfigDiscover
-# ===========================================================================
-test "discover from project root" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.discover(temp_project);
-        assert cfg is not None;
-        assert cfg.project.name == "test-project";
-    }
-}
-
-test "discover from subdirectory" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        subdir = temp_project / "src";
-        cfg = JacConfig.discover(subdir);
-        assert cfg is not None;
-        assert cfg.project.name == "test-project";
-    }
-}
-
-test "discover no project" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        cfg = JacConfig.discover(Path(tmpdir));
-        assert cfg is None;
-    }
-}
-
-# ===========================================================================
-# TestJacConfigFromTomlStr
-# ===========================================================================
-test "parse minimal config" {
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"minimal\"\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    assert cfg.project.name == "minimal";
-    assert cfg.project.version == "0.1.0";
-}
-
-test "serve on_conflict default and normalization" {
-    config_mod._config = None;
-    # Absent -> safe default.
-    base = JacConfig.from_toml_str("\n[serve]\nport = 8000\n");
-    assert base.serve.on_conflict == "retry";
-
-    # Explicit lowercase passes through.
-    config_mod._config = None;
-    fail = JacConfig.from_toml_str("\n[serve]\non_conflict = \"fail\"\n");
-    assert fail.serve.on_conflict == "fail";
-
-    # Case/whitespace is normalized so a mis-cased value still means fail-fast.
-    config_mod._config = None;
-    cased = JacConfig.from_toml_str("\n[serve]\non_conflict = \" Fail \"\n");
-    assert cased.serve.on_conflict == "fail";
-
-    # A genuine typo falls back to the safe default instead of silently
-    # disabling replay under an unrecognized value.
-    config_mod._config = None;
-    typo = JacConfig.from_toml_str("\n[serve]\non_conflict = \"retri\"\n");
-    assert typo.serve.on_conflict == "retry";
-}
-
-test "dev section parsing" {
-    config_mod._config = None;
-    # Absent -> every knob is empty. An empty jobs knob means "unset": the
-    # per-command test_jobs/check_jobs/fmt_jobs fall through to the shared
-    # [dev] jobs, then to the environment, then to auto in resolve_jobs. A
-    # non-empty default here would shadow the shared knob.
-    base = JacConfig.from_toml_str("\n[project]\nname = \"x\"\n");
-    assert base.dev.test_jobs == "";
-    assert base.dev.jobs == "";
-    assert base.dev.jaclang_source == "";
-
-    # Explicit string values pass through.
+test "get_plugin_config reads a plugin's own top-level table" {
     config_mod._config = None;
     cfg = JacConfig.from_toml_str(
-        "\n[dev]\njaclang_source = \"jac\"\ntest_jobs = \"4\"\n"
+        "\n[project]\nname = \"plugin-test\"\n\n[byllm]\nmodel = \"gpt-4\"\ntemperature = 0.5\n"
     );
-    assert cfg.dev.jaclang_source == "jac";
-    assert cfg.dev.test_jobs == "4";
-
-    # A bare integer test_jobs is coerced to str so it flows into the runner's
-    # worker count.
-    config_mod._config = None;
-    as_int = JacConfig.from_toml_str("\n[dev]\ntest_jobs = 0\n");
-    assert as_int.dev.test_jobs == "0";
-}
-
-test "a retired [build] native_closure_cap leaves the rest of [build] read" {
-    config_mod._config = None;
+    assert cfg.get_plugin_config("byllm") == {"model": "gpt-4", "temperature": 0.5};
+    assert JacConfig().get_plugin_config("nonexistent") == {};
+    # A [plugins] table is not special-cased into plugin config.
     cfg = JacConfig.from_toml_str(
-        "\n[build]\ndir = \".out\"\nnative_closure_cap = 8\n"
+        "[project]\nname = \"demo\"\n\n[plugins.scale.websocket]\nmax_message_bytes = 1\n"
     );
-    assert cfg.build.dir == ".out";
-    assert not hasattr(cfg.build, "native_closure_cap");
+    assert cfg.get_plugin_config("scale") == {};
 }
 
-test "parse full config" {
+test "every build-tree dir sits under the build dir" {
     config_mod._config = None;
-    toml_str = "\n[project]\nname = \"full-project\"\nversion = \"1.2.3\"\ndescription = \"A full project\"\nauthors = [\"Jane Doe <jane@example.com>\"]\nlicense = \"MIT\"\nentry-point = \"app\"\n\n[dependencies.pypi]\nnumpy = \">=1.24.0\"\npandas = \">=2.0.0\"\n\n[run]\nsession = \"my_session\"\nmain = false\ncache = false\n\n[build]\ndir = \".jac\"\n\n[test]\ndirectory = \"tests\"\nverbose = true\nfail_fast = true\nmax_failures = 5\n\n[serve]\nport = 9000\n\n[cache]\nenabled = false\ndir = \".cache\"\n\n[scripts]\nstart = \"jac run app.jac\"\nlint = \"jac lint . --fix\"\n\n[byllm]\ndefault_model = \"gpt-4\"\ntemperature = 0.7\n\n[environments.development]\n[environments.development.serve]\nport = 3000\n\n[environments.production]\n[environments.production.serve]\nport = 8000\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-
-    # Project
-    assert cfg.project.name == "full-project";
-    assert cfg.project.version == "1.2.3";
-    assert cfg.project.description == "A full project";
-    assert cfg.project.license == "MIT";
-    assert cfg.project.entry_point == "app";
-
-    # Dependencies
-    assert "numpy" in cfg.pypi_dependencies;
-    assert "pandas" in cfg.pypi_dependencies;
-
-    # Run config
-    assert cfg.run.session == "my_session";
-    assert cfg.run.main is False;
-    assert cfg.run.cache is False;
-
-    # Build config
-    assert cfg.build.dir == ".jac";
-
-    # Test config
-    assert cfg.`test.directory == "tests";
-    assert cfg.`test.verbose is True;
-    assert cfg.`test.fail_fast is True;
-    assert cfg.`test.max_failures == 5;
-
-    # Serve config
-    assert cfg.serve.port == 9000;
-
-    # Cache config
-    assert cfg.cache.enabled is False;
-    assert cfg.cache.dir == ".cache";
-
-    # Scripts
-    assert cfg.scripts["start"] == "jac run app.jac";
-    assert cfg.scripts["lint"] == "jac lint . --fix";
-
-    # Plugin config
-    assert "byllm" in cfg.plugins;
-    assert cfg.plugins["byllm"]["default_model"] == "gpt-4";
-
-    # Environments
-    assert "development" in cfg.environments;
-    assert "production" in cfg.environments;
-}
-
-# ===========================================================================
-# TestJacConfigProfiles
-# ===========================================================================
-test "apply profile" {
-    import from jaclang.project.config { ServeConfigError }
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"profile-test\"\n\n[serve]\nport = 8000\n\n[serve.limits]\nbacklog = 512\n\n[environments.development]\n[environments.development.serve]\nport = 3000\n\n[environments.development.serve.limits]\nmax_connections = 10\n\n[environments.broken.serve]\ngraph_enabled = \"false\"\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    assert cfg.serve.port == 8000;
-    cfg.apply_profile("development");
-    assert cfg.serve.port == 3000;
-    assert (cfg.serve.limits.max_connections, cfg.serve.limits.backlog) == (10, 512) , (
-        "a profile's [serve.limits] replaced the base table instead of merging into it"
-    );
-    try {
-        cfg.apply_profile("broken");
-        assert False , "a quoted boolean in a profile was accepted";
-    } except ServeConfigError as refused {
-        assert "[environments.broken.serve] graph_enabled must be true or false"
-            in str(refused) , str(refused);
+    rows = [
+        ("", "/home/user/myproject", ".jac"),
+        ("[build]\ndir = \".build\"\n", "/home/user/myproject", ".build"),
+        ("[build]\ndir = \".custom-build\"\n", "/project", ".custom-build")
+    ];
+    for (build_table, base_dir, build) in rows {
+        cfg = JacConfig.from_toml_str("[project]\nname = \"test\"\n\n" + build_table)
+            if build_table
+            else JacConfig();
+        cfg.project_root = Path(base_dir);
+        b = Path(base_dir) / build;
+        got = (
+            cfg.get_build_dir(),
+            cfg.get_cache_dir(),
+            cfg.get_venv_dir(),
+            cfg.get_data_dir(),
+            cfg.get_client_dir()
+        );
+        assert got == (b, b / "cache", b / "venv", b / "data", b / "client") , got;
     }
 }
 
-test "profile inheritance" {
+test "add_dependency files each kind in its table; remove_dependency says if it removed" {
     config_mod._config = None;
-    toml_str = "\n[project]\nname = \"inherit-test\"\n\n[serve]\nport = 8000\n\n[environments.base]\n[environments.base.serve]\nport = 9000\n\n[environments.staging]\ninherits = \"base\"\n\n[environments.staging.test]\nverbose = true\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    cfg.apply_profile("staging");
-    assert cfg.serve.port == 9000;
-    assert cfg.`test.verbose is True;
-}
-
-test "apply nonexistent profile" {
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"no-profile\"\n\n[serve]\nport = 8000\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    cfg.apply_profile("nonexistent");
-    assert cfg.serve.port == 8000;
-}
-
-# ===========================================================================
-# TestJacConfigDependencyManagement
-# ===========================================================================
-test "add python dependency" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.add_dependency("requests", ">=2.28.0");
-    assert "requests" in cfg.pypi_dependencies;
-    assert cfg.pypi_dependencies["requests"] == ">=2.28.0";
-}
-
-test "add dev dependency" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.add_dependency("pytest", ">=8.0.0", dev=True);
-    assert "pytest" in cfg.pypi_dev_dependencies;
-    assert cfg.pypi_dev_dependencies["pytest"] == ">=8.0.0";
-}
-
-test "add git dependency" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.add_dependency(
-        "my-plugin", "https://github.com/user/plugin.git", dep_type="pypi-git"
-    );
-    assert "my-plugin" in cfg.pypi_git_dependencies;
-    assert cfg.pypi_git_dependencies["my-plugin"]["git"]
-        == "https://github.com/user/plugin.git";
-}
-
-test "add npm dependency" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.add_dependency("react", "^19.0.0", dep_type="npm");
-    assert "npm" in cfg.plugin_dependencies;
-    assert cfg.plugin_dependencies["npm"]["react"] == "^19.0.0";
-}
-
-test "remove python dependency" {
-    config_mod._config = None;
+    git_url = "https://github.com/user/plugin.git";
+    rows = [
+        (("requests", ">=2.28.0"), {}, "pypi_dependencies.requests", ">=2.28.0"),
+        (
+            ("pytest", ">=8.0.0"),
+            {"dev": True},
+            "pypi_dev_dependencies.pytest",
+            ">=8.0.0"
+        ),
+        (
+            ("my-plugin", git_url),
+            {"dep_type": "pypi-git"},
+            "pypi_git_dependencies.my-plugin.git",
+            git_url
+        ),
+        (
+            ("react", "^19.0.0"),
+            {"dep_type": "npm"},
+            "plugin_dependencies.npm.react",
+            "^19.0.0"
+        )
+    ];
+    for (args, kwargs, path, want) in rows {
+        cfg = JacConfig();
+        cfg.add_dependency(*args, **kwargs);
+        assert _at(cfg, path) == want , f"{args} {kwargs}: {_at(cfg, path)}";
+    }
     cfg = JacConfig();
     cfg.pypi_dependencies["requests"] = ">=2.28.0";
-    result = cfg.remove_dependency("requests");
-    assert result is True;
+    assert cfg.remove_dependency("requests") is True;
     assert "requests" not in cfg.pypi_dependencies;
-}
-
-test "remove nonexistent dependency" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    result = cfg.remove_dependency("nonexistent");
-    assert result is False;
-}
-
-# ===========================================================================
-# TestJacConfigMethods
-# ===========================================================================
-test "get build dir default" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.project_root = Path("/home/user/myproject");
-    build_dir = cfg.get_build_dir();
-    assert build_dir == Path("/home/user/myproject/.jac");
-}
-
-test "get build dir custom" {
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"test\"\nversion = \"0.1.0\"\n\n[build]\ndir = \".build\"\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    cfg.project_root = Path("/home/user/myproject");
-    build_dir = cfg.get_build_dir();
-    assert build_dir == Path("/home/user/myproject/.build");
-}
-
-test "get cache dir" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.project_root = Path("/home/user/myproject");
-    cache_dir = cfg.get_cache_dir();
-    assert cache_dir == Path("/home/user/myproject/.jac/cache");
-}
-
-test "get venv dir" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.project_root = Path("/home/user/myproject");
-    venv_dir = cfg.get_venv_dir();
-    assert venv_dir == Path("/home/user/myproject/.jac/venv");
-}
-
-test "get data dir" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.project_root = Path("/home/user/myproject");
-    data_dir = cfg.get_data_dir();
-    assert data_dir == Path("/home/user/myproject/.jac/data");
-}
-
-test "get client dir" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    cfg.project_root = Path("/home/user/myproject");
-    client_dir = cfg.get_client_dir();
-    assert client_dir == Path("/home/user/myproject/.jac/client");
-}
-
-test "all dirs use custom build dir" {
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"test\"\n\n[build]\ndir = \".custom-build\"\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    cfg.project_root = Path("/project");
-    assert cfg.get_build_dir() == Path("/project/.custom-build");
-    assert cfg.get_cache_dir() == Path("/project/.custom-build/cache");
-    assert cfg.get_venv_dir() == Path("/project/.custom-build/venv");
-    assert cfg.get_data_dir() == Path("/project/.custom-build/data");
-    assert cfg.get_client_dir() == Path("/project/.custom-build/client");
-}
-
-test "is valid" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.is_valid() is True;
-        empty_config = JacConfig();
-        assert empty_config.is_valid() is False;
-    }
-}
-
-test "get plugin config" {
-    config_mod._config = None;
-    toml_str = "\n[project]\nname = \"plugin-test\"\n\n[byllm]\nmodel = \"gpt-4\"\ntemperature = 0.5\n";
-    cfg = JacConfig.from_toml_str(toml_str);
-    byllm_config = cfg.get_plugin_config("byllm");
-    assert byllm_config["model"] == "gpt-4";
-    assert byllm_config["temperature"] == 0.5;
-}
-
-test "get plugin config missing" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    result = cfg.get_plugin_config("nonexistent");
-    assert result == {};
+    assert cfg.remove_dependency("nonexistent") is False;
 }
 
 test "create default toml" {
@@ -835,50 +574,28 @@ test "create default toml" {
 }
 
 # ===========================================================================
-# TestGlobalConfig
+# Global config
 # ===========================================================================
-test "get config discovers" {
+test "get_config discovers from cwd, returns a set config, and rediscovers when forced" {
     config_mod._config = None;
     with TemporaryDirectory() as tmpdir {
         temp_project = make_temp_project(Path(tmpdir));
         original_cwd = os.getcwd();
         try {
             os.chdir(temp_project);
-            cfg = get_config();
-            assert cfg is not None;
-            assert cfg.project.name == "test-project";
-        } finally {
-            os.chdir(original_cwd);
-        }
-    }
-}
-
-test "set config" {
-    config_mod._config = None;
-    custom_config = JacConfig();
-    custom_config.project.name = "custom";
-    set_config(custom_config);
-    retrieved = get_config();
-    assert retrieved is not None;
-    assert retrieved.project.name == "custom";
-}
-
-test "get config force discover" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        original_cwd = os.getcwd();
-        try {
-            os.chdir(temp_project);
-            get_config();
+            discovered = get_config();
+            assert discovered is not None and discovered.project.name == "test-project";
             custom = JacConfig();
-            custom.project.name = "modified";
+            custom.project.name = "custom";
             set_config(custom);
-            config2 = get_config(force_discover=True);
-            assert config2 is not None;
-            assert config2.project.name == "test-project";
+            retrieved = get_config();
+            assert retrieved is not None and retrieved.project.name == "custom";
+            rediscovered = get_config(force_discover=True);
+            assert rediscovered is not None;
+            assert rediscovered.project.name == "test-project";
         } finally {
             os.chdir(original_cwd);
+            set_config(None);
         }
     }
 }
@@ -945,44 +662,146 @@ test "get config with start path" {
 }
 
 # ===========================================================================
-# TestConfigFilesTracking
+# Merging toml files
 # ===========================================================================
-test "load initializes config files" {
+test "merging a toml file overlays only what it sets" {
+    config_mod._config = None;
+    nested_byllm = "[project]\nname = \"test\"\n\n[byllm]\ndefault_model = \"gpt-4\"\n\n[byllm.options]\ntemperature = 0.7\nmax_tokens = 1000\n";
+    # (base jac.toml, "" for the sample project; the merged file; values after)
+    rows = [
+        ("", "[run]\ncache = false\n", {"run.cache": False, "run.main": True}),
+        (
+            "",
+            "[serve]\nport = 9000\n",
+            {"serve.port": 9000, "_raw_data.serve.port": 9000}
+        ),
+        ("", "[project]\nentry-point = \"app\"\n", {"project.entry_point": "app"}),
+        (
+            "",
+            "[check]\nexclude = [\"tests\", \"*_err.jac\"]\n\n[check.lint]\nselect = [\"all\"]\n",
+            {"check.exclude": ["tests", "*_err.jac"], "check.lint.select": ["all"]}
+        ),
+        ("", "[check.lint]\nselect = [\"all\"]\n", {"check.lint.select": ["all"]}),
+        (
+            "",
+            "[byllm]\ndefault_model = \"gpt-4\"\n",
+            {"plugins.byllm.default_model": "gpt-4"}
+        ),
+        (
+            "",
+            "[byllm]\napi_key = \"${TEST_API_KEY:-default_key}\"\n",
+            {"plugins.byllm.api_key": "default_key"}
+        ),
+        (
+            "",
+            "[dependencies.pypi]\nnumpy = \">=1.24.0\"\n",
+            {"pypi_dependencies": {"requests": ">=2.28.0", "numpy": ">=1.24.0"}}
+        ),
+        (
+            "",
+            "[dependencies.pypi]\nrequests = \">=3.0.0\"\n",
+            {"pypi_dependencies.requests": ">=3.0.0"}
+        ),
+        (
+            "",
+            "[dev-dependencies.pypi]\nruff = \">=0.1.0\"\n",
+            {"pypi_dev_dependencies": {"pytest": ">=8.0.0", "ruff": ">=0.1.0"}}
+        ),
+        (
+            "",
+            "[scripts]\nbuild = \"jac build\"\n",
+            {"scripts": {"test": "jac test", "build": "jac build"}}
+        ),
+        (
+            "",
+            "[environments.ci]\n\n[environments.ci.test]\nverbose = true\n",
+            {"environments.ci.test.verbose": True}
+        ),
+        (
+            "",
+            "[run]\nunknown_key = \"value\"\ncache = false\n",
+            {"run.cache": False, "run.unknown_key": "<missing>"}
+        ),
+        (
+            "",
+            "[storage]\ntype = \"s3\"\nbase_path = \"/data\"\n",
+            {"storage.storage_type": "s3", "storage.base_path": "/data"}
+        ),
+        ("", "[format]\noutfile = \"out.jac\"\n", {"format.outfile": "out.jac"}),
+        (
+            "",
+            "[dot]\ndepth = 3\ntraverse = true\n",
+            {"dot.depth": 3, "dot.traverse": True}
+        ),
+        (
+            "",
+            "[cache]\nenabled = false\ndir = \".custom_cache\"\n",
+            {"cache.enabled": False, "cache.dir": ".custom_cache"}
+        ),
+        (
+            "",
+            "[environment]\ndefault_profile = \"dev\"\n",
+            {"environment.default_profile": "dev"}
+        ),
+        # Plugin tables merge key by key at every depth.
+        (
+            nested_byllm,
+            "[byllm.options]\ntemperature = 0.9\n",
+            {
+                "plugins.byllm": {
+                    "default_model": "gpt-4",
+                    "options": {"temperature": 0.9, "max_tokens": 1000}
+                }
+            }
+        ),
+        (BASE_TOML, PROD_TOML, {"serve.port": 80, "plugins.client.minify": True})
+    ];
+    wrong: dict[str, any] = {};
+    os.environ.pop("TEST_API_KEY", None);
+    for (i, (base, overlay, want)) in enumerate(rows) {
+        with TemporaryDirectory() as tmpdir {
+            project = _project_with(tmpdir, {"jac.toml": base} if base else {});
+            cfg = JacConfig.load(project / "jac.toml");
+            (project / "overlay.toml").write_text(overlay);
+            cfg.merge_from_toml_file(project / "overlay.toml");
+            off = _off(cfg, want | {"files": ["jac.toml", "overlay.toml"]});
+            if off {
+                wrong[f"{i} {overlay.splitlines()[0]}"] = off;
+            }
+        }
+    }
+    assert wrong == {} , wrong;
+}
+
+test "merging tracks each file once, skips a missing file and refuses malformed toml" {
     config_mod._config = None;
     with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 1;
-        assert files[0] == temp_project / "jac.toml";
+        project = make_temp_project(Path(tmpdir));
+        cfg = JacConfig.load(project / "jac.toml");
+        overlay = project / "overlay.toml";
+        overlay.write_text("[run]\ncache = false\n");
+        cfg.merge_from_toml_file(overlay);
+        cfg.merge_from_toml_file(overlay);
+        cfg.merge_from_toml_file(project / "nonexistent.toml");
+        assert _at(cfg, "files") == ["jac.toml", "overlay.toml"] , cfg.config_files;
+        assert cfg.serve.port == 8000;
+        bad_file = project / "bad.toml";
+        bad_file.write_text("this is not valid toml [[[");
+        raised = False;
+        try {
+            cfg.merge_from_toml_file(bad_file);
+        } except tomllib.TOMLDecodeError {
+            raised = True;
+        }
+        assert raised , "Expected TOMLDecodeError for malformed TOML";
+        # A config built in code has no files until one is merged.
+        fresh = JacConfig();
+        assert fresh.config_files is None;
+        fresh.merge_from_toml_file(overlay);
+        assert fresh.config_files == [overlay];
     }
 }
 
-test "discover initializes config files" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.discover(temp_project);
-        assert cfg is not None;
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 1;
-    }
-}
-
-test "active profile default empty" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.active_profile == "";
-    }
-}
-
-# ===========================================================================
-# TestMergeFromTomlFile
-# ===========================================================================
 test "merge simple sections" {
     import from jaclang.project.config { ServeConfigError }
     config_mod._config = None;
@@ -1030,757 +849,252 @@ test "merge simple sections" {
     }
 }
 
-test "merge preserves unset values" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.run.main is True;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[run]\ncache = false\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.run.cache is False;
-        assert cfg.run.main is True;
-    }
-}
-
-test "merge project kebab case" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[project]\nentry-point = \"app\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.project.entry_point == "app";
-    }
-}
-
-test "check exclude parses and defaults empty" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.check.exclude == [];
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text(
-            "[check]\nexclude = [\"tests\", \"*_err.jac\"]\n\n"
-            "[check.lint]\nselect = [\"all\"]\n"
-        );
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.check.exclude == ["tests", "*_err.jac"];
-        assert cfg.check.lint.select == ["all"];
-    }
-}
-
-test "merge check with nested lint" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[check.lint]\nselect = [\"all\"]\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.check.lint.select == ["all"];
-    }
-}
-
-test "merge feature config" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[byllm]\ndefault_model = \"gpt-4\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert "byllm" in cfg.plugins;
-        assert cfg.plugins["byllm"]["default_model"] == "gpt-4";
-    }
-}
-
-test "merge dependencies" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "requests" in cfg.pypi_dependencies;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[dependencies.pypi]\nnumpy = \">=1.24.0\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert "requests" in cfg.pypi_dependencies;
-        assert "numpy" in cfg.pypi_dependencies;
-        assert cfg.pypi_dependencies["numpy"] == ">=1.24.0";
-    }
-}
-
-test "merge dependencies override" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.pypi_dependencies["requests"] == ">=2.28.0";
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[dependencies.pypi]\nrequests = \">=3.0.0\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.pypi_dependencies["requests"] == ">=3.0.0";
-    }
-}
-
-test "merge dev dependencies" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[dev-dependencies.pypi]\nruff = \">=0.1.0\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert "ruff" in cfg.pypi_dev_dependencies;
-        assert "pytest" in cfg.pypi_dev_dependencies;
-    }
-}
-
-test "merge scripts" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "test" in cfg.scripts;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[scripts]\nbuild = \"jac build\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.scripts["test"] == "jac test";
-        assert cfg.scripts["build"] == "jac build";
-    }
-}
-
-test "merge environments" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text(
-            "[environments.ci]\n\n[environments.ci.test]\nverbose = true\n"
-        );
-        cfg.merge_from_toml_file(overlay);
-        assert "ci" in cfg.environments;
-    }
-}
-
-test "merge tracks config file" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 1;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[run]\ncache = false\n");
-        cfg.merge_from_toml_file(overlay);
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 2;
-        assert overlay in files;
-    }
-}
-
-test "merge no duplicate tracking" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[run]\ncache = false\n");
-        cfg.merge_from_toml_file(overlay);
-        cfg.merge_from_toml_file(overlay);
-        files = cfg.config_files;
-        assert files is not None;
-        assert files.count(overlay) == 1;
-    }
-}
-
-test "merge updates raw data" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert "serve" not in cfg._raw_data;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[serve]\nport = 9000\n");
-        cfg.merge_from_toml_file(overlay);
-        assert "serve" in cfg._raw_data;
-        assert cfg._raw_data["serve"]["port"] == 9000;
-    }
-}
-
-test "merge nonexistent file" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        original_port = cfg.serve.port;
-        files = cfg.config_files;
-        assert files is not None;
-        original_files = len(files);
-        cfg.merge_from_toml_file(temp_project / "nonexistent.toml");
-        assert cfg.serve.port == original_port;
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == original_files;
-    }
-}
-
-test "merge ignores unknown keys" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[run]\nunknown_key = \"value\"\ncache = false\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.run.cache is False;
-        assert not hasattr(cfg.run, "unknown_key");
-    }
-}
-
-test "merge malformed toml" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        bad_file = temp_project / "bad.toml";
-        bad_file.write_text("this is not valid toml [[[");
-        raised = False;
-        try {
-            cfg.merge_from_toml_file(bad_file);
-        } except tomllib.TOMLDecodeError {
-            raised = True;
+# ===========================================================================
+# Profiles
+# ===========================================================================
+test "an in-file profile overlays its tables, follows inherits, and stops at a cycle" {
+    import from jaclang.project.config { ServeConfigError }
+    project = "[project]\nname = \"test\"\n\n";
+    cycle = "[environments.a]\ninherits = \"b\"\n[environments.a.serve]\nport = 1000\n\n[environments.b]\n";
+    # (jac.toml after [project], profile to apply, values after)
+    rows = [
+        # A profile's [serve.limits] merges into the base table, not over it.
+        (
+            "[serve]\nport = 8000\n\n[serve.limits]\nbacklog = 512\n\n[environments.development]\n[environments.development.serve]\nport = 3000\n\n[environments.development.serve.limits]\nmax_connections = 10\n",
+            "development",
+            {
+                "serve.port": 3000,
+                "serve.limits.max_connections": 10,
+                "serve.limits.backlog": 512
+            }
+        ),
+        (
+            "[serve]\nport = 8000\n\n[environments.base]\n[environments.base.serve]\nport = 9000\n\n[environments.staging]\ninherits = \"base\"\n\n[environments.staging.test]\nverbose = true\n",
+            "staging",
+            {"serve.port": 9000, "test.verbose": True}
+        ),
+        ("[serve]\nport = 8000\n", "nonexistent", {"serve.port": 8000}),
+        (
+            "[build]\ndir = \"base-out\"\n\n[environments.prod]\n[environments.prod.build]\ndir = \"prod-out\"\n",
+            "prod",
+            {"build.dir": "prod-out"}
+        ),
+        (
+            "[environments.dev]\n[environments.dev.format]\noutfile = \"formatted.jac\"\n",
+            "dev",
+            {"format.outfile": "formatted.jac"}
+        ),
+        (
+            "[environments.debug]\n[environments.debug.dot]\ndepth = 5\ntraverse = true\n",
+            "debug",
+            {"dot.depth": 5, "dot.traverse": True}
+        ),
+        (
+            "[environments.ci]\n[environments.ci.cache]\nenabled = false\n",
+            "ci",
+            {"cache.enabled": False}
+        ),
+        (
+            "[environments.prod]\n[environments.prod.storage]\ntype = \"s3\"\nbase_path = \"/prod-data\"\n",
+            "prod",
+            {"storage.storage_type": "s3", "storage.base_path": "/prod-data"}
+        ),
+        (
+            "[environments.strict]\n[environments.strict.check.lint]\nselect = [\"all\"]\n",
+            "strict",
+            {"check.lint.select": ["all"]}
+        ),
+        (
+            "[environments.alt]\n[environments.alt.project]\nentry-point = \"app\"\n",
+            "alt",
+            {"project.entry_point": "app"}
+        ),
+        (
+            "[dependencies.pypi]\nrequests = \">=2.0\"\n\n[scripts]\ntest = \"jac test\"\n\n[environments.prod]\n[environments.prod.dependencies.pypi]\ngunicorn = \">=21.0\"\n\n[environments.prod.scripts]\nstart = \"jac run --port 80\"\n",
+            "prod",
+            {
+                "pypi_dependencies.gunicorn": ">=21.0",
+                "pypi_dependencies.requests": ">=2.0",
+                "scripts.start": "jac run --port 80",
+                "scripts.test": "jac test"
+            }
+        ),
+        (
+            cycle + "inherits = \"a\"\n[environments.b.serve]\nport = 2000\n",
+            "a",
+            {"serve.port": 1000}
+        ),
+        (
+            cycle
+                + "inherits = \"c\"\n[environments.b.serve]\nport = 2000\n\n[environments.c]\ninherits = \"a\"\n[environments.c.serve]\nport = 3000\n",
+            "a",
+            {"serve.port": 1000}
+        )
+    ];
+    wrong: dict[str, any] = {};
+    for (i, (toml_str, profile, want)) in enumerate(rows) {
+        config_mod._config = None;
+        cfg = JacConfig.from_toml_str(project + toml_str);
+        cfg.apply_profile(profile);
+        off = _off(cfg, want);
+        if off {
+            wrong[f"{i} {profile}: {toml_str.splitlines()[0]}"] = off;
         }
-        assert raised , "Expected TOMLDecodeError for malformed TOML";
+    }
+    assert wrong == {} , wrong;
+    cfg = JacConfig.from_toml_str(
+        project + "[environments.broken.serve]\ngraph_enabled = \"false\"\n"
+    );
+    try {
+        cfg.apply_profile("broken");
+        assert False , "a quoted boolean in a profile was accepted";
+    } except ServeConfigError as refused {
+        assert "[environments.broken.serve] graph_enabled must be true or false"
+            in str(refused) , str(refused);
     }
 }
 
-test "merge env interpolation" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[byllm]\napi_key = \"${TEST_API_KEY:-default_key}\"\n");
-        os.environ.pop("TEST_API_KEY", None);
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.plugins["byllm"]["api_key"] == "default_key";
+test "a profile layers jac.toml, then jac.<profile>.toml, then jac.local.toml" {
+    multi = {
+        "jac.toml": BASE_TOML,
+        "jac.prod.toml": PROD_TOML,
+        "jac.local.toml": LOCAL_TOML
+    };
+    infile = "[project]\nname = \"test-project\"\n\n[serve]\nport = 8000\n\n[environments.prod]\n[environments.prod.serve]\nport = 443\n";
+    all_three = ["jac.toml", "jac.prod.toml", "jac.local.toml"];
+    # (how the config is made, files, profile, values after). "overlay" loads
+    # jac.toml and applies the profile; "discover" discovers with the profile.
+    rows = [
+        (
+            "overlay",
+            {"jac.local.toml": "[run]\ncache = false\n"},
+            None,
+            {"run.cache": False, "active_profile": ""}
+        ),
+        ("overlay", {}, "", {"active_profile": ""}),
+        (
+            "overlay",
+            {"jac.toml": infile, "jac.prod.toml": "[build]\ndir = \"prod-out\"\n"},
+            "prod",
+            {"build.dir": "prod-out", "serve.port": 443, "active_profile": "prod"}
+        ),
+        (
+            "overlay",
+            {
+                "jac.toml": "[project]\nname = \"test\"\n\n[serve]\nport = 8000\n",
+                "jac.prod.toml": "[serve]\nport = 80\n",
+                "jac.local.toml": "[serve]\nport = 9999\n"
+            },
+            "prod",
+            {"serve.port": 9999}
+        ),
+        (
+            "overlay",
+            {
+                "jac.toml": "[project]\nname = \"test\"\n\n[serve]\nport = 8000\n\n[environments.staging]\n[environments.staging.serve]\nport = 9000\n"
+            },
+            "staging",
+            {"serve.port": 9000, "active_profile": "staging"}
+        ),
+        (
+            "overlay",
+            {},
+            "nonexistent",
+            {"serve.port": 8000, "active_profile": "nonexistent"}
+        ),
+        ("overlay", {}, "prod", {"active_profile": "prod"}),
+        (
+            "overlay",
+            {
+                "jac.toml": "[project]\nname = \"test\"\n",
+                "jac.prod.toml": "[serve]\nport = 80\n",
+                "jac.local.toml": "[run]\ncache = false\n"
+            },
+            "prod",
+            {"files": all_three}
+        ),
+        (
+            "overlay",
+            {
+                "jac.toml": "[project]\nname = \"test\"\n\n[test]\nverbose = false\n\n[environments.prod]\n[environments.prod.test]\nverbose = true\n",
+                "jac.prod.toml": "[test]\nfail_fast = true\n",
+                "jac.local.toml": "[test]\nverbose = false\n"
+            },
+            "prod",
+            {"test.fail_fast": True, "test.verbose": False}
+        ),
+        ("overlay", multi, "prod", {"serve.port": 9000}),
+        (
+            "load",
+            multi,
+            None,
+            {
+                "project.name": "jactastic",
+                "serve.port": 8090,
+                "active_profile": "",
+                "files": ["jac.toml"]
+            }
+        ),
+        (
+            "discover",
+            {"jac.toml": infile},
+            "prod",
+            {"serve.port": 443, "active_profile": "prod"}
+        ),
+        ("discover", {}, None, {"active_profile": ""}),
+        ("discover", multi, None, {"project.name": "jactastic", "active_profile": ""}),
+        (
+            "discover",
+            multi,
+            "prod",
+            {
+                "active_profile": "prod",
+                "plugins.byllm.default_model": "gpt-4",
+                "plugins.client.minify": True,
+                "serve.port": 9000,
+                "run.cache": False,
+                "files": all_three,
+                "plugin_dependencies.npm.jac-client-node": "1.0.4",
+                "pypi_dev_dependencies.watchdog": ">=3.0"
+            }
+        ),
+        (
+            "discover",
+            multi,
+            "staging",
+            {"active_profile": "staging", "serve.port": 9000, "run.cache": False}
+        )
+    ];
+    wrong: dict[str, any] = {};
+    for (i, (via, files, profile, want)) in enumerate(rows) {
+        config_mod._config = None;
+        with TemporaryDirectory() as tmpdir {
+            project = _project_with(tmpdir, files);
+            if via == "discover" {
+                cfg = JacConfig.discover(project, profile=profile);
+            } else {
+                cfg = JacConfig.load(project / "jac.toml");
+                if via == "overlay" {
+                    cfg.apply_profile_overlay(profile);
+                }
+            }
+            off = {"config": None} if cfg is None else _off(cfg, want);
+            if off {
+                wrong[f"{i} {via} {profile!r} {sorted(files)}"] = off;
+            }
+        }
     }
+    assert wrong == {} , wrong;
+    # Without a project root there are no files to layer.
+    rootless = JacConfig();
+    assert rootless.project_root is None;
+    rootless.apply_profile_overlay("prod");
+    assert rootless.active_profile == "";
 }
 
 # ===========================================================================
-# TestApplyProfileOverlay
+# Saving and serializing
 # ===========================================================================
-test "no profile applies local only" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        local = temp_project / "jac.local.toml";
-        local.write_text("[run]\ncache = false\n");
-        cfg.apply_profile_overlay(None);
-        assert cfg.run.cache is False;
-        assert cfg.active_profile == "";
-    }
-}
-
-test "empty string profile treated as none" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        cfg.apply_profile_overlay("");
-        assert cfg.active_profile == "";
-    }
-}
-
-test "profile merges file and infile" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text(
-            "[project]\nname = \"test-project\"\n\n[serve]\nport = 8000\n\n[environments.prod]\n[environments.prod.serve]\nport = 443\n"
-        );
-        prod_toml = temp_project / "jac.prod.toml";
-        prod_toml.write_text("[build]\ndir = \"prod-out\"\n");
-        cfg = JacConfig.load(jac_toml);
-        cfg.apply_profile_overlay("prod");
-        assert cfg.build.dir == "prod-out";
-        assert cfg.serve.port == 443;
-        assert cfg.active_profile == "prod";
-    }
-}
-
-test "local overrides profile" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text("[project]\nname = \"test\"\n\n[serve]\nport = 8000\n");
-        prod_toml = temp_project / "jac.prod.toml";
-        prod_toml.write_text("[serve]\nport = 80\n");
-        local_toml = temp_project / "jac.local.toml";
-        local_toml.write_text("[serve]\nport = 9999\n");
-        cfg = JacConfig.load(jac_toml);
-        cfg.apply_profile_overlay("prod");
-        assert cfg.serve.port == 9999;
-    }
-}
-
-test "profile file missing infile still applied" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text(
-            "[project]\nname = \"test\"\n\n[serve]\nport = 8000\n\n[environments.staging]\n[environments.staging.serve]\nport = 9000\n"
-        );
-        cfg = JacConfig.load(jac_toml);
-        cfg.apply_profile_overlay("staging");
-        assert cfg.serve.port == 9000;
-        assert cfg.active_profile == "staging";
-    }
-}
-
-test "nonexistent profile no crash" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        original_port = cfg.serve.port;
-        cfg.apply_profile_overlay("nonexistent");
-        assert cfg.serve.port == original_port;
-        assert cfg.active_profile == "nonexistent";
-    }
-}
-
-test "no project root early return" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    assert cfg.project_root is None;
-    cfg.apply_profile_overlay("prod");
-    assert cfg.active_profile == "";
-}
-
-test "overlay tracks all config files" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text("[project]\nname = \"test\"\n");
-        prod_toml = temp_project / "jac.prod.toml";
-        prod_toml.write_text("[serve]\nport = 80\n");
-        local_toml = temp_project / "jac.local.toml";
-        local_toml.write_text("[run]\ncache = false\n");
-        cfg = JacConfig.load(jac_toml);
-        cfg.apply_profile_overlay("prod");
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 3;
-        assert files[0] == jac_toml;
-        assert files[1] == prod_toml;
-        assert files[2] == local_toml;
-    }
-}
-
-test "overlay priority order" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text(
-            "[project]\nname = \"test\"\n\n[test]\nverbose = false\n\n[environments.prod]\n[environments.prod.test]\nverbose = true\n"
-        );
-        prod_toml = temp_project / "jac.prod.toml";
-        prod_toml.write_text("[test]\nfail_fast = true\n");
-        local_toml = temp_project / "jac.local.toml";
-        local_toml.write_text("[test]\nverbose = false\n");
-        cfg = JacConfig.load(jac_toml);
-        cfg.apply_profile_overlay("prod");
-        assert cfg.`test.fail_fast is True;
-        assert cfg.`test.verbose is False;
-    }
-}
-
-test "no local file no error" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        cfg.apply_profile_overlay("prod");
-        assert cfg.active_profile == "prod";
-    }
-}
-
-# ===========================================================================
-# TestMultiProfileBugFixes
-# ===========================================================================
-test "merge storage type mapping" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.storage.storage_type == "local";
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[storage]\ntype = \"s3\"\nbase_path = \"/data\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.storage.storage_type == "s3";
-        assert cfg.storage.base_path == "/data";
-    }
-}
-
-test "merge plugins deep nested" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text(
-            "[project]\nname = \"test\"\n\n[byllm]\ndefault_model = \"gpt-4\"\n\n[byllm.options]\ntemperature = 0.7\nmax_tokens = 1000\n"
-        );
-        cfg = JacConfig.load(jac_toml);
-        assert cfg.plugins["byllm"]["options"]["temperature"] == 0.7;
-        assert cfg.plugins["byllm"]["options"]["max_tokens"] == 1000;
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[byllm.options]\ntemperature = 0.9\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.plugins["byllm"]["options"]["temperature"] == 0.9;
-        assert cfg.plugins["byllm"]["options"]["max_tokens"] == 1000;
-        assert cfg.plugins["byllm"]["default_model"] == "gpt-4";
-    }
-}
-
-test "apply profile build section" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[build]\ndir = \"base-out\"\n\n[environments.prod]\n[environments.prod.build]\ndir = \"prod-out\"\n"
-    );
-    assert cfg.build.dir == "base-out";
-    cfg.apply_profile("prod");
-    assert cfg.build.dir == "prod-out";
-}
-
-test "apply profile format section" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.dev]\n[environments.dev.format]\noutfile = \"formatted.jac\"\n"
-    );
-    cfg.apply_profile("dev");
-    assert cfg.format.outfile == "formatted.jac";
-}
-
-test "apply profile dot section" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.debug]\n[environments.debug.dot]\ndepth = 5\ntraverse = true\n"
-    );
-    cfg.apply_profile("debug");
-    assert cfg.dot.depth == 5;
-    assert cfg.dot.traverse is True;
-}
-
-test "apply profile cache section" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.ci]\n[environments.ci.cache]\nenabled = false\n"
-    );
-    cfg.apply_profile("ci");
-    assert cfg.cache.enabled is False;
-}
-
-test "apply profile storage type mapping" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.prod]\n[environments.prod.storage]\ntype = \"s3\"\nbase_path = \"/prod-data\"\n"
-    );
-    cfg.apply_profile("prod");
-    assert cfg.storage.storage_type == "s3";
-    assert cfg.storage.base_path == "/prod-data";
-}
-
-test "apply profile check with lint" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.strict]\n[environments.strict.check.lint]\nselect = [\"all\"]\n"
-    );
-    cfg.apply_profile("strict");
-    assert cfg.check.lint.select == ["all"];
-}
-
-test "apply profile project kebab case" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\nentry-point = \"main\"\n\n[environments.alt]\n[environments.alt.project]\nentry-point = \"app\"\n"
-    );
-    cfg.apply_profile("alt");
-    assert cfg.project.entry_point == "app";
-}
-
-test "apply profile dependencies and scripts" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[dependencies.pypi]\nrequests = \">=2.0\"\n\n[scripts]\ntest = \"jac test\"\n\n[environments.prod]\n[environments.prod.dependencies.pypi]\ngunicorn = \">=21.0\"\n\n[environments.prod.scripts]\nstart = \"jac run --port 80\"\n"
-    );
-    cfg.apply_profile("prod");
-    assert cfg.pypi_dependencies.get("gunicorn") == ">=21.0";
-    assert cfg.pypi_dependencies.get("requests") == ">=2.0";
-    assert cfg.scripts.get("start") == "jac run --port 80";
-    assert cfg.scripts.get("test") == "jac test";
-}
-
-test "circular profile inheritance" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.a]\ninherits = \"b\"\n[environments.a.serve]\nport = 1000\n\n[environments.b]\ninherits = \"a\"\n[environments.b.serve]\nport = 2000\n"
-    );
-    cfg.apply_profile("a");
-    assert cfg.serve.port == 1000;
-}
-
-test "three way circular inheritance" {
-    config_mod._config = None;
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"test\"\n\n[environments.a]\ninherits = \"b\"\n[environments.a.serve]\nport = 1000\n\n[environments.b]\ninherits = \"c\"\n[environments.b.serve]\nport = 2000\n\n[environments.c]\ninherits = \"a\"\n[environments.c.serve]\nport = 3000\n"
-    );
-    cfg.apply_profile("a");
-    assert cfg.serve.port == 1000;
-}
-
-test "discover with profile" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        jac_toml = temp_project / "jac.toml";
-        jac_toml.write_text(
-            "[project]\nname = \"test-project\"\nversion = \"0.1.0\"\n\n[serve]\nport = 8000\n\n[environments.prod]\n[environments.prod.serve]\nport = 443\n"
-        );
-        cfg = JacConfig.discover(temp_project, profile="prod");
-        assert cfg is not None;
-        assert cfg.serve.port == 443;
-        assert cfg.active_profile == "prod";
-    }
-}
-
-test "discover with profile none" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.discover(temp_project, profile=None);
-        assert cfg is not None;
-        assert cfg.active_profile == "";
-    }
-}
-
-test "config files none default" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    assert cfg.config_files is None;
-}
-
-test "config files initialized on load" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.config_files is not None;
-        assert len(cfg.config_files) == 1;
-    }
-}
-
-test "merge initializes none config files" {
-    config_mod._config = None;
-    cfg = JacConfig();
-    assert cfg.config_files is None;
-    with TemporaryDirectory() as tmpdir {
-        toml_path = Path(tmpdir) / "test.toml";
-        toml_path.write_text("[run]\ncache = false\n");
-        cfg.merge_from_toml_file(toml_path);
-        assert cfg.config_files is not None;
-        assert toml_path in cfg.config_files;
-    }
-}
-
-test "merge format section" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[format]\noutfile = \"out.jac\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.format.outfile == "out.jac";
-    }
-}
-
-test "merge dot section" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[dot]\ndepth = 3\ntraverse = true\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.dot.depth == 3;
-        assert cfg.dot.traverse is True;
-    }
-}
-
-test "merge cache section" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[cache]\nenabled = false\ndir = \".custom_cache\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.cache.enabled is False;
-        assert cfg.cache.dir == ".custom_cache";
-    }
-}
-
-test "merge environment section" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        overlay = temp_project / "overlay.toml";
-        overlay.write_text("[environment]\ndefault_profile = \"dev\"\n");
-        cfg.merge_from_toml_file(overlay);
-        assert cfg.environment.default_profile == "dev";
-    }
-}
-
-# ===========================================================================
-# Integration tests for multi-file config layering (TestJactasticMultiProfile)
-# ===========================================================================
-test "load base only" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        assert cfg.project.name == "jactastic";
-        assert cfg.serve.port == 8090;
-        assert cfg.active_profile == "";
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 1;
-    }
-}
-
-test "discover no profile multi" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile=None);
-        assert cfg is not None;
-        assert cfg.project.name == "jactastic";
-        assert cfg.active_profile == "";
-    }
-}
-
-test "discover with prod profile multi" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile="prod");
-        assert cfg is not None;
-        assert cfg.active_profile == "prod";
-        assert "byllm" in cfg.plugins;
-        assert cfg.plugins["byllm"]["default_model"] == "gpt-4";
-        assert cfg.plugins["client"]["minify"] is True;
-        assert cfg.serve.port == 9000;
-        assert cfg.run.cache is False;
-    }
-}
-
-test "prod without local override" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        cfg.merge_from_toml_file(temp_project / "jac.prod.toml");
-        assert cfg.serve.port == 80;
-        assert cfg.plugins["client"]["minify"] is True;
-    }
-}
-
-test "local overrides prod port" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.load(temp_project / "jac.toml");
-        cfg.apply_profile_overlay("prod");
-        assert cfg.serve.port == 9000;
-    }
-}
-
-test "config files tracked in order" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile="prod");
-        assert cfg is not None;
-        files = cfg.config_files;
-        assert files is not None;
-        assert len(files) == 3;
-        assert files[0].name == "jac.toml";
-        assert files[1].name == "jac.prod.toml";
-        assert files[2].name == "jac.local.toml";
-    }
-}
-
-test "base dependencies preserved" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile="prod");
-        assert cfg is not None;
-        assert "npm" in cfg.plugin_dependencies;
-        assert cfg.plugin_dependencies["npm"]["jac-client-node"] == "1.0.4";
-        assert "watchdog" in cfg.pypi_dev_dependencies;
-    }
-}
-
-test "nonexistent profile still gets local" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile="staging");
-        assert cfg is not None;
-        assert cfg.active_profile == "staging";
-        assert cfg.serve.port == 9000;
-        assert cfg.run.cache is False;
-    }
-}
-
-test "plugin deep merge across files" {
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        write_multi_profile(temp_project);
-        cfg = JacConfig.discover(temp_project, profile="prod");
-        assert cfg is not None;
-        assert "client" in cfg.plugins;
-        assert cfg.plugins["client"]["minify"] is True;
-        assert "byllm" in cfg.plugins;
-        assert cfg.plugins["byllm"]["default_model"] == "gpt-4";
-    }
-}
-
 test "save preserves special chars and env vars in plugins" {
     # TOML serializer must:
     # 1. Quote table headers with special characters (e.g. //npm.pkg.github.com/)
@@ -1955,26 +1269,6 @@ test "serialize_toml preserves arbitrarily deep nested tables" {
     assert parsed["dependencies"]["npm"]["dev"]["typescript"] == "^5.3.3";
 }
 
-test "discover flags configs found in an ancestor directory" {
-    # discovered_from_ancestor drives the pre-write warning; it must be True
-    # only when discovery had to climb out of the starting directory.
-    config_mod._config = None;
-    with TemporaryDirectory() as tmpdir {
-        temp_project = make_temp_project(Path(tmpdir));
-        # Discovered from the project root itself -> not an ancestor.
-        cfg_root = JacConfig.discover(temp_project);
-        assert cfg_root is not None;
-        assert not cfg_root.discovered_from_ancestor;
-        # Discovered from a nested subdirectory -> climbed into an ancestor.
-        nested = temp_project / "src";
-        cfg_nested = JacConfig.discover(nested);
-        assert cfg_nested is not None;
-        assert cfg_nested.discovered_from_ancestor , (
-            "config discovered by climbing out of cwd must be flagged"
-        );
-    }
-}
-
 # ===========================================================================
 # Uniform ${VAR} interpolation and removed keys
 # ===========================================================================
@@ -2051,11 +1345,4 @@ test "serve config carries no routing keys and refuses keys or values it does no
     } except ServeConfigError {
         assert (cfg.serve.port, cfg.serve.timeouts.drain) == (8080, 30.0);
     }
-}
-
-test "plugins table is not special-cased" {
-    cfg = JacConfig.from_toml_str(
-        "[project]\nname = \"demo\"\n\n[plugins.scale.websocket]\nmax_message_bytes = 1\n"
-    );
-    assert cfg.get_plugin_config("scale") == {};
 }
