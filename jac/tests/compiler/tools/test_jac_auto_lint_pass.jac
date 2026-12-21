@@ -440,6 +440,17 @@ test "each selected rule set rewrites its fixture as expected" {
                 "@Container.val.setter"
             ],
             ["@property", "@val.getter", "@val.setter"]
+        ),
+        (
+            "impl/redundant_import.impl.jac",
+            ["default"],
+            [
+                "import from math { pi }",
+                "import from math { sqrt as sq }",
+                "import json;",
+                "import os.path;"
+            ],
+            ["import os;", "sqrt, pi", "import json;\nimport json;"]
         )
     ];
     off = {

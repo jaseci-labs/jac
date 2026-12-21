@@ -11,8 +11,8 @@ walker JacAutoLintPass(TreePass) {
         _project_root: str = "",
         _did_convert_usestate: bool = False,
         _pending_setters: list[dict[str, str]] = [],
-        _base_decl_cache: list[uni.Archetype] = [],
-        _base_decls_loaded: bool = False,
+        _base_mod: (uni.Module | None) = None,
+        _base_mod_loaded: bool = False,
         _floated_ids: set[int] = set();
 
     def postinit -> None;
@@ -76,6 +76,7 @@ walker JacAutoLintPass(TreePass) {
     def _fix_impl_signature_mismatch(impl_node: uni.ImplDef) -> None;
     def _reparse_signature(sig: uni.FuncSignature) -> (uni.FuncSignature | None);
     def _impl_owner_archetype(impl_node: uni.ImplDef) -> (uni.Archetype | None);
+    def _base_module(annex_path: str) -> (uni.Module | None);
     def _base_decl_archetypes(annex_path: str) -> list[uni.Archetype];
     def _signatures_match(
         decl_sig: uni.FuncSignature, impl_sig: uni.FuncSignature
@@ -139,6 +140,8 @@ walker JacAutoLintPass(TreePass) {
     def _convert_usestate_vars(ability_node: uni.Ability) -> None;
     def _strip_usestate_imports(nd: uni.Module) -> None;
     def _strip_wired_imports(nd: uni.Module) -> None;
+    def _strip_redundant_imports(nd: uni.Module) -> None;
+    def _drop_import_items(nd: uni.Module, doomed: set[int]) -> None;
     def _wired_items(
         stmt: uni.Import,
         spec: WiringSpec,
