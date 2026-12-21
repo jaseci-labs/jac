@@ -593,6 +593,17 @@ impl jac_int_parse(text: str, base: int) -> int {
     return -value if neg else value;
 }
 
+impl jac_bytes_ord(data: bytes) -> int {
+    if len(data) != 1 {
+        raise TypeError(
+            "ord() expected a character, but string of length "
+                + str(len(data))
+                + " found"
+        );
+    }
+    return data[0];
+}
+
 impl jac_bytes_maketrans(src: bytes, dst: bytes) -> bytes {
     if len(src) != len(dst) {
         raise ValueError("maketrans arguments must have same length");

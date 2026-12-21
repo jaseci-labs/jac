@@ -51,6 +51,8 @@ def _jac_int_bad(text: str, base: int);
 
 def jac_int_parse(text: str, base: int) -> int;
 
+def jac_bytes_ord(data: bytes) -> int;
+
 def jac_bytes_maketrans(src: bytes, dst: bytes) -> bytes;
 
 def jac_bytes_translate(

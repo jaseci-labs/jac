@@ -11,6 +11,7 @@ are checked as one table.
 """
 
 import from tests.support {
+    assert_native_identity,
     compile_native,
     get_func,
     native_force_opts,
@@ -56,6 +57,9 @@ test "bytes_ops: every bytes operation returns its CPython value" {
             "from_bytes_le": 256,
             "from_bytes_be": 1,
             "to_bytes_roundtrip": 258,
+            "ord_low_byte": 65,
+            "ord_high_byte": 255,
+            "ord_wrong_length": 1,
             "empty_len": 0,
             # concatenation and the bytes()/bytearray() constructors
             "concat_len": 2,
@@ -123,6 +127,12 @@ test "bytes_ops: every bytes operation returns its CPython value" {
         }
     );
     assert not wrong , f"(got, expected): {wrong}";
+}
+
+test "ord of a bytes value raises a TypeError the caller catches under nogc" {
+    assert_native_identity(
+        os.path.join(FIXTURES, "ord_bytes_error.jac"), profiles=["nogc"]
+    );
 }
 
 test "struct_pack: unpack, pack and calcsize return their CPython values" {
