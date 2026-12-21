@@ -25,7 +25,9 @@ def _context_sections(path: any) -> dict[int, bytes];
 
 def _project_modules(program: any, `root: any) -> dict[str, uni.Module];
 
-def _semantic_metadata(revision: PreparedApplication, program: any);
+def _semantic_metadata(
+    revision: PreparedApplication, program: any, resolve: any = None
+);
 
 obj ManifestSource {
     has path: str,
