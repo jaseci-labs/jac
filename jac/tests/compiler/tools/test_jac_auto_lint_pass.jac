@@ -142,6 +142,17 @@ test "each fixture lint-formats with its expected text" {
             ["with entry", "config = 2;", "glob fresh = 10;"],
             []
         ),
+        "entry_bound_names.jac": (
+            [
+                "    from_for = [i];",
+                "    from_with = [handle];",
+                "    from_except = [err];",
+                "    from_walrus = [n];",
+                "    from_match = [first, rest];",
+                "}\n\nglob plain = [1];\nwith entry {\n    print(plain);\n}"
+            ],
+            ["glob from_"]
+        ),
         "init_conversion.jac": (
             [
                 "def init",
@@ -356,6 +367,13 @@ test "each fixture lint-formats with its expected text" {
         for (fx, bad) in off.items()
         if bad
     };
+    split = lint_fmt("entry_bound_names.jac");
+    again = JacProgram.jac_str_formatter(
+        source_str=split,
+        file_path=auto_lint_fixture_path("entry_bound_names.jac"),
+        auto_lint=True
+    );
+    assert again.mod.main.gen.jac == split;
 }
 
 test "each fixture keeps its source form when formatted without lint" {
