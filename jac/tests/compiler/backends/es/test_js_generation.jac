@@ -933,7 +933,7 @@ test "separated defpub generates rpc stubs" {
 
     # Each def:pub function should have a stub with the correct name
     for func_name in ["add_task", "get_tasks", "toggle_task"] {
-        expected = '__jacCallFunction("' + func_name + '"';
+        expected = '__jacCallFunction("separated_defpub.' + func_name + '"';
         assert expected in js_code , (
             "Missing RPC stub for def:pub function '" + func_name + "'"
         );
@@ -957,14 +957,15 @@ test "separated defpub generates rpc stubs" {
 test "bridged call kwargs preserve names in jac call function" {
     # Regression for issue #5852.  Calling a bridged def:pub function
     # with kwargs syntax (e.g. ``greet(name=x)``) must compile to the same
-    # ``__jacCallFunction("greet", {"name": x})`` shape that the positional
+    # ``__jacCallFunction("sv_import_kwargs.greet", {"name": x})`` shape that the positional
     # form produces.  Previously the kwargs were silently dropped, emitting
-    # ``__jacCallFunction("greet", {})`` and causing a server 422.
+    # ``__jacCallFunction("sv_import_kwargs.greet", {})`` and causing a server 422.
     fixture = "svc_kwargs/sv_import_kwargs_client.jac";
     js_code = compile_fixture_to_js(fixture, FIXTURES);
 
     # Pure-kwargs single arg: ``greet(name=input_text)``
-    assert '__jacCallFunction("greet", {"name": __jacS_input_text.val},' in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.greet", {"name": __jacS_input_text.val},'
+        in js_code , (
         "Single-kwarg call must propagate the name into the args object;\n"
         + "got:\n"
         + js_code
@@ -973,8 +974,8 @@ test "bridged call kwargs preserve names in jac call function" {
     # Pure-kwargs out-of-order: ``add_pair(b=2, a=1)`` — both keys must be
     # present in the args object regardless of source order.
     assert (
-        '__jacCallFunction("add_pair", {"b": 2, "a": 1},' in js_code
-        or '__jacCallFunction("add_pair", {"a": 1, "b": 2},' in js_code
+        '__jacCallFunction("sv_import_kwargs.add_pair", {"b": 2, "a": 1},' in js_code
+        or '__jacCallFunction("sv_import_kwargs.add_pair", {"a": 1, "b": 2},' in js_code
     ) , (
         "Kwargs-only call must include all kwarg keys in the args object;\n"
         + "got:\n"
@@ -983,7 +984,8 @@ test "bridged call kwargs preserve names in jac call function" {
 
     # Mixed positional + kwarg: ``add_pair(1, b=2)`` — first param mapped
     # by position to its server-side name, second carried by kwarg key.
-    assert '__jacCallFunction("add_pair", {"a": 1, "b": 2},' in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.add_pair", {"a": 1, "b": 2},'
+        in js_code , (
         "Mixed positional/kwarg call must merge both into the args object;\n"
         + "got:\n"
         + js_code
@@ -991,7 +993,8 @@ test "bridged call kwargs preserve names in jac call function" {
 
     # ``**dict`` spread against a known signature can lower to declared
     # parameter-key reads, avoiding the old single-object positional shape.
-    assert '__jacCallFunction("add_pair", {"a": kw["a"], "b": kw["b"]},' in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.add_pair", {"a": kw["a"], "b": kw["b"]},'
+        in js_code , (
         "**dict spread against known signature must compile to keyed parameter reads;\n"
         + "got:\n"
         + js_code
@@ -999,10 +1002,10 @@ test "bridged call kwargs preserve names in jac call function" {
 
     # Sanity: the obvious bug-shape — empty args object — must not appear
     # for any of these named calls.
-    assert '__jacCallFunction("greet", {},' not in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.greet", {},' not in js_code , (
         "Bug regression: kwargs were dropped, emitting empty args object."
     );
-    assert '__jacCallFunction("add_pair", {},' not in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.add_pair", {},' not in js_code , (
         "Bug regression: kwargs were dropped, emitting empty args object."
     );
 
@@ -1013,7 +1016,8 @@ test "bridged call kwargs preserve names in production jac2js path" {
     fixture = "svc_kwargs/sv_import_kwargs_client.jac";
     js_code = compile_fixture_to_js_production(fixture, FIXTURES);
 
-    assert '__jacCallFunction("greet", {"name": __jacS_input_text.val},' in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.greet", {"name": __jacS_input_text.val},'
+        in js_code , (
         "Production jac2js path must lower bridged-call kwargs directly into the RPC args object;\n"
         + "got:\n"
         + js_code
@@ -1023,7 +1027,7 @@ test "bridged call kwargs preserve names in production jac2js path" {
         + "got:\n"
         + js_code
     );
-    assert '__jacCallFunction("greet", {},' not in js_code , (
+    assert '__jacCallFunction("sv_import_kwargs.greet", {},' not in js_code , (
         "Production jac2js path must not emit an empty RPC args object for kwargs calls."
     );
 }
@@ -1051,7 +1055,7 @@ test "bridge wrapper covers posonly and kwonly params" {
     # The server is a service app of the fixture workspace, so the call also
     # carries the provider's app and route after the args object.
     assert (
-        '__jacCallFunction("query",{"filter":filter.__to_wire(),"query":query,"scope":scope.__to_wire()},'
+        '__jacCallFunction("sv_import_posonly_kwonly_server.query",{"filter":filter.__to_wire(),"query":query,"scope":scope.__to_wire()},'
         in compact_js
     ) , (
         "sv-import wrapper must forward posonly + kwonly params in the RPC "

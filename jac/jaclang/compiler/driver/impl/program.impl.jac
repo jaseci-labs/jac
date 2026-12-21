@@ -856,15 +856,18 @@ impl JacProgram.stamp_boundary_facts(self: JacProgram, mod: uni.Module) -> None 
         try {
             collect_walkers(src, walkers);
         } except Exception {}
-        for name in wanted {
-            wk_decl = walkers.get(name);
-            if wk_decl is not None {
-                facts.sv_walkers[name] = wk_decl;
+        for item in imp.items {
+            if not isinstance(item, uni.ModuleItem) {
                 continue;
             }
-            ab_decl = abilities.get(name);
-            if ab_decl is not None {
-                facts.sv_abilities[name] = ab_decl;
+            name = item.name.value;
+            decl = walkers.get(name)
+                or abilities.get(name)
+                or import_item_declaration(src, item, self);
+            if isinstance(decl, uni.Archetype) and decl.arch_kind == 'walker' {
+                facts.sv_walkers[name] = decl;
+            } elif isinstance(decl, uni.Ability) {
+                facts.sv_abilities[name] = decl;
             }
         }
     }

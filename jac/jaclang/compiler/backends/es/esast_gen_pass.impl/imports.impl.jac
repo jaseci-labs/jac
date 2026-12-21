@@ -363,6 +363,7 @@ impl EsastGenPass._generate_sv_import_stubs(
         param_type_map: dict[str, str] = {};
         ret_type_name: str = '';
         effect_key: str = '';
+        route_name = func_name;
         if binding is not None {
             param_names = list(binding.param_names);
             for i in range(len(param_names)) {
@@ -379,8 +380,8 @@ impl EsastGenPass._generate_sv_import_stubs(
                 if binding.ast_node is not None
                 else None;
             if _src_mod is not None {
-                import from jaclang.compiler.frontend.codeinfo { endpoint_key }
-                effect_key = endpoint_key(_src_mod, "func", func_name);
+                effect_key = binding.endpoint_id;
+                route_name = binding.route or route_name;
                 src_effect = _src_mod.gen.interop_manifest.endpoint_effects.get(
                     effect_key
                 );
@@ -421,7 +422,7 @@ impl EsastGenPass._generate_sv_import_stubs(
         args_obj = self.sync_loc(es.ObjectExpression(properties=props), jac_node=nd);
 
         call_args: list[es.Expression] = [
-            self.sync_loc(es.Literal(value=func_name), jac_node=nd),
+            self.sync_loc(es.Literal(value=route_name), jac_node=nd),
             args_obj
         ];
         provider_opts = self._sv_provider_options(nd);
