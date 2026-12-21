@@ -249,6 +249,17 @@ test "user registration and login" {
         response = client.post("/user/login", json=login_payload("", "x"));
         assert response.status_code in (400, 422);
 
+        # A query key never fills the request model's or the Request's parameter.
+        good_login = login_payload(login_username, "loginpass");
+        for (query, body, status) in [
+            ("body_data=x", {}, 422),
+            ("body_data=x", good_login, 200),
+            ("request=x", good_login, 200)
+        ] {
+            response = client.post(f"/user/login?{query}", json=body);
+            assert response.status_code == status , (query, response.text);
+        }
+
         response = client.post(
             "/user/login", json=login_payload("nonexistent", "password")
         );
