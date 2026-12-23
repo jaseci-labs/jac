@@ -233,10 +233,6 @@ impl takeover_project(base_path: str, target_path: (str | None) = None) -> int {
 def _ancestry_of(arch: (object | None)) -> list[str];
 
 
-glob _GETTER_CLASSES: dict[type, bool] = {};
-
-def _runs_getters(arch: object) -> bool;
-
 def _settle_written(anchor: Anchor, seen: int);
 
 
@@ -245,6 +241,23 @@ def _is_serialization_conflict(e: Exception) -> bool;
 
 impl transient_db_error(e: Exception) -> bool {
     return _is_serialization_conflict(e);
+}
+
+
+impl conflict_policy -> tuple[int, int] {
+    mode = "retry";
+    max_attempts = 5;
+    backoff_ms = 0;
+    try {
+        import from jaclang.project.config { get_config }
+        cfg = get_config();
+        if cfg is not None {
+            mode = str(cfg.serve.on_conflict).strip().lower();
+            max_attempts = cfg.serve.conflict_max_attempts;
+            backoff_ms = cfg.serve.conflict_backoff_ms;
+        }
+    } except Exception {}
+    return (1 if mode == "fail" else max(1, max_attempts), backoff_ms);
 }
 
 
@@ -357,6 +370,7 @@ impl Session.postinit -> None {
     self._ro_units = 0;
     self._ro_retry_raised = None;
     self._unit_stack = [];
+    self._rerun_threads = set();
     self._snapshot_reads = set();
     self._txn_gen = 0;
     self._foreign_refs = set();
@@ -575,8 +589,13 @@ impl Session.commit(anchor: (Anchor | None) = None) -> None {
                     and self._active_units == 0 {
                     self._dirty.pop(e.anchor_id, None);
                     self._ensure_txn();
-                    for row in self._store.load_full([e.anchor_id]).values() {
+                    refreshed = self._store.load_full([e.anchor_id]);
+                    for row in refreshed.values() {
                         self._materialize(row);
+                    }
+                    if e.anchor_id not in refreshed {
+                        self.__mem__.pop(e.anchor_id, None);
+                        self._rows.forget(e.anchor_id);
                     }
                 }
                 raise;
@@ -707,7 +726,7 @@ impl Session._expired(anchor: Anchor) -> bool {
         return False;
     }
     known = self._rows.current(id);
-    if known is None or frozen_fields(anchor) {
+    if known is None or frozen_fields(anchor) or baseline_holds(anchor) {
         return True;
     }
     try {
@@ -976,7 +995,7 @@ impl Session._flush_locked(full: bool) -> None {
     }
     if full and self._scan_sealed {
         full = any(
-            anchor is not None and _runs_getters(anchor.archetype)
+            anchor is not None and runs_getters(anchor.archetype)
             for anchor in (self.__mem__.get(id) for id in self._dirty)
         );
         if full {
@@ -997,7 +1016,7 @@ impl Session._flush_locked(full: bool) -> None {
     }
     wrote = bool(unflushed or self._deleted);
     if unflushed {
-        rows = [self._serialize(u.anchor, u.stored) for u in unflushed];
+        rows = [self._serialize(u.anchor, u.stored, u.known) for u in unflushed];
         retyped = [
             row.id
             for row in rows
@@ -1029,6 +1048,7 @@ impl Session._flush_locked(full: bool) -> None {
             );
             u.anchor.hash = u.hash;
             _settle_written(u.anchor, u.written);
+            u.anchor.__dict__['_field_baseline'] = u.baseline;
         }
     }
     if self._deleted {
@@ -1072,11 +1092,12 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
             and id not in self._dirty
             and known is not None
             and known.hash != 0
-            and frozen_fields(anchor) {
+            and (frozen_fields(anchor) or baseline_holds(anchor)) {
             continue;
         }
         written = anchor.__dict__.get('_field_written', 0);
-        if safe and _runs_getters(anchor.archetype) {
+        getters = runs_getters(anchor.archetype);
+        if getters {
             safe = False;
         }
         stored: (dict[str, object] | None) = None;
@@ -1092,7 +1113,16 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
             continue;
         }
         out.append(
-            UnflushedAnchor(anchor=anchor, stored=stored, hash=h, written=written)
+            UnflushedAnchor(
+                anchor=anchor,
+                stored=stored,
+                hash=h,
+                known=known,
+                written=written,
+                baseline=None
+                    if stored is None
+                    else field_baseline(anchor, stored, getters)
+            )
         );
     }
     self._scan_safe = safe;
@@ -1101,7 +1131,9 @@ impl Session._unflushed(full: bool) -> list[UnflushedAnchor] {
 
 
 impl Session._serialize(
-    anchor: Anchor, stored: (dict[str, object] | None) = None
+    anchor: Anchor,
+    stored: (dict[str, object] | None) = None,
+    known: (RowState | None) = None
 ) -> AnchorRow {
     if stored is None {
         stored = Serializer.stored_form(anchor);
@@ -1142,7 +1174,10 @@ impl Session._serialize(
         arch_module=arch_module,
         fingerprint=fingerprint,
         root_id=anchor.root,
-        version=self._rows.write_version(row_id),
+        version=known.version
+            if known is not None
+            else self._rows.write_version(row_id),
+        expect_existing=known is not None,
         props=stored,
         src=src,
         dst=dst,
@@ -1351,27 +1386,26 @@ def _session_pool -> any;
 
 async def _off_loop(work: Callable) -> any;
 
+async def _settled_off_loop(work: Callable) -> any;
+
 
 impl Session.acommit(anchor: (Anchor | None) = None) -> None {
     def settle {
         self.commit(anchor);
     }
-    await _off_loop(settle);
+    await _settled_off_loop(settle);
+}
+
+impl Session.aabort -> None {
+    await _settled_off_loop(self.abort);
+}
+
+impl Session.aunit_exit -> None {
+    await _settled_off_loop(self.unit_exit);
 }
 
 impl Session.aclose -> None {
-    import asyncio;
-    job = asyncio.ensure_future(_off_loop(self.close));
-    try {
-        await asyncio.shield(job);
-    } except asyncio.CancelledError {
-        while not job.done() {
-            try {
-                await asyncio.shield(job);
-            } except asyncio.CancelledError {}
-        }
-        raise;
-    }
+    await _settled_off_loop(self.close);
 }
 
 
@@ -1391,28 +1425,82 @@ impl Session._leave_queue -> None {
 }
 
 impl Session.run_request(body: Callable) -> any {
+    import asyncio;
+    import time;
+    thread = threading.get_ident();
+    if self._active_units > 0 or thread in self._rerun_threads {
+        return body();
+    }
+    import from jaclang { JacRuntimeInterface as JacRI }
+    (attempts, backoff_ms) = conflict_policy();
+    ctx = JacRI.get_context();
+    owner = ctx if ctx.mem is self else None;
+    before = owner.pending_effects if owner is not None else [];
+    queued = len(before);
+    def forget_effects {
+        if owner is not None {
+            start = queued if owner.pending_effects is before else 0;
+            del owner.pending_effects[start:];
+        }
+    }
+    try {
+        asyncio.get_running_loop();
+        waits = False;
+    } except RuntimeError {
+        waits = True;
+    }
     attempt = 0;
-    while True {
-        try {
-            result = body();
-            self.commit();
-            return result;
-        } except Exception as e {
-            if (
-                self._store is not None
-                and (isinstance(e, WriteConflict) or _is_serialization_conflict(e))
-                and attempt < MAX_RETRIES
-            ) {
-                attempt += 1;
-                logger.info(
-                    "serialization conflict; re-running request "
-                    f"(attempt {attempt}/{MAX_RETRIES})"
-                );
+    self._rerun_threads.add(thread);
+    try {
+        while True {
+            attempt += 1;
+            try {
+                result = body();
+                self.commit();
+                return result;
+            } except Exception as e {
+                if attempt >= attempts
+                    or self._store is None
+                    or not (isinstance(e, WriteConflict) or transient_db_error(e)) {
+                    raise;
+                }
                 self.abort();
-                continue;
+                forget_effects();
+                logger.info(
+                    f"conflict; re-running the unit (attempt {attempt + 1}/{attempts}"
+                    f"{', after its turn' if waits else ', at once on an event loop'})"
+                );
             }
+            if waits {
+                if backoff_ms > 0 {
+                    time.sleep(backoff_ms * attempt / 1000.0);
+                }
+                self.wait_turn();
+            }
+        }
+    } except BaseException {
+        try {
             self.abort();
-            raise;
+            forget_effects();
+        } finally {
+            self._leave_queue();
+        }
+        raise;
+    } finally {
+        self._rerun_threads.discard(thread);
+    }
+}
+
+
+impl Session.apark_idle -> None {
+    await _settled_off_loop(self.park_idle);
+}
+
+
+impl Session.park_idle -> None {
+    with self._lock {
+        if self._store is not None {
+            self._store.park_idle();
         }
     }
 }
@@ -1555,21 +1643,6 @@ impl _ancestry_of(arch: (object | None)) -> list[str] {
 }
 
 
-impl _runs_getters(arch: object) -> bool {
-    cls = type(arch);
-    found = _GETTER_CLASSES.get(cls);
-    if found is None {
-        found = any(
-            isinstance(member, property)
-            for klass in cls.__mro__
-            if klass is not object and not klass.__module__.startswith('jaclang.')
-            for member in vars(klass).values()
-        );
-        _GETTER_CLASSES[cls] = found;
-    }
-    return found;
-}
-
 impl _settle_written(anchor: Anchor, seen: int) {
     if seen and anchor.__dict__.get('_field_written', 0) == seen {
         anchor.__dict__.pop('_field_written', None);
@@ -1638,6 +1711,21 @@ impl _off_loop(work: Callable) -> any {
     return await asyncio.get_running_loop().run_in_executor(
         _session_pool(), in_context
     );
+}
+
+impl _settled_off_loop(work: Callable) -> any {
+    import asyncio;
+    job = asyncio.ensure_future(_off_loop(work));
+    try {
+        return await asyncio.shield(job);
+    } except asyncio.CancelledError {
+        while not job.done() {
+            try {
+                await asyncio.shield(job);
+            } except asyncio.CancelledError {}
+        }
+        raise;
+    }
 }
 
 impl ro_units_enabled -> bool {

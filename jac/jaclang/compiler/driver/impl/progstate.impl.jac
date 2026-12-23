@@ -1,39 +1,37 @@
-impl ModuleHub.stamp(resolved_path: str) {
-    import time;
-    seen = time.time();
-    try {
-        seen = max(seen, os.path.getmtime(resolved_path));
-        for related in active_host().annex_files(resolved_path) {
-            seen = max(seen, os.path.getmtime(related));
+impl ModuleHub.signature(resolved_path: str) -> tuple[tuple[str, int, int, int], ...] {
+    files = [resolved_path, *sorted(active_host().annex_files(resolved_path))];
+    wiring = active_host().wiring_file(resolved_path);
+    if wiring is not None {
+        files.append(wiring);
+    }
+    observed: list[tuple[str, int, int, int]] = [];
+    for path in files {
+        st = os.stat(path);
+        observed.append((path, st.st_mtime_ns, st.st_size, st.st_ino));
+    }
+    return tuple(observed);
+}
+
+impl ModuleHub.stamp(
+    resolved_path: str, observed: (tuple[tuple[str, int, int, int], ...] | None) = None
+) {
+    if observed is None {
+        try {
+            observed = self.signature(resolved_path);
+        } except OSError {
+            observed = ();
         }
-        wiring = active_host().wiring_file(resolved_path);
-        if wiring is not None {
-            seen = max(seen, os.path.getmtime(wiring));
-        }
-    } except OSError {}
-    self.stamps[resolved_path] = seen;
+    }
+    self.stamps[resolved_path] = observed;
 }
 
 impl ModuleHub.is_fresh(resolved_path: str) -> bool {
-    import os;
-    cached_at = self.stamps.get(resolved_path);
-    if cached_at is None {
+    observed = self.stamps.get(resolved_path);
+    if observed is None {
         return True;
     }
     try {
-        if os.path.getmtime(resolved_path) > cached_at {
-            return False;
-        }
-        for related in active_host().annex_files(resolved_path) {
-            if os.path.getmtime(related) > cached_at {
-                return False;
-            }
-        }
-        wiring = active_host().wiring_file(resolved_path);
-        if wiring is not None and os.path.getmtime(wiring) > cached_at {
-            return False;
-        }
-        return True;
+        return self.signature(resolved_path) == observed;
     } except OSError {
         return False;
     }
@@ -42,7 +40,9 @@ impl ModuleHub.is_fresh(resolved_path: str) -> bool {
 impl ModuleHub.install(resolved_path: str, mod: uni.Module) -> (uni.Module | None) {
     prev = self.mod.hub.get(resolved_path);
     self.mod.hub[resolved_path] = mod;
-    self.stamp(resolved_path);
+    if prev is not mod {
+        self.stamp(resolved_path);
+    }
     if prev is None or prev is mod {
         return None;
     }
@@ -66,7 +66,7 @@ impl ModuleHub.evict(resolved_path: str) {
 
 impl ModuleHub.reset(retain_stubs: bool = True) {
     retained_mods: dict[str, uni.Module] = {};
-    retained_stamps: dict[str, float] = {};
+    retained_stamps: dict[str, tuple[tuple[str, int, int, int], ...]] = {};
     dropped: list[uni.Module] = [];
     for (path, mod) in self.mod.hub.items() {
         if retain_stubs and path.endswith(".pyi") {

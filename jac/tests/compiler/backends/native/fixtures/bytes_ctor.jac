@@ -68,6 +68,7 @@ with entry {
         print(from_ints(values), "|", array_from_ints(values));
     }
     print(repr(bytes([True, False, True])));
+    print(repr(bytes([])), len(bytes([])), list(bytearray([])));
     print(copies(b"abc"), copies(b"\x00\xff"));
     print(list(bytearray(b"xy")), list(bytearray(3)), list(b"\x01\xfe"));
 }

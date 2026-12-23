@@ -55,6 +55,14 @@ test "ws function streaming yields chunk frames then a done frame" {
             assert len(chunks) == 3 , f"expected 3 chunks, got {frames}";
             assert frames[-1] == {"ok": True, "type": "done"} , f"got {frames}";
         }
+        token = client.register_and_login("wsstream", "Secret123!");
+        with tc.websocket_connect(
+            f"/ws/function/ws_private_stream?token={token}"
+        ) as ws {
+            ws.send_json({"count": 2});
+            chunks = [ws.receive_json(), ws.receive_json()];
+            assert [c.get("data") for c in chunks] == [f"Bearer {token}"] * 2 , f"got {chunks}";
+        }
     } finally {
         client.close();
     }
@@ -66,9 +74,10 @@ test "ws walker canonical path /ws/walker/{name} works" {
     try {
         tc = client.raw_client;
         with tc.websocket_connect("/ws/walker/EchoMessage") as ws {
-            ws.send_json({"message": "cw", "client_id": "c2"});
+            ws.send_json({"message": "cw", "client.id": "c2"});
             resp = ws.receive_json();
             assert resp["ok"] == True , f"expected ok, got {resp}";
+            assert resp["data"]["reports"][0]["client_id"] == "c2" , f"{resp}";
         }
     } finally {
         client.close();
@@ -100,6 +109,7 @@ test "ws walker legacy path /ws/{name} still works" {
             ws.send_json({"message": "lw", "client_id": "c3"});
             resp = ws.receive_json();
             assert resp["ok"] == True , f"expected ok, got {resp}";
+            assert resp["data"]["reports"][0]["client_id"] == "c3" , f"{resp}";
         }
     } finally {
         client.close();

@@ -357,7 +357,7 @@ impl EsastGenPass._collect_stmt_body(
         } elif (
             generated is None
             and isinstance(stmt, uni.CodeBlockStmt)
-            and not isinstance(stmt, uni.Import)
+            and not isinstance(stmt, (uni.Import, uni.SemDef))
             and not uni.is_comptime_stmt(stmt)
         ) {
             cls_name = stmt.__class__.__name__;

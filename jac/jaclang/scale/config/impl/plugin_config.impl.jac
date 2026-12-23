@@ -1186,6 +1186,36 @@ impl JacScalePluginConfig.get_config_schema -> dict[str, any] {
                         "type": "string",
                         "default": None,
                         "description": "Memory request for the Tempo container, a whole number with a unit, e.g. '768Mi'. Unset by default. A pod with no memory request is among the first evicted when a node runs short of memory"
+                    },
+                    "object_store": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Where Tempo keeps its trace blocks: empty (the default) for files on its volume, or 's3' for an S3-compatible bucket. Needs storage_enabled, since what has not been written to the bucket yet is kept on the volume. Loki is not moved by this key"
+                    },
+                    "object_store_bucket": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Name of the bucket, when object_store is set. It has to exist already: it is not created, and destroy does not empty or delete it"
+                    },
+                    "object_store_region": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Region of the bucket, e.g. 'us-east-2'. Needed for AWS; optional when object_store_endpoint_url is set"
+                    },
+                    "object_store_endpoint_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "URL of an S3-compatible store that is not AWS, with its scheme and no path, e.g. 'http://store.svc:9000'. Empty means AWS"
+                    },
+                    "object_store_prefix": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Folder in the bucket to write under. Empty means the namespace and the app's name, so apps and environments in one cluster can share a bucket. Deployments in different clusters with the same namespace and app name need their own. Do not change it once data is written"
+                    },
+                    "object_store_secret": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Name of an existing Secret in the monitoring namespace that holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. It is only read, never created, changed or deleted. Empty means the pod's own AWS identity"
                     }
                 }
             },

@@ -5,7 +5,7 @@ import sys;
 import time;
 import from pathlib { Path }
 import type from jaclang.compiler.frontend { unitree as uni }
-glob _FORMAT: int = 10,
+glob _FORMAT: int = 11,
      SLOW_PREPARE_SECONDS: int = 45,
      _SKIP: set[str] = {'.jac', '.git', '.venv', 'venv', 'node_modules', '__pycache__'};
 
@@ -13,7 +13,7 @@ def _runtime_output(name: str) -> bool;
 
 def _inventory(`root: any, inputs: bool = False) -> dict[str, str];
 
-def _client_inventory(`root: str, dirs: list[str], files: list[str]) -> dict[str, str];
+def _client_inventory(`root: str, dirs: list[str]) -> dict[str, str];
 
 def _identity -> tuple[str, str | None, str];
 

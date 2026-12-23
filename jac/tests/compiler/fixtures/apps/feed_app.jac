@@ -2,6 +2,10 @@
 
 import from .shared_fmt { stamp }
 
+def:pub relay(name: str) -> Item {
+    return Item(text=stamp(name));
+}
+
 obj Item {
     has text: str;
 }

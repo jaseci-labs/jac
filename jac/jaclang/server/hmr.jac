@@ -8,6 +8,7 @@ obj HotReloader {
         watcher: any,
         entry_path: str = "",
         client_compiler: any = None,
+        on_config_change: (Callable[[str], None] | None) = None,
         _client_output_dir: str = ".jac/client/compiled",
         _running: bool = False,
         _build_status: BuildStatus = BuildStatus.OK,

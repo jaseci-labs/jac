@@ -9,10 +9,12 @@ import io;
 import sys;
 import os;
 import json;
+import traceback;
 import from pathlib { Path }
 import from tests.support { JAC_ROOT }
 import jaclang;
 import from jaclang.runtime.runtime { JacRuntime }
+import from jaclang.testing.test_runner { _fresh_jac_state }
 
 glob FIXTURES = os.path.join(JAC_ROOT, "tests", "language", "fixtures"),
      EXAMPLES = os.path.join(JAC_ROOT, "examples"),
@@ -52,21 +54,428 @@ def run_module(target: str, base_path: str, as_main: bool = False) -> str {
     return buf.getvalue();
 }
 
+"""Check constructors for the stdout table: `in_line(n, s)` means s is in line
+n, `line_is(n, s)` means line n is exactly s, `count_of(s, k)` means s appears k
+times and `lacks(s)` means s appears nowhere. A plain string must appear
+somewhere."""
+def in_line(n: int, text: str) -> tuple[str, int, str] {
+    return ("in_line", n, text);
+}
+
+def line_is(n: int, text: str) -> tuple[str, int, str] {
+    return ("line_is", n, text);
+}
+
+def count_of(text: str, k: int) -> tuple[str, int, str] {
+    return ("count_of", k, text);
+}
+
+def lacks(text: str) -> tuple[str, int, str] {
+    return ("lacks", 0, text);
+}
+
+"""The checks in `want` that `output` fails. `want` is the exact stdout, or a
+list of checks (see `in_line`)."""
+def misses(output: str, want: str | list[any]) -> list[any] {
+    if isinstance(want, str) {
+        return [] if output == want else [output];
+    }
+    lines = output.split("\n");
+    bad: list[any] = [];
+    for check in want {
+        (kind, n, text) = ("has", 0, check) if isinstance(check, str) else check;
+        if kind == "has" {
+            ok = text in output;
+        } elif kind == "lacks" {
+            ok = text not in output;
+        } elif kind == "count_of" {
+            ok = output.count(text) == n;
+        } elif n >= len(lines) {
+            ok = False;
+        } elif kind == "in_line" {
+            ok = text in lines[n];
+        } else {
+            ok = lines[n] == text;
+        }
+        if not ok {
+            bad.append(check);
+        }
+    }
+    return [output, *bad] if bad else [];
+}
+
 # ── Fixture-based tests (fixture_path -> FIXTURES) ──────────────────────────
-test "sub abilities" {
-    output = run_jac(os.path.join(FIXTURES, "sub_abil_sep.jac"));
-    assert output == "Hello, world!\nI'm a ninja Myca!\n";
-}
-
-test "sub abilities multi" {
-    output = run_jac(os.path.join(FIXTURES, "sub_abil_sep_multilev.jac"));
-    assert output == "Hello, world!\nI'm a ninja Myca!\n";
-}
-
-test "guess game" {
-    output = run_jac(os.path.join(FIXTURES, "guess_game.jac"));
-    assert output
-        == "Too high!\nToo low!\nToo high!\nCongratulations! You guessed correctly.\n";
+test "each fixture prints what it should" {
+    # fixture under tests/language/fixtures -> its exact stdout, or checks on it
+    want = {
+        "sub_abil_sep.jac": "Hello, world!\nI'm a ninja Myca!\n",
+        "sub_abil_sep_multilev.jac": "Hello, world!\nI'm a ninja Myca!\n",
+        "guess_game.jac": "Too high!\nToo low!\nToo high!\nCongratulations! You guessed correctly.\n",
+        "builtin_printgraph_mermaid.jac": ["flowchart LR"],
+        "root_builtin.jac": [line_is(0, "Root"), line_is(1, "2")],
+        "chandra_bugs.jac": "<link href='{'new_val': 3, 'where': 'from_foo'}' rel='stylesheet'>\nTrue\n",
+        "chandra_bugs2.jac": "{'apple': None, 'pineapple': None}\nThis is a long\n        line of code.\n{'a': 'apple', 'b': 'ball', 'c': 'cat', 'd': 'dog', 'e': 'elephant'}\n",
+        "hashcheck_dup.jac": [count_of("check", 2)],
+        "assign_compr_dup.jac": "[MyObj(apple=5, banana=7), MyObj(apple=5, banana=7)]\n",
+        "raw_byte_string.jac": [
+            count_of("\\\\\\\\", 2),
+            count_of("<class 'bytes'>", 3)
+        ],
+        "deep_import.jac": [line_is(0, "one level deeperslHello World!")],
+        "has_goodness.jac": [
+            line_is(0, "mylist:  [1, 2, 3]"),
+            line_is(1, "mydict:  {'a': 2, 'b': 4}")
+        ],
+        "edge_ops.jac": ["[(3, 5), (14, 1), (5, 1)]", "10\n", "12\n"],
+        "disconn.jac": [
+            in_line(0, "c(cc=0)"),
+            in_line(0, "c(cc=1)"),
+            in_line(0, "c(cc=2)"),
+            in_line(2, "True"),
+            in_line(3, "[]"),
+            in_line(5, "['GenericEdge', 'GenericEdge', 'GenericEdge']")
+        ],
+        "disconn_typed.jac": [
+            in_line(0, "edges: 2"),
+            in_line(1, "after E disconnect: 0"),
+            in_line(2, "F survives: 1"),
+            in_line(3, "after F disconnect: 0")
+        ],
+        "disconn_undir.jac": [
+            in_line(0, "before: 1 1"),
+            in_line(1, "after: 0 0"),
+            in_line(2, "re: 1"),
+            in_line(3, "final: 0 0"),
+            in_line(4, "redel: False")
+        ],
+        "simple_archs.jac": [line_is(0, "1 2 0"), line_is(1, "0")],
+        "edges_walk.jac": [
+            "creator()\n",
+            "[node_a(val=12)]\n",
+            "node_a(val=1)",
+            "node_a(val=2)",
+            "[node_a(val=42), node_a(val=42)]\n"
+        ],
+        "tuplytuples.jac": [
+            "a apple b banana a apple b banana a apple b banana a apple b banana"
+        ],
+        "deferred_field.jac": ["5 15"],
+        "builtin_printgraph.jac": [count_of("True", 17)],
+        "with_context.jac": [
+            "im in",
+            "in the middle",
+            "im out",
+            "{'apple': [1, 2, 3], 'banana': [1, 2, 3], 'cherry': [1, 2, 3]}"
+        ],
+        "edge_node_walk.jac": [
+            "creator()\n",
+            "[node_a(val=12)]\n",
+            "node_a(val=1)",
+            "node_a(val=2)",
+            "[node_b(val=42), node_b(val=42)]\n"
+        ],
+        "enum_inside_archtype.jac": ["2 Accessing privileged Data"],
+        "enum_typed_base.jac": [
+            "int_member: True True 0",
+            "str_member: True True",
+            "mixin_member: True",
+            "plain_keeps_old: False False",
+            "color_names: ['RED', 'GREEN', 'BLUE']",
+            "tag_values: ['open', 'close']"
+        ],
+        "refs_target.jac": ["[c(val=0), c(val=1), c(val=2)]", "[c(val=0)]"],
+        "inherit_check.jac": "I am in b\nI am in b\nwww is also in b\n",
+        "tupleunpack.jac": [in_line(0, "1"), in_line(1, "[2, 3, 4]")],
+        "trailing_comma.jac": ["Code compiled and ran successfully!"],
+        "try_finally.jac": [
+            in_line(0, "try block"),
+            in_line(1, "finally block"),
+            in_line(2, "try block"),
+            in_line(3, "else block"),
+            in_line(4, "finally block")
+        ],
+        "arithmetic_bug.jac": [
+            line_is(0, "0.0625"),
+            line_is(1, "1e-06"),
+            line_is(2, "1000.000001"),
+            line_is(3, "78"),
+            line_is(4, "12")
+        ],
+        "lambda.jac": [
+            line_is(0, "9"),
+            line_is(1, "567"),
+            line_is(2, "7"),
+            line_is(3, "None")
+        ],
+        "implicit_return.jac": [
+            line_is(0, "3"),
+            line_is(1, "pos"),
+            line_is(2, "non-pos"),
+            line_is(3, "JAC!"),
+            line_is(4, "hello mars"),
+            line_is(5, "bye mars"),
+            line_is(6, "{'color': 'red', 'size': 4}"),
+            line_is(7, "(7, 8)"),
+            line_is(8, "42"),
+            line_is(9, "40")
+        ],
+        "lambda_decorator_arg.jac": [
+            line_is(0, "22"),
+            line_is(1, "29"),
+            line_is(2, "110")
+        ],
+        "lambda_default_arg.jac": [
+            line_is(0, "HI!"),
+            line_is(1, "11"),
+            line_is(2, "10")
+        ],
+        "lambda_has_default.jac": [line_is(0, "HI!"), line_is(1, "BYE!")],
+        "lambda_enum_decorator.jac": [line_is(0, "200"), line_is(1, "500")],
+        "lambda_compound_header.jac": [
+            line_is(0, "positive"),
+            line_is(1, "0"),
+            line_is(2, "1"),
+            line_is(3, "2")
+        ],
+        "lambda_decorator_has_combo.jac": [line_is(0, "11")],
+        "lambda_per_instance_default.jac": [line_is(0, "False"), line_is(1, "False")],
+        "lambda_method_body.jac": [line_is(0, "11")],
+        "lambda_func_deco_body_combo.jac": [line_is(0, "6")],
+        "walker_override.jac": "baz\nbar\n",
+        "nosigself.jac": [count_of("5", 2)],
+        "hash_init_check.jac": ["Test Passed"],
+        "edgetypeissue.jac": ["x()", lacks("[x()]")],
+        "blankwithentry.jac": ["i work"],
+        "needs_import.jac": ["<module 'pyfunc' from"],
+        "gendot_bubble_sort.jac": [
+            "[label=\"inner_node(main=5, sub=2)\"fillcolor=\"#FFDEAD\"];"
+        ],
+        "dblhello.jac": [count_of("Hello World!", 1), "im still here"],
+        "cls_method.jac": [
+            line_is(0, "MyClass"),
+            line_is(1, "Hello, World1! Hello, World2!"),
+            line_is(2, "Hello, World! Hello, World22!")
+        ],
+        "match_multi_ex.jac": [line_is(0, "Ten"), line_is(1, "ten")],
+        "match_class_pattern.jac": [line_is(0, "int"), line_is(1, "str")],
+        "entry_exit.jac": [
+            in_line(0, "Entering at the beginning of walker:  Root()"),
+            in_line(12, "entry_count=1, exit_count=1"),
+            in_line(11, "Exiting at the end of walker:  test_node(value=")
+        ],
+        "node_trigger.jac": ["starts 1 seen 3 ['Hall', 'Room', 'Room']"],
+        "visit_order.jac": "[MyNode(Name='End'), MyNode(Name='Middle')]\n",
+        "glob_multivar_statement.jac": [
+            in_line(0, "Hello World !"),
+            in_line(1, "Welcome to Jaseci!")
+        ],
+        "archetype_def_bug.jac": [in_line(0, "MyWalker"), in_line(1, "MyNode")],
+        "visit_sequence.jac": "walker entry\nwalker enter to root\na-1\na-2\na-3\nb-1\nb-2\nb-3\nc-1\nc-2\nc-3\nc-4\nc-5\nc-6\nb-4\nb-5\nb-6\na-4\na-5\na-6\nwalker exit\n",
+        "connect_traverse_syntax.jac": [
+            in_line(0, "A(val=5), A(val=10)"),
+            in_line(1, "[Root(), A(val=20)]"),
+            in_line(2, "A(val=5), A(val=10)"),
+            in_line(3, "[Root(), A(val=20)]")
+        ],
+        "node_del.jac": [
+            in_line(0, "0 : [2, 3, 4, 5, 6, 7, 8, 9, 10]"),
+            in_line(1, "7, 8 : [2, 3, 4, 5, 6, 7, 9]"),
+            in_line(2, "before delete : Inner(c=[1, 2, 3], d=4)"),
+            in_line(3, "after delete : Inner(c=[1, 3], d=4)")
+        ],
+        "async_walker.jac": [
+            in_line(0, "Let's start the task"),
+            in_line(1, "It is Coroutine task True"),
+            in_line(6, "Coroutine task is completed")
+        ],
+        "async_function.jac": [
+            in_line(0, "Hello"),
+            in_line(1, "Hello"),
+            in_line(2, "World!")
+        ],
+        "concurrency.jac": [
+            "Started",
+            "B(name='Hi')",
+            "All are started",
+            "All are done",
+            "11",
+            "13"
+        ],
+        "async_ability.jac": [
+            in_line(0, "Let's start the task"),
+            in_line(1, "It is Coroutine task True"),
+            in_line(2, "I am here man MyNode(val=5)"),
+            in_line(3, "Async function"),
+            in_line(4, "foo3"),
+            in_line(5, "foo1"),
+            in_line(6, "foo2"),
+            in_line(17, "Coroutine task is completed")
+        ],
+        "iter_for_continue.jac": [
+            in_line(0, "0"),
+            in_line(1, "1"),
+            in_line(2, "2"),
+            in_line(3, "Skipping 3"),
+            in_line(4, "4")
+        ],
+        "unicode_strings.jac": [
+            in_line(0, "1. ✓ 1st (due: True)"),
+            in_line(2, "🌟 Star"),
+            in_line(3, "Multi-line with ✓ unicode and ○ symbols"),
+            in_line(4, "Raw string with ✓ and ○"),
+            in_line(5, "Tab ✓"),
+            in_line(6, "Newline ○")
+        ],
+        "spawn_loc_list.jac": [
+            in_line(0, "I am here MyNode(val=5)"),
+            in_line(2, "I am here MyNode(val=15)"),
+            in_line(3, "I am here MyNode(val=30)"),
+            in_line(4, "I am here MyEdge(val=100)"),
+            in_line(6, "I am here MyNode(val=20)")
+        ],
+        "while_else.jac": [
+            in_line(0, "Num:  4"),
+            in_line(1, "Num:  3"),
+            in_line(2, "Completed")
+        ],
+        "for_else.jac": [in_line(0, "Sum:  1006"), in_line(1, "Done")],
+        "forever_loop.jac": [
+            in_line(0, "Iter:  1"),
+            in_line(1, "Iter:  2"),
+            in_line(2, "Iter:  3"),
+            in_line(3, "Done:  3"),
+            in_line(4, "Sum:  30"),
+            in_line(5, "Nested:  2 2")
+        ],
+        "funccall_genexpr.jac": [in_line(0, "Result: 30")],
+        "attr_pattern_case.jac": [in_line(0, "Matched a.b.c Hello Jaseci!")],
+        "switch_case.jac": [
+            in_line(0, "Matched case for value: apple"),
+            in_line(1, "Matched case for value: banana, orange"),
+            in_line(2, "Matched case for value: grape"),
+            in_line(3, "Matched case for value: kiwi"),
+            in_line(4, "Matched case for value: Berry or Cherry"),
+            in_line(5, "No match found for value: banana"),
+            in_line(6, "No match found for value: mango")
+        ],
+        "safe_call_operator.jac": [
+            in_line(0, "None"),
+            in_line(1, "Alice"),
+            in_line(2, "None"),
+            in_line(3, "None"),
+            in_line(4, "3"),
+            in_line(5, "None"),
+            in_line(6, "3"),
+            in_line(7, "None"),
+            in_line(8, "[2, 3]"),
+            in_line(9, "[]"),
+            in_line(10, "None"),
+            in_line(11, "None")
+        ],
+        "anonymous_ability_test.jac": [
+            "Walker root entry executed",
+            "Walker root exit executed",
+            "Node entry executed: TestNode",
+            "Walker visiting node"
+        ],
+        "escaped_quote_strings.jac": [
+            "He said \"Hello World\"",
+            "It's a \"great\" day",
+            "Line 1\nLine 2\tTabbed",
+            "Path: C:\\Users\\Documents\\file.txt"
+        ],
+        "here_visitor_usage.jac": [
+            in_line(0, "Here value is  10"),
+            in_line(1, "Visitor name is  Walker 1")
+        ],
+        "params/test_kwonly_params.jac": [
+            line_is(0, "KW_SIMPLE: 42"),
+            line_is(1, "KW_DEF: 10-def 20-def"),
+            line_is(2, "REG_KW: 10|test"),
+            line_is(3, "MIXED_KW: 1-def-2.5-True 2-custom-3.5-False"),
+            line_is(4, "ALL_KW: 100:test:1.0 200:hi:9.9")
+        ],
+        "params/test_complex_params.jac": [
+            line_is(0, "ULTIMATE_MIN: 1|def|2.5|0|test|100|0"),
+            line_is(1, "ULTIMATE_FULL: 1|custom|3.14|3|req|200|1"),
+            line_is(2, "SEPARATORS: 42"),
+            line_is(3, "EDGE_MIX: 1-test-2-True-1"),
+            line_is(4, "RECURSIVE: 7 11"),
+            line_is(5, "VALIDATION: x:1,y:2.5,z:10,args:1,w:True,kwargs:1")
+        ],
+        "edge_ability.jac": [
+            in_line(0, "MyEdge from walker MyEdge(path=1)"),
+            in_line(1, "MyWalker from edge MyWalker()"),
+            in_line(3, "MyWalker from node MyWalker()"),
+            in_line(4, "MyEdge from walker MyEdge(path=2)")
+        ],
+        "backward_edge_visit.jac": [
+            in_line(0, "MyWalker() from node MyNode(val=0)"),
+            in_line(1, "MyWalker() from edge MyEdge(path=0)"),
+            in_line(6, "MyWalker() from edge MyEdge(path=3)"),
+            in_line(9, "MyWalker() from node MyNode(val=40)")
+        ],
+        "visit_traversal.jac": [
+            in_line(0, "MyWalker() from node MyNode(val=0)"),
+            in_line(2, "MyWalker() from node MyNode(val=20)"),
+            in_line(4, "MyWalker() from node MyNode(val=60)"),
+            in_line(6, "MyWalker() from node MyNode(val=40)"),
+            in_line(7, "MyWalker() from node MyNode(val=90)"),
+            in_line(9, "MyWalker() from node MyNode(val=70)")
+        ],
+        "type_alias_generics.jac": "True\n42\nok\n",
+        "operator_precedence.jac": ["PASS"],
+        "escape_sequences.jac": [
+            "hex_escape_len:5",
+            "hex_escape_first_ord:27",
+            "octal_escape_len:5",
+            "octal_escape_first_ord:27",
+            "fstring_hex_first_ord:27",
+            "newline_ord:10",
+            "tab_ord:9",
+            "carriage_ord:13",
+            "escaped_backslash_first_ord:92",
+            "unicode_escape_first_ord:27"
+        ],
+        "bidirectional_edge_traversal.jac": [
+            in_line(0, "From a:"),
+            in_line(1, "Friend found: 2"),
+            in_line(2, "From b:"),
+            in_line(3, "Friend found: 1"),
+            in_line(4, "Generic from c:"),
+            in_line(5, "Neighbor found: 4"),
+            in_line(6, "Generic from d:"),
+            in_line(7, "Neighbor found: 3"),
+            "Reverse from a:\nFriend found: 2",
+            "Reverse from b:\nFriend found: 1",
+            "Forward from e:\nFollower found: 6",
+            "Forward from f:\nBackward from f:",
+            "Backward from f:\nFollower found: 5",
+            "Backward from e:\nDone."
+        ],
+        "prop_native.jac": "ok\n",
+        "prop_multi.jac": "ok\n",
+        "prop_class_setter.jac": "ok\n",
+        "as_cast.jac": "42\n7\n6\n43\n",
+        "as_cast_with_except.jac": "with-ternary-ok\nwith-paren-cast-ok\nboom\n",
+        "as_cast_precedence.jac": "compare-ok\nunion-ok\nleft-binding-ok\nlogical-ok\n",
+        "deep_walker_chain.jac": ["1500"],
+        "inferred_async_walker.jac": ["async abilities completed"]
+    };
+    wrong: dict[str, any] = {};
+    for (fixture, checks) in want.items() {
+        # each row starts from the clean graph and runtime a `test` block gets
+        _fresh_jac_state(clear_modules=False);
+        try {
+            bad = misses(run_jac(os.path.join(FIXTURES, fixture)), checks);
+        } except Exception {
+            bad = [traceback.format_exc()];
+        }
+        if bad {
+            wrong[fixture] = bad;
+        }
+    }
+    assert not wrong , wrong;
 }
 
 test "printgraph" {
@@ -86,55 +495,10 @@ test "printgraph" {
     }
 }
 
-test "printgraph mermaid" {
-    output = run_jac(os.path.join(FIXTURES, "builtin_printgraph_mermaid.jac"));
-    assert "flowchart LR" in output;
-}
-
-test "root builtin" {
-    output = run_jac(os.path.join(FIXTURES, "root_builtin.jac"));
-    lines = output.strip().split("\n");
-    assert lines[0] == "Root";
-    assert lines[1] == "2";
-}
-
-test "chandra bugs" {
-    output = run_jac(os.path.join(FIXTURES, "chandra_bugs.jac"));
-    assert output
-        == "<link href='{'new_val': 3, 'where': 'from_foo'}' rel='stylesheet'>\nTrue\n";
-}
-
-test "chandra bugs2" {
-    output = run_jac(os.path.join(FIXTURES, "chandra_bugs2.jac"));
-    assert output
-        == "{'apple': None, 'pineapple': None}\nThis is a long\n        line of code.\n{'a': 'apple', 'b': 'ball', 'c': 'cat', 'd': 'dog', 'e': 'elephant'}\n";
-}
-
 test "ignore" {
     output = run_jac(os.path.join(FIXTURES, "ignore_dup.jac"));
     assert output.split("\n")[0].count("here") == 10;
     assert output.split("\n")[1].count("here") == 5;
-}
-
-test "dataclass hasability" {
-    output = run_jac(os.path.join(FIXTURES, "hashcheck_dup.jac"));
-    assert output.count("check") == 2;
-}
-
-test "assign compr" {
-    output = run_jac(os.path.join(FIXTURES, "assign_compr_dup.jac"));
-    assert output == "[MyObj(apple=5, banana=7), MyObj(apple=5, banana=7)]\n";
-}
-
-test "raw bytestr" {
-    output = run_jac(os.path.join(FIXTURES, "raw_byte_string.jac"));
-    assert output.count(r"\\\\") == 2;
-    assert output.count("<class 'bytes'>") == 3;
-}
-
-test "deep imports" {
-    output = run_jac(os.path.join(FIXTURES, "deep_import.jac"));
-    assert output.split("\n")[0] == "one level deeperslHello World!";
 }
 
 test "deep imports mods" {
@@ -164,315 +528,6 @@ test "deep outer imports one" {
     output = run_module("deep.deeper.deep_outer_import", FIXTURES);
     assert "one level deeperslHello World!" in output;
     assert "module 'pyfunc' from " in output;
-}
-
-test "has lambda goodness" {
-    output = run_jac(os.path.join(FIXTURES, "has_goodness.jac"));
-    assert output.split("\n")[0] == "mylist:  [1, 2, 3]";
-    assert output.split("\n")[1] == "mydict:  {'a': 2, 'b': 4}";
-}
-
-test "conn assign on edges" {
-    output = run_jac(os.path.join(FIXTURES, "edge_ops.jac"));
-    assert "[(3, 5), (14, 1), (5, 1)]" in output;
-    assert "10\n" in output;
-    assert "12\n" in output;
-}
-
-test "disconnect" {
-    output = run_jac(os.path.join(FIXTURES, "disconn.jac"));
-    lines = output.split("\n");
-    assert "c(cc=0)" in lines[0];
-    assert "c(cc=1)" in lines[0];
-    assert "c(cc=2)" in lines[0];
-    assert "True" in lines[2];
-    assert "[]" in lines[3];
-    assert "['GenericEdge', 'GenericEdge', 'GenericEdge']" in lines[5];
-}
-
-test "typed disconnect" {
-    output = run_jac(os.path.join(FIXTURES, "disconn_typed.jac"));
-    lines = output.split("\n");
-    assert "edges: 2" in lines[0];
-    assert "after E disconnect: 0" in lines[1];
-    assert "F survives: 1" in lines[2];
-    assert "after F disconnect: 0" in lines[3];
-}
-
-test "undirected disconnect" {
-    output = run_jac(os.path.join(FIXTURES, "disconn_undir.jac"));
-    lines = output.split("\n");
-    assert "before: 1 1" in lines[0];
-    assert "after: 0 0" in lines[1];
-    assert "re: 1" in lines[2];
-    assert "final: 0 0" in lines[3];
-    assert "redel: False" in lines[4];
-}
-
-test "simple archs" {
-    output = run_jac(os.path.join(FIXTURES, "simple_archs.jac"));
-    assert output.split("\n")[0] == "1 2 0";
-    assert output.split("\n")[1] == "0";
-}
-
-test "edge walk" {
-    output = run_jac(os.path.join(FIXTURES, "edges_walk.jac"));
-    assert "creator()\n" in output;
-    assert "[node_a(val=12)]\n" in output;
-    assert "node_a(val=1)" in output;
-    assert "node_a(val=2)" in output;
-    assert "[node_a(val=42), node_a(val=42)]\n" in output;
-}
-
-test "tuple of tuple assign" {
-    output = run_jac(os.path.join(FIXTURES, "tuplytuples.jac"));
-    assert "a apple b banana a apple b banana a apple b banana a apple b banana"
-        in output;
-}
-
-test "deferred field" {
-    output = run_jac(os.path.join(FIXTURES, "deferred_field.jac"));
-    assert "5 15" in output;
-}
-
-test "gen dot builtin" {
-    output = run_jac(os.path.join(FIXTURES, "builtin_printgraph.jac"));
-    assert output.count("True") == 17 , output;
-}
-
-test "with contexts" {
-    output = run_jac(os.path.join(FIXTURES, "with_context.jac"));
-    assert "im in" in output;
-    assert "in the middle" in output;
-    assert "im out" in output;
-    assert "{'apple': [1, 2, 3], 'banana': [1, 2, 3], 'cherry': [1, 2, 3]}" in output;
-}
-
-test "edge node walk" {
-    output = run_jac(os.path.join(FIXTURES, "edge_node_walk.jac"));
-    assert "creator()\n" in output;
-    assert "[node_a(val=12)]\n" in output;
-    assert "node_a(val=1)" in output;
-    assert "node_a(val=2)" in output;
-    assert "[node_b(val=42), node_b(val=42)]\n" in output;
-}
-
-test "enum inside arch" {
-    output = run_jac(os.path.join(FIXTURES, "enum_inside_archtype.jac"));
-    assert "2 Accessing privileged Data" in output;
-}
-
-test "enum typed base shorthand" {
-    output = run_jac(os.path.join(FIXTURES, "enum_typed_base.jac"));
-    # `enum X: int` makes members int instances (no .value needed).
-    assert "int_member: True True 0" in output;
-    # `enum X: str` makes members str instances.
-    assert "str_member: True True" in output;
-    # Custom mixin `enum X: T` makes members T instances.
-    assert "mixin_member: True" in output;
-    # Plain `enum X { ... }` keeps the old behavior — members are NOT int.
-    assert "plain_keeps_old: False False" in output;
-    # Comprehension iteration over typed enum yields proper members.
-    assert "color_names: ['RED', 'GREEN', 'BLUE']" in output;
-    assert "tag_values: ['open', 'close']" in output;
-}
-
-test "refs target" {
-    output = run_jac(os.path.join(FIXTURES, "refs_target.jac"));
-    assert "[c(val=0), c(val=1), c(val=2)]" in output;
-    assert "[c(val=0)]" in output;
-}
-
-test "inherit check" {
-    output = run_jac(os.path.join(FIXTURES, "inherit_check.jac"));
-    assert output == "I am in b\nI am in b\nwww is also in b\n";
-}
-
-test "tuple unpack" {
-    output = run_jac(os.path.join(FIXTURES, "tupleunpack.jac"));
-    lines = output.split("\n");
-    assert "1" in lines[0];
-    assert "[2, 3, 4]" in lines[1];
-}
-
-test "trailing comma" {
-    output = run_jac(os.path.join(FIXTURES, "trailing_comma.jac"));
-    assert "Code compiled and ran successfully!" in output;
-}
-
-test "try finally" {
-    output = run_jac(os.path.join(FIXTURES, "try_finally.jac"));
-    lines = output.split("\n");
-    assert "try block" in lines[0];
-    assert "finally block" in lines[1];
-    assert "try block" in lines[2];
-    assert "else block" in lines[3];
-    assert "finally block" in lines[4];
-}
-
-test "arithmetic bug" {
-    output = run_jac(os.path.join(FIXTURES, "arithmetic_bug.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "0.0625";
-    assert lines[1] == "1e-06";
-    assert lines[2] == "1000.000001";
-    assert lines[3] == "78";
-    assert lines[4] == "12";
-}
-
-test "lambda expr" {
-    output = run_jac(os.path.join(FIXTURES, "lambda.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "9";
-    assert lines[1] == "567";
-    assert lines[2] == "7";
-    assert lines[3] == "None";
-}
-
-test "implicit return" {
-    output = run_jac(os.path.join(FIXTURES, "implicit_return.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "3" , f"def tail expr: {lines[0]}";
-    assert lines[1] == "pos" , f"guarded explicit return: {lines[1]}";
-    assert lines[2] == "non-pos" , f"tail after guard: {lines[2]}";
-    assert lines[3] == "JAC!" , f"tail after statements: {lines[3]}";
-    assert lines[4] == "hello mars" , f"method tail expr: {lines[4]}";
-    assert lines[5] == "bye mars" , f"impl body tail expr: {lines[5]}";
-    assert lines[6] == "{'color': 'red', 'size': 4}" , f"dict literal tail: {lines[6]}";
-    assert lines[7] == "(7, 8)" , f"tuple tail: {lines[7]}";
-    assert lines[8] == "42" , f"single-expr lambda no semi: {lines[8]}";
-    assert lines[9] == "40" , f"multi-stmt lambda tail: {lines[9]}";
-}
-
-test "lambda decorator arg" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_decorator_arg.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "22" , f"multi-stmt lambda decorator arg (tail return): {lines[
-        0
-    ]}";
-    assert lines[1] == "29" , f"multi-stmt lambda decorator arg (explicit return): {lines[
-        1
-    ]}";
-    assert lines[2] == "110" , f"single-expr lambda decorator arg (parity): {lines[2]}";
-}
-
-test "lambda default arg" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_default_arg.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "HI!" , f"multi-stmt lambda default arg (tail return): {lines[
-        0
-    ]}";
-    assert lines[1] == "11" , f"multi-stmt lambda default arg (explicit return): {lines[
-        1
-    ]}";
-    assert lines[2] == "10" , f"single-expr lambda default arg (parity): {lines[2]}";
-}
-
-test "lambda has default" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_has_default.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "HI!" , f"obj has multi-stmt lambda default: {lines[0]}";
-    assert lines[1] == "BYE!" , f"node has multi-stmt lambda default: {lines[1]}";
-}
-
-test "lambda enum decorator" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_enum_decorator.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "200" , f"enum decorator multi-stmt lambda: {lines[0]}";
-    assert lines[1] == "500" , f"enum decorator multi-stmt lambda: {lines[1]}";
-}
-
-test "lambda compound header" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_compound_header.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "positive" , f"multi-stmt lambda in if-condition: {lines[0]}";
-    assert lines[1:4] == ["0", "1", "2"] , (
-        f"multi-stmt lambda in while-condition: {lines[1:4]}"
-    );
-}
-
-test "lambda decorator and has combo" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_decorator_has_combo.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "11" , (
-        f"decorator + has multi-stmt lambdas on one class: {lines[0]}"
-    );
-}
-
-test "lambda per-instance mutable default" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_per_instance_default.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "False" , (
-        f"compound has default must be per-instance: {lines[0]}"
-    );
-    assert lines[1] == "False" , (
-        f"mutation must not leak across instances: {lines[1]}"
-    );
-}
-
-test "lambda method body (no name mangling)" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_method_body.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "11" , f"multi-stmt lambda in method body: {lines[0]}";
-}
-
-test "lambda function decorator and body combo" {
-    output = run_jac(os.path.join(FIXTURES, "lambda_func_deco_body_combo.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "6" , (
-        f"decorator + body multi-stmt lambdas on one function: {lines[0]}"
-    );
-}
-
-test "override walker inherit" {
-    output = run_jac(os.path.join(FIXTURES, "walker_override.jac"));
-    assert output == "baz\nbar\n";
-}
-
-test "self with no sig" {
-    output = run_jac(os.path.join(FIXTURES, "nosigself.jac"));
-    assert output.count("5") == 2;
-}
-
-test "hash init check" {
-    output = run_jac(os.path.join(FIXTURES, "hash_init_check.jac"));
-    assert "Test Passed" in output;
-}
-
-test "edge expr not type" {
-    output = run_jac(os.path.join(FIXTURES, "edgetypeissue.jac"));
-    # A single-node connect returns the node itself, not a list.
-    assert "x()" in output;
-    assert "[x()]" not in output;
-}
-
-test "blank with entry" {
-    output = run_jac(os.path.join(FIXTURES, "blankwithentry.jac"));
-    assert "i work" in output;
-}
-
-test "need import" {
-    output = run_jac(os.path.join(FIXTURES, "needs_import.jac"));
-    assert "<module 'pyfunc' from" in output;
-}
-
-test "gen dot bubble" {
-    output = run_jac(os.path.join(FIXTURES, "gendot_bubble_sort.jac"));
-    assert '[label="inner_node(main=5, sub=2)"fillcolor="#FFDEAD"];' in output;
-}
-
-test "double import exec" {
-    output = run_jac(os.path.join(FIXTURES, "dblhello.jac"));
-    assert output.count("Hello World!") == 1;
-    assert "im still here" in output;
-}
-
-test "cls method" {
-    output = run_jac(os.path.join(FIXTURES, "cls_method.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "MyClass";
-    assert lines[1] == "Hello, World1! Hello, World2!";
-    assert lines[2] == "Hello, World! Hello, World22!";
 }
 
 test "Self type - class def basics" {
@@ -590,261 +645,12 @@ test "Self type - error and edge cases" {
     assert line["E10.4"] == "ChildFactory";
 }
 
-test "match multi ex" {
-    output = run_jac(os.path.join(FIXTURES, "match_multi_ex.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "Ten";
-    assert lines[1] == "ten";
-}
-
-test "match class pattern with empty wildcard" {
-    output = run_jac(os.path.join(FIXTURES, "match_class_pattern.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "int";
-    assert lines[1] == "str";
-}
-
-test "entry exit" {
-    output = run_jac(os.path.join(FIXTURES, "entry_exit.jac"));
-    lines = output.split("\n");
-    assert "Entering at the beginning of walker:  Root()" in lines[0];
-    assert "entry_count=1, exit_count=1" in lines[12];
-    assert "Exiting at the end of walker:  test_node(value=" in lines[11];
-}
-
-test "a walker ability triggered by Node runs at every node" {
-    output = run_jac(os.path.join(FIXTURES, "node_trigger.jac"));
-    assert "starts 1 seen 3 ['Hall', 'Room', 'Room']" in output , output;
-}
-
-test "visit order" {
-    output = run_jac(os.path.join(FIXTURES, "visit_order.jac"));
-    assert output == "[MyNode(Name='End'), MyNode(Name='Middle')]\n";
-}
-
-test "global multivar" {
-    output = run_jac(os.path.join(FIXTURES, "glob_multivar_statement.jac"));
-    lines = output.split("\n");
-    assert "Hello World !" in lines[0];
-    assert "Welcome to Jaseci!" in lines[1];
-}
-
-test "archetype def" {
-    output = run_jac(os.path.join(FIXTURES, "archetype_def_bug.jac"));
-    lines = output.split("\n");
-    assert "MyWalker" in lines[0];
-    assert "MyNode" in lines[1];
-}
-
-test "visit sequence" {
-    output = run_jac(os.path.join(FIXTURES, "visit_sequence.jac"));
-    expected = "walker entry\nwalker enter to root\na-1\na-2\na-3\nb-1\nb-2\nb-3\nc-1\nc-2\nc-3\nc-4\nc-5\nc-6\nb-4\nb-5\nb-6\na-4\na-5\na-6\nwalker exit\n";
-    assert output == expected;
-}
-
-test "connect traverse syntax" {
-    output = run_jac(os.path.join(FIXTURES, "connect_traverse_syntax.jac"));
-    lines = output.split("\n");
-    assert "A(val=5), A(val=10)" in lines[0];
-    assert "[Root(), A(val=20)]" in lines[1];
-    assert "A(val=5), A(val=10)" in lines[2];
-    assert "[Root(), A(val=20)]" in lines[3];
-}
-
-test "node del" {
-    output = run_jac(os.path.join(FIXTURES, "node_del.jac"));
-    lines = output.split("\n");
-    assert "0 : [2, 3, 4, 5, 6, 7, 8, 9, 10]" in lines[0];
-    assert "7, 8 : [2, 3, 4, 5, 6, 7, 9]" in lines[1];
-    assert "before delete : Inner(c=[1, 2, 3], d=4)" in lines[2];
-    assert "after delete : Inner(c=[1, 3], d=4)" in lines[3];
-}
-
-test "async walker" {
-    output = run_jac(os.path.join(FIXTURES, "async_walker.jac"));
-    lines = output.split("\n");
-    assert "Let's start the task" in lines[0];
-    assert "It is Coroutine task True" in lines[1];
-    assert "Coroutine task is completed" in lines[6];
-}
-
-test "async function" {
-    output = run_jac(os.path.join(FIXTURES, "async_function.jac"));
-    lines = output.split("\n");
-    assert "Hello" in lines[0];
-    assert "Hello" in lines[1];
-    assert "World!" in lines[2];
-}
-
-test "concurrency" {
-    output = run_jac(os.path.join(FIXTURES, "concurrency.jac"));
-    assert "Started" in output;
-    assert "B(name='Hi')" in output;
-    assert "All are started" in output;
-    assert "All are done" in output;
-    assert "11" in output;
-    assert "13" in output;
-}
-
-test "async ability" {
-    output = run_jac(os.path.join(FIXTURES, "async_ability.jac"));
-    lines = output.split("\n");
-    assert "Let's start the task" in lines[0];
-    assert "It is Coroutine task True" in lines[1];
-    assert "I am here man MyNode(val=5)" in lines[2];
-    assert "Async function" in lines[3];
-    assert "foo3" in lines[4];
-    assert "foo1" in lines[5];
-    assert "foo2" in lines[6];
-    assert "Coroutine task is completed" in lines[17];
-}
-
-test "iter for continue" {
-    output = run_jac(os.path.join(FIXTURES, "iter_for_continue.jac"));
-    lines = output.split("\n");
-    assert "0" in lines[0];
-    assert "1" in lines[1];
-    assert "2" in lines[2];
-    assert "Skipping 3" in lines[3];
-    assert "4" in lines[4];
-}
-
-test "unicode string literals" {
-    output = run_jac(os.path.join(FIXTURES, "unicode_strings.jac"));
-    lines = output.split("\n");
-    assert "1. ✓ 1st (due: True)" in lines[0];
-    assert "🌟 Star" in lines[2];
-    assert "Multi-line with ✓ unicode and ○ symbols" in lines[3];
-    assert "Raw string with ✓ and ○" in lines[4];
-    assert "Tab ✓" in lines[5];
-    assert "Newline ○" in lines[6];
-}
-
-test "spawn loc list" {
-    output = run_jac(os.path.join(FIXTURES, "spawn_loc_list.jac"));
-    lines = output.split("\n");
-    assert "I am here MyNode(val=5)" in lines[0];
-    assert "I am here MyNode(val=15)" in lines[2];
-    assert "I am here MyNode(val=30)" in lines[3];
-    assert "I am here MyEdge(val=100)" in lines[4];
-    assert "I am here MyNode(val=20)" in lines[6];
-}
-
-test "while else" {
-    output = run_jac(os.path.join(FIXTURES, "while_else.jac"));
-    lines = output.split("\n");
-    assert "Num:  4" in lines[0];
-    assert "Num:  3" in lines[1];
-    assert "Completed" in lines[2];
-}
-
-test "for else" {
-    output = run_jac(os.path.join(FIXTURES, "for_else.jac"));
-    lines = output.split("\n");
-    assert "Sum:  1006" in lines[0];
-    assert "Done" in lines[1];
-}
-
 test "break and continue in a loop else belong to the enclosing loop" {
     output = run_jac(os.path.join(FIXTURES, "loop_else_control.jac"));
     assert output.strip() == "112 [[2, 5]] 3";
 }
 
-test "forever loop" {
-    output = run_jac(os.path.join(FIXTURES, "forever_loop.jac"));
-    lines = output.split("\n");
-    assert "Iter:  1" in lines[0];
-    assert "Iter:  2" in lines[1];
-    assert "Iter:  3" in lines[2];
-    assert "Done:  3" in lines[3];
-    assert "Sum:  30" in lines[4];  # 2+4+6+8+10, odds skipped via continue
-    assert "Nested:  2 2" in lines[5];  # inner break exits inner loop only
-}
-
-test "funccall genexpr" {
-    output = run_jac(os.path.join(FIXTURES, "funccall_genexpr.jac"));
-    assert "Result: 30" in output.split("\n")[0];
-}
-
-test "attr pattern case" {
-    output = run_jac(os.path.join(FIXTURES, "attr_pattern_case.jac"));
-    assert "Matched a.b.c Hello Jaseci!" in output.split("\n")[0];
-}
-
-test "switch case" {
-    output = run_jac(os.path.join(FIXTURES, "switch_case.jac"));
-    lines = output.split("\n");
-    assert "Matched case for value: apple" in lines[0];
-    assert "Matched case for value: banana, orange" in lines[1];
-    assert "Matched case for value: grape" in lines[2];
-    assert "Matched case for value: kiwi" in lines[3];
-    assert "Matched case for value: Berry or Cherry" in lines[4];
-    assert "No match found for value: banana" in lines[5];
-    assert "No match found for value: mango" in lines[6];
-}
-
-test "safe call operator" {
-    output = run_jac(os.path.join(FIXTURES, "safe_call_operator.jac"));
-    lines = output.split("\n");
-    assert "None" in lines[0];
-    assert "Alice" in lines[1];
-    assert "None" in lines[2];
-    assert "None" in lines[3];
-    assert "3" in lines[4];
-    assert "None" in lines[5];
-    assert "3" in lines[6];
-    assert "None" in lines[7];
-    assert "[2, 3]" in lines[8];
-    assert "[]" in lines[9];
-    assert "None" in lines[10];
-    assert "None" in lines[11];
-}
-
-test "anonymous ability execution" {
-    output = run_jac(os.path.join(FIXTURES, "anonymous_ability_test.jac"));
-    assert "Walker root entry executed" in output;
-    assert "Walker root exit executed" in output;
-    assert "Node entry executed: TestNode" in output;
-    assert "Walker visiting node" in output;
-}
-
-test "escaped quote strings" {
-    output = run_jac(os.path.join(FIXTURES, "escaped_quote_strings.jac"));
-    assert 'He said "Hello World"' in output;
-    assert "It's a \"great\" day" in output;
-    assert "Line 1\nLine 2\tTabbed" in output;
-    assert "Path: C:\\Users\\Documents\\file.txt" in output;
-}
-
-test "here visitor usage" {
-    output = run_jac(os.path.join(FIXTURES, "here_visitor_usage.jac"));
-    lines = output.split("\n");
-    assert "Here value is  10" in lines[0];
-    assert "Visitor name is  Walker 1" in lines[1];
-}
-
 # ── Param tests (fixture_path("./params")) ──────────────────────────────────
-test "kwonly params" {
-    output = run_jac(os.path.join(FIXTURES, "params", "test_kwonly_params.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "KW_SIMPLE: 42";
-    assert lines[1] == "KW_DEF: 10-def 20-def";
-    assert lines[2] == "REG_KW: 10|test";
-    assert lines[3] == "MIXED_KW: 1-def-2.5-True 2-custom-3.5-False";
-    assert lines[4] == "ALL_KW: 100:test:1.0 200:hi:9.9";
-}
-
-test "complex params" {
-    output = run_jac(os.path.join(FIXTURES, "params", "test_complex_params.jac"));
-    lines = output.split("\n");
-    assert lines[0] == "ULTIMATE_MIN: 1|def|2.5|0|test|100|0";
-    assert lines[1] == "ULTIMATE_FULL: 1|custom|3.14|3|req|200|1";
-    assert lines[2] == "SEPARATORS: 42";
-    assert lines[3] == "EDGE_MIX: 1-test-2-True-1";
-    assert lines[4] == "RECURSIVE: 7 11";
-    assert lines[5] == "VALIDATION: x:1,y:2.5,z:10,args:1,w:True,kwargs:1";
-}
-
 test "param failing" {
     params_path = os.path.join(FIXTURES, "params");
     combined = "";
@@ -891,35 +697,6 @@ test "object ref interface" {
     assert len(lines[0]) == 32;
     assert lines[1] == "MyNode(value=0)";
     assert lines[2] == "valid: True";
-}
-
-test "edge ability" {
-    output = run_jac(os.path.join(FIXTURES, "edge_ability.jac"));
-    lines = output.split("\n");
-    assert "MyEdge from walker MyEdge(path=1)" in lines[0];
-    assert "MyWalker from edge MyWalker()" in lines[1];
-    assert "MyWalker from node MyWalker()" in lines[3];
-    assert "MyEdge from walker MyEdge(path=2)" in lines[4];
-}
-
-test "backward edge visit" {
-    output = run_jac(os.path.join(FIXTURES, "backward_edge_visit.jac"));
-    lines = output.split("\n");
-    assert "MyWalker() from node MyNode(val=0)" in lines[0];
-    assert "MyWalker() from edge MyEdge(path=0)" in lines[1];
-    assert "MyWalker() from edge MyEdge(path=3)" in lines[6];
-    assert "MyWalker() from node MyNode(val=40)" in lines[9];
-}
-
-test "visit traversal" {
-    output = run_jac(os.path.join(FIXTURES, "visit_traversal.jac"));
-    lines = output.split("\n");
-    assert "MyWalker() from node MyNode(val=0)" in lines[0];
-    assert "MyWalker() from node MyNode(val=20)" in lines[2];
-    assert "MyWalker() from node MyNode(val=60)" in lines[4];
-    assert "MyWalker() from node MyNode(val=40)" in lines[6];
-    assert "MyWalker() from node MyNode(val=90)" in lines[7];
-    assert "MyWalker() from node MyNode(val=70)" in lines[9];
 }
 
 # ── Tests using micro fixtures ───────────────────────────────────────────────
@@ -972,62 +749,7 @@ test "fstring literal segments keep quote characters" {
     assert lines[-5:] == expected , f"quote characters mangled in f-string segments: {lines}";
 }
 
-test "type aliases and modern generics" {
-    output = run_jac(os.path.join(FIXTURES, "type_alias_generics.jac"));
-    assert output == "True\n42\nok\n";
-}
-
-test "operator precedence matches python" {
-    output = run_jac(os.path.join(FIXTURES, "operator_precedence.jac"));
-    assert "PASS" in output , f"Operator precedence test failed:\n{output}";
-}
-
 """Test that escape sequences like \\x1b, \\033, \\n, \\t are properly handled."""
-test "escape sequences in strings and fstrings" {
-    output = run_jac(os.path.join(FIXTURES, "escape_sequences.jac"));
-
-    # Test 1: hex \x1b in regular string → ESC (ord 27), 5 chars
-    assert "hex_escape_len:5" in output , f"Expected hex escape len 5, got: {output}";
-    assert "hex_escape_first_ord:27" in output , f"Expected ESC char (27), got: {output}";
-
-    # Test 2: octal \033 distinct parsing path → same ESC result
-    assert "octal_escape_len:5" in output , f"Expected octal escape len 5, got: {output}";
-    assert "octal_escape_first_ord:27" in output , f"Expected ESC char (27), got: {output}";
-
-    # Test 3: \x1b in f-string (JoinedStr AST node - different code path)
-    assert "fstring_hex_first_ord:27" in output , f"F-string hex escape failed: {output}";
-
-    # Test 5: standard escapes \n=10, \t=9, \r=13
-    assert "newline_ord:10" in output , f"Newline escape failed: {output}";
-    assert "tab_ord:9" in output , f"Tab escape failed: {output}";
-    assert "carriage_ord:13" in output , f"Carriage return escape failed: {output}";
-
-    # Test 7: escaped backslash \\x1b → literal \ (ord 92), NOT ESC
-    assert "escaped_backslash_first_ord:92" in output , f"Escaped backslash failed: {output}";
-
-    # Test 9: unicode \u001b → ESC (third distinct escape syntax)
-    assert "unicode_escape_first_ord:27" in output , f"Unicode escape failed: {output}";
-}
-
-test "bidirectional edge traversal" {
-    output = run_jac(os.path.join(FIXTURES, "bidirectional_edge_traversal.jac"));
-    lines = output.strip().split("\n");
-    assert "From a:" in lines[0];
-    assert "Friend found: 2" in lines[1];
-    assert "From b:" in lines[2];
-    assert "Friend found: 1" in lines[3];
-    assert "Generic from c:" in lines[4];
-    assert "Neighbor found: 4" in lines[5];
-    assert "Generic from d:" in lines[6];
-    assert "Neighbor found: 3" in lines[7];
-    assert "Reverse from a:\nFriend found: 2" in output;
-    assert "Reverse from b:\nFriend found: 1" in output;
-    assert "Forward from e:\nFollower found: 6" in output;
-    assert "Forward from f:\nBackward from f:" in output;
-    assert "Backward from f:\nFollower found: 5" in output;
-    assert "Backward from e:\nDone." in output;
-}
-
 test "root keyword trigger is rejected at compile time" {
     # Checking is on the critical path of every compilation, so the bare
     # `root` (and node-instance) triggers that used to raise TypeError at
@@ -1043,50 +765,4 @@ test "root keyword trigger is rejected at compile time" {
     }
     assert "E1116" in err_text , "the rejection must be E1116";
     assert "root" in err_text , "the diagnostic must name the offending trigger";
-}
-
-test "native property getter/setter/deleter with impl separation" {
-    # `has <name>: <type> { getter; setter; deleter; }` declares a property
-    # over explicitly-declared backing storage; no `field` keyword is used.
-    output = run_jac(os.path.join(FIXTURES, "prop_native.jac"));
-    assert output == "ok\n";
-}
-
-test "multiple impl-separated property accessors in one class resolve independently" {
-    # Each property's getter/setter is registered under the same bare accessor
-    # name in the class scope; the decl/impl resolver must scope each
-    # `impl Cls.prop.getter` to its own property rather than collapsing them.
-    output = run_jac(os.path.join(FIXTURES, "prop_multi.jac"));
-    assert output == "ok\n";
-}
-
-test "a property setter on a class receives the instance and the value" {
-    output = run_jac(os.path.join(FIXTURES, "prop_class_setter.jac"));
-    assert output == "ok\n";
-}
-
-test "as cast is type erased" {
-    output = run_jac(os.path.join(FIXTURES, "as_cast.jac"));
-    assert output == "42\n7\n6\n43\n";
-}
-
-test "as cast does not disturb with/except alias" {
-    output = run_jac(os.path.join(FIXTURES, "as_cast_with_except.jac"));
-    assert output == "with-ternary-ok\nwith-paren-cast-ok\nboom\n";
-}
-
-test "as cast binds tighter than comparison" {
-    output = run_jac(os.path.join(FIXTURES, "as_cast_precedence.jac"));
-    assert output == "compare-ok\nunion-ok\nleft-binding-ok\nlogical-ok\n";
-}
-
-test "deep walker chain does not hit recursion limit" {
-    output = run_jac(os.path.join(FIXTURES, "deep_walker_chain.jac"));
-    assert "1500" in output , f"Walker should visit all 1500 nodes: {output}";
-}
-
-
-test "plain walkers execute async abilities in sync and async callers" {
-    output = run_jac(os.path.join(FIXTURES, "inferred_async_walker.jac"));
-    assert "async abilities completed" in output;
 }

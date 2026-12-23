@@ -569,6 +569,8 @@ test "serve get function signature" {
             }
         }
         assert params["note"]["default"] is None and not params["note"]["required"];
+        # A variadic parameter is not a request field, so neither reader lists it.
+        assert {"rest", "extra"}.isdisjoint({** params, ** props});
         client.close();
     }
 }

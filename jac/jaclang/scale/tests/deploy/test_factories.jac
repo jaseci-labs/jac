@@ -283,7 +283,6 @@ test "app config creation" {
     assert app_config.code_folder == "/path/to/code";
     assert app_config.file_name == "main.jac";
     assert app_config.no_image is True;
-    assert app_config.testing is False;
 }
 
 test "deployment target with logger" {

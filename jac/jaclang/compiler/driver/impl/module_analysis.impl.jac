@@ -16,6 +16,12 @@ impl ModuleAnalysis.parse {
         self.module = existing;
         return;
     }
+    observed: (tuple[tuple[str, int, int, int], ...] | None) = None;
+    if self.source is None {
+        try {
+            observed = self.program.hub.signature(os.path.realpath(self.path));
+        } except OSError {}
+    }
     keep_str = self.source
         if self.source is not None
         else active_host().read_source(self.path);
@@ -23,6 +29,9 @@ impl ModuleAnalysis.parse {
     self.module = self.program.parse_source(
         keep_str, self.path, cancel_token=self.options.cancel_token
     );
+    if observed is not None {
+        self.program.hub.stamp(os.path.realpath(self.path), observed);
+    }
     self.parse_failed = len(self.program.errors_had) > errors_before;
     self.program.ingest_comptime_producers(self.module, self.path);
 }

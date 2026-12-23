@@ -1203,6 +1203,94 @@ Cannot return int, expected bool
              []
          ),
          (
+             "string_forward_refs_in_python_library",
+             "checker",
+             "checker_string_forward_ref_py.jac",
+             9,
+             True,
+             [
+                 (
+                     0,
+                     """
+        Cannot assign int to str
+        wrong_a: str = Client().me().ping();
+    """
+                 ),
+                 (
+                     1,
+                     """
+        Cannot assign Builder to str
+        wrong_b: str = Builder().me();
+    """
+                 ),
+                 (
+                     2,
+                     """
+        Cannot assign int to str
+        wrong_c: str = c.ping();
+    """
+                 ),
+                 (
+                     3,
+                     """
+        Cannot assign int to str
+        wrong_d: str = box_str().get();
+    """
+                 ),
+                 (
+                     4,
+                     """
+        Cannot assign bytes to str
+        wrong_e: str = chunk;
+    """
+                 ),
+                 (
+                     5,
+                     """
+        Cannot assign Box[int] | NoneType to str
+        wrong_f: str = maybe_box();
+    """
+                 ),
+                 (
+                     6,
+                     """
+        Cannot assign int | NoneType to str
+        wrong_g: str = maybe_int();
+    """
+                 ),
+                 (
+                     7,
+                     """
+        Cannot assign Client to str
+        wrong_s: str = pick(Client());
+    """
+                 ),
+                 (
+                     8,
+                     """
+        Cannot assign int to parameter 'item' of type S
+        pick(1);
+    """
+                 )
+             ]
+         ),
+         (
+             "subscripted_string_annotation_in_jac",
+             "checker",
+             "checker_string_forward_ref_jac.jac",
+             1,
+             True,
+             [
+                 (
+                     0,
+                     """
+        Cannot assign list[Box] to str
+        wrong_n: str = boxes();
+    """
+                 )
+             ]
+         ),
+         (
              "stdlib_pyi_relative_reexport",
              "checker",
              "checker_stdlib_pyi_relative_reexport.jac",

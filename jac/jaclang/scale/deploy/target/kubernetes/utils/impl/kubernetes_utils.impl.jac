@@ -1,5 +1,4 @@
 import os;
-import pathlib;
 
 impl KubectlCluster.command(args: list[str]) -> list[str] {
     return ['kubectl', *self.args, *args];
@@ -504,7 +503,7 @@ impl delete_if_exists(
     try {
         delete_func(name, namespace);
     } except ApiException as e {
-        if (e.status == 404) {} else {
+        if e.status != 404 {
             raise;
         }
     }

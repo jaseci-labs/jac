@@ -18,6 +18,7 @@ test "list[tuple[T, ...]] elements read back, iterate and sort like Python" {
         "sorted_float_elements",
         "sorted_in_place_reversed",
         "sorted_int_elements",
+        "joined_and_repeated",
         "fixed_pairs_median_split"
     ] {
         assert get_func(engine, name, ctypes.c_bool)() , name;

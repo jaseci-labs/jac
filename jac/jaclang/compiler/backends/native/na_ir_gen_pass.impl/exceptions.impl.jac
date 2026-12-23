@@ -1296,8 +1296,16 @@ impl NaIRGenPass._codegen_try_unwind(
 }
 
 impl NaIRGenPass._slot_lowering_active -> bool {
-    return (self.module.gen.nogc_enforced or self._target_is_wasm())
-        and self._gen_ctx is None;
+    if self._gen_ctx is not None {
+        return False;
+    }
+    if self.module.gen.nogc_enforced or self._target_is_wasm() {
+        return True;
+    }
+    return bool(self.prog.options.nogc_enforce_all)
+        and bool(self.module?.loc)
+        and real_path(self.module.loc.mod_path)
+            == real_path(kernel_unit_path(FMT_KERNEL_REL));
 }
 
 impl NaIRGenPass._get_exception_context_fn -> ir.Function {
@@ -1494,7 +1502,7 @@ impl NaIRGenPass._register_unwind_cleanup -> None {
             return;
         }
     }
-    if self.module.gen.nogc_enforced or self._target_is_wasm() {
+    if self._slot_lowering_active() {
         return;
     }
     slots: list[tuple[str, ir.Value]] = [];

@@ -45,6 +45,31 @@ Consider context and sarcasm.
 def classify(text: str) -> str by llm;
 ```
 
+### Scoped Semantics at the Call Site
+
+A `sem` at module level, or inside an archetype body, describes its target everywhere it is used. A `sem` written inside a function body applies only to the `by llm` calls that body lexically encloses, so each use of the same function can say what it means in that context:
+
+```jac
+obj Person {
+    has name: str,
+        age: int;
+}
+
+sem Person.age = "Age in whole years";
+
+def describe(who: Person) -> str by llm();
+
+sem describe.who = "The person being described";
+
+def chart_note(p: Person) -> str {
+    sem describe.who = "The patient being examined";
+    sem Person.name = "Legal full name, as on the chart";
+    return describe(p);
+}
+```
+
+Calls from `chart_note` send the patient wording and the extra field description; every other call to `describe` sends the declaration's. The innermost scope wins: a `sem` inside an `if` or loop body overrides one in the enclosing function, for the calls in that block. A scoped `sem` can describe the function, its parameters, the types it takes or returns and their fields, and the tools it is given. It never changes the declaration.
+
 ### Type Validation
 
 byLLM validates that LLM responses match the declared return type. If the LLM returns an invalid type, byLLM will:
@@ -903,15 +928,15 @@ The original rejected text remains available on `raw_output` (see [`OutputConver
 |-------|------------------------|
 | before each request | sends it with what is left as its timeout; with nothing left, raises `LLMTimeout` |
 | a transient failure | retries (`[byllm.streaming] num_retries`) only if the backoff fits in what is left |
-| a streamed answer | caps the `[byllm.streaming]` connect, read, write and pool timeouts at what is left, checks the deadline on every chunk, and closes the provider's stream however the stream ends |
+| a streamed answer | caps the `[byllm.streaming]` connect, read, write and pool timeouts at what is left, checks the deadline on every chunk and on every keep-alive the provider sends in between, and closes the provider's stream however the stream ends |
 | the provider client | LiteLLM and the OpenAI client (`proxy` mode) send one request per attempt; byLLM owns every retry |
 
-A tool that is already running is not interrupted: the call ends before its next request. A request in flight is bounded by silence: it times out once the provider sends nothing for the time that was left when it was sent, so an endpoint that keeps sending bytes slowly can hold it past the deadline. A compaction summary, or a `by llm()` call made inside a tool, runs with its own deadline; the time it takes still counts against the calling `by llm()` call.
+A tool that is already running is not interrupted: the call ends before its next request. A request that is not streamed is bounded by silence: it times out once the provider sends nothing for the time that was left when it was sent, so an endpoint that keeps sending bytes slowly can hold it past the deadline. A stream is not: keep-alive frames such as Anthropic's `ping` events reset neither limit (for a sync stream, only where LiteLLM reads the stream itself, checked as each frame arrives; the OpenAI SDK, used in `proxy` mode and for `openai/` models, drops keep-alives before byLLM sees them). A compaction summary, or a `by llm()` call made inside a tool, runs with its own deadline; the time it takes still counts against the calling `by llm()` call.
 
 | Path | Setting | Default |
 |------|---------|---------|
 | a `by llm()` call | `[byllm.call_params] timeout` | `600.0` for the whole call |
-| a stalled stream | `[byllm.streaming] read_timeout` | `90.0` between chunks, capped by the call's deadline |
+| a stalled stream | `[byllm.streaming] read_timeout` | `90.0` of waiting for the next chunk, which keep-alives do not reset, capped by the call's deadline |
 | `ModelPool` | `[byllm.fallback] timeout` | `60.0` per deployment; a pool sets no call deadline, since its Router owns retries and fallbacks |
 
 An agent whose tool loop legitimately runs longer than ten minutes needs a larger `timeout`, or `0`.
@@ -1112,6 +1137,19 @@ obj Calculator {
     def calculate(instructions: str) -> str by llm(
         tools=[self.add, self.clear]
     );
+}
+```
+
+### Reading the Tool Call ID
+
+A tool receives only the model's arguments. Inside a tool, `current_tool_call_id()` returns the `call_id` that the `tool_call`, `tool_result` and `tool_timing` [stream events](#streamevent-reference) carry, so the tool's own record of a call can be matched to them. Outside a tool call it returns `""`.
+
+```jac
+import from jaclang.byllm.lib { current_tool_call_id }
+
+def read_file(path: str) -> str {
+    print(f"[{current_tool_call_id()}] reading {path}");
+    return open(path).read();
 }
 ```
 

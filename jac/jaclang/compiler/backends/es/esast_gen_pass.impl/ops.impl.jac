@@ -569,6 +569,21 @@ impl EsastGenPass.exit_binary_expr with uni.BinaryExpr exit {
         );
         return;
     }
+    if op_name == Tok.STAR_MUL
+        and self._expr_type_name(here.left) in ("int", "bool")
+        and self._expr_type_name(here.right) in ("str", "bytes", "list", "tuple") {
+        unparser = JSCodeGenerator();
+        operands = [
+            self._operand_str(unparser, left),
+            self._operand_str(unparser, right)
+        ];
+        self.needs_jac_runtime = True;
+        here.gen.es_ast = self.sync_loc(
+            es.RawCode(code="_jac.builtin.rmul(" + ", ".join(operands) + ")"),
+            jac_node=here
+        );
+        return;
+    }
 
     here.gen.es_ast = self._lower_binop(op_name, here, here.left, left, right, here);
 }

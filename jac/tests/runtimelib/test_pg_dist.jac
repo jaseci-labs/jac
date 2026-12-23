@@ -187,20 +187,50 @@ test "a channel read retries a network failure, then gives up with the last erro
     ) as urlopen, patch("jaclang.data.pg_dist.time.sleep") as sleep {
         assert _read_url("https://repo.test/meta") == "<version>19.1.0</version>";
         assert urlopen.call_count == 2;
-        assert [c.args for c in sleep.call_args_list] == [(1, )];
+        assert [c.args for c in sleep.call_args_list] == [(2, )];
     }
-    errors = [OSError("one"), OSError("two"), OSError("three")];
+    errors = [
+        OSError("one"),
+        OSError("two"),
+        OSError("three"),
+        OSError("four"),
+        OSError("five")
+    ];
     with patch(
         "jaclang.data.pg_dist.urllib.request.urlopen", side_effect=errors
     ) as urlopen, patch("jaclang.data.pg_dist.time.sleep") as sleep {
         try {
             _read_url("https://repo.test/meta");
-            assert False , "three failures must raise";
+            assert False , "five failures must raise";
         } except OSError as e {
-            assert str(e) == "three" , str(e);
+            assert str(e) == "five" , str(e);
         }
-        assert urlopen.call_count == 3;
-        assert [c.args for c in sleep.call_args_list] == [(1, ), (2, )];
+        assert urlopen.call_count == 5;
+        assert [c.args for c in sleep.call_args_list] == [(2, ), (4, ), (8, ), (16, )];
+    }
+    import from jaclang.data.pg_dist { _published, _unpack, ZONKY_BASES }
+    throttled = OSError("HTTP Error 429: Too Many Requests");
+    with patch(
+        "jaclang.data.pg_dist._read_url",
+        side_effect=[throttled, "<version>19.1.0</version>"]
+    ) as read, patch("jaclang.data.pg_dist.logger.warning") as warning {
+        assert _published("linux-amd64") == ["19.1.0"];
+        assert read.call_args.args[0].startswith(ZONKY_BASES[1]) , str(read.call_args);
+        assert "HTTP Error 429" in warning.call_args.args[0] , str(warning.call_args);
+    }
+    with patch("jaclang.data.pg_dist._read_url", side_effect=throttled) {
+        assert _published("linux-amd64") == [];
+    }
+    with patch("jaclang.data.pg_dist._read_url", return_value="abc123"), patch(
+        "jaclang.toolchains.store.fetch", side_effect=[throttled, RuntimeError("stop")]
+    ) as fetch {
+        try {
+            _unpack("linux-amd64", "19.1.0", "/nonexistent");
+            assert False , "the stubbed mirror download must stop the unpack";
+        } except RuntimeError {}
+        assert fetch.call_args.args[0].url.startswith(ZONKY_BASES[1]) , str(
+            fetch.call_args
+        );
     }
 }
 

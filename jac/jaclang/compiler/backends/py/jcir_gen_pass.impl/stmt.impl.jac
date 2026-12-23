@@ -160,11 +160,12 @@ impl JcirGenPass.resolve_stmt_block(
         for i in items
         if not isinstance(i, Semi)
     ];
-    ret: list[CgItem] = [self.nod('Pass', [], [])]
-        if (isinstance(nd, Sequence) and not valid_stmts)
-        else self._stmts_with_releases(valid_stmts)
-            if (nd is not None)
-            else [self.nod('Pass', [], [])];
+    ret: list[CgItem] = self._stmts_with_releases(valid_stmts)
+        if (nd is not None)
+        else [];
+    if not ret {
+        ret = [self.nod('Pass', [], [])];
+    }
     if doc {
         ret = [self.nod('Expr', ['value'], [self.val(doc)], jac_node=doc), *ret];
     }

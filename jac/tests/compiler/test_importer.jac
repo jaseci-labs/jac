@@ -898,6 +898,33 @@ test "get_bytecode busts in-memory hub when .impl.jac changes" {
             + "annex edit, got "
             + str(got)
         );
+        # An edit that lands while the module compiles must not be cached as
+        # what was compiled: not in memory, and not on disk for a new process.
+        import from unittest.mock { patch }
+        import from jaclang.compiler.driver.progstate { ModuleHub }
+        original_install = ModuleHub.install;
+        def install(hub: any, path: str, m: any) -> any {
+            if path == os.path.realpath(mod) {
+                write_body(30);
+            }
+            return original_install(hub, path, m);
+        }
+        write_body(25);
+        with patch.object(ModuleHub, 'install', install) {
+            tag_of();
+        }
+        assert tag_of() == 30 , "an edit made during the compile was cached as compiled";
+        compiler = JacCompiler();
+        prog = JacProgram();
+        assert tag_of() == 30 , "the disk cache kept the code compiled before the edit";
+        # Installing the same module again must not mark a later edit as seen.
+        hub = JacProgram().hub;
+        key = os.path.realpath(mod);
+        same: any = object();
+        hub.install(key, same);
+        write_body(40);
+        hub.install(key, same);
+        assert not hub.is_fresh(key) , "a reinstall hid an edit";
     }
 }
 

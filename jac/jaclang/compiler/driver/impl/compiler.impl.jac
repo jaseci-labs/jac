@@ -231,7 +231,6 @@ impl JacCompiler._get_bytecode(
             file_path=full_target, target_program=actual_program, options=options
         );
         if result.gen.py_bytecode {
-            actual_program.hub.stamp(full_target);
             self._persist_module_cache(full_target, result, actual_program);
             if is_internal {
                 note_compiler_source_failure(full_target, '');
@@ -633,7 +632,14 @@ impl JacCompiler._persist_module_cache(
         if registry.record_module(result, actual_program.options) is not None {
             sections.update(registry.product_sections(full_target));
         }
-        write_module_cache(full_target, cache_bc, extra_sections=sections);
+        write_module_cache(
+            full_target,
+            cache_bc,
+            extra_sections=sections,
+            unchanged=lambda -> bool { return actual_program.is_hub_entry_fresh(
+                JacProgram.hub_key(full_target)
+            ); }
+        );
     } except Exception {}
 }
 
@@ -833,13 +839,16 @@ impl JacCompiler._client_deps_fresh(artifact: ClientArtifact) -> bool {
 }
 
 impl JacCompiler._persist_client_artifact(
-    full_target: str, artifact: ClientArtifact
+    full_target: str, artifact: ClientArtifact, actual_program: JacProgram
 ) -> None {
     try {
         write_module_cache(
             full_target,
             None,
-            extra_sections={SEC_CLIENT: client_artifact_bytes(artifact)}
+            extra_sections={SEC_CLIENT: client_artifact_bytes(artifact)},
+            unchanged=lambda -> bool { return actual_program.is_hub_entry_fresh(
+                JacProgram.hub_key(full_target)
+            ); }
         );
     } except Exception {}
 }
@@ -858,7 +867,16 @@ impl JacCompiler._get_client_artifact(
 ) -> (ClientArtifact | None) {
     full_target = JacProgram.hub_key(full_target);
     actual_program = self.selfhost.resolve(full_target, target_program);
+    if not actual_program.is_hub_entry_fresh(full_target) {
+        actual_program.invalidate_module(full_target);
+    }
     previous = actual_program.hub.client_artifacts.get(full_target);
+    observed: (tuple[tuple[str, int, int, int], ...] | None) = None;
+    if previous is None {
+        try {
+            observed = actual_program.hub.signature(full_target);
+        } except OSError {}
+    }
     stored = cached_client_artifact(full_target) if previous is None else None;
     seen = previous if previous is not None else stored;
     if seen is not None and not JacCompiler._client_deps_fresh(seen) {
@@ -872,7 +890,7 @@ impl JacCompiler._get_client_artifact(
         built = built_client_artifact(ready);
         if built is not None {
             actual_program.hub.client_artifacts[full_target] = built;
-            self._persist_client_artifact(full_target, built);
+            self._persist_client_artifact(full_target, built, actual_program);
         }
         return built;
     }
@@ -887,6 +905,9 @@ impl JacCompiler._get_client_artifact(
     if held is not None {
         if client_artifact_current(held) {
             actual_program.hub.client_artifacts[full_target] = held;
+            if held is stored and observed is not None {
+                actual_program.hub.stamp(full_target, observed);
+            }
             return held;
         }
         actual_program.hub.client_artifacts.pop(full_target, None);
@@ -912,7 +933,7 @@ impl JacCompiler._get_client_artifact(
     if built is not None {
         actual_program.hub.client_artifacts[full_target] = built;
         self._persist_module_cache(full_target, compiled, actual_program);
-        self._persist_client_artifact(full_target, built);
+        self._persist_client_artifact(full_target, built, actual_program);
     }
     return built;
 }

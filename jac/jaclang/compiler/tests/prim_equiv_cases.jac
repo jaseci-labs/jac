@@ -124,7 +124,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_modify_py",
              "bytes_modify_cl",
              "bytes_modify_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytes case",
@@ -132,7 +132,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_case_py",
              "bytes_case_cl",
              "bytes_case_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytes test methods",
@@ -140,7 +140,7 @@ glob STR_NA_GAPS: list[any] = [
              "bytes_test_py",
              "bytes_test_cl",
              "bytes_test_na",
-             ["cl"]
+             ["cl", "na"]
          ),
          (
              "bytearray core",
@@ -280,7 +280,7 @@ glob STR_NA_GAPS: list[any] = [
          ),
          ("set", "prim_set.jac", "set_py", "set_cl", "set_na", ["cl", "na"]),
          ("tuple", "prim_tuple.jac", "tuple_py", "tuple_cl", "tuple_na", ["cl"]),
-         ("range", "prim_range.jac", "range_py", "range_cl", "range_na", ["cl"]),
+         ("range", "prim_range.jac", "range_py", "range_cl", "range_na", ["cl", "na"]),
          (
              "builtins format long",
              "prim_format_builtin.jac",

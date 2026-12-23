@@ -204,12 +204,21 @@ async def _pooled_pair(origin: tuple[str, str, int]) -> tuple[any, any] {
 async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     origin = ("http", "svc", 80);
     peers: list[any] = [];
+    stale: any = None;
     if scenario == "pool full" {
         for _ in range(MAX_IDLE_PER_ORIGIN) {
             (other, other_peer) = await _pooled_pair(origin);
             peers.append(other_peer);
             _release(other);
         }
+    }
+    if scenario == "expired elsewhere" {
+        (stale, stale_peer) = await _pooled_pair(("http", "gone", 80));
+        peers.append(stale_peer);
+        _release(stale);
+        stale.idle_since -= IDLE_TIMEOUT;
+        loop: any = asyncio.get_running_loop();
+        loop._jac_idle_swept = 0.0;
     }
     (conn, peer) = await _pooled_pair(origin);
     peers.append(peer);
@@ -227,6 +236,8 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     await asyncio.sleep(0.05);
     taken = _take_idle(("http", "other", 80) if scenario == "other origin" else origin);
     closed = conn.writer.is_closing();
+    gone = ("http", "gone", 80) not in _idle_pool();
+    swept = gone and (stale is None or stale.writer.is_closing());
     leftovers = [conn] + [c for bucket in _idle_pool().values() for c in bucket];
     if taken is not None {
         leftovers.append(taken);
@@ -237,7 +248,7 @@ async def _pool_outcome(scenario: str) -> tuple[bool, bool] {
     for p in peers {
         p.close();
     }
-    return (taken is conn, closed);
+    return (taken is conn and swept, closed);
 }
 
 
@@ -249,7 +260,8 @@ test "the idle pool hands back only clean, recent connections" {
         "unread bytes": (False, True),
         "peer closed": (False, True),
         "other origin": (False, False),
-        "pool full": (False, True)
+        "pool full": (False, True),
+        "expired elsewhere": (True, False)
     };
     outcomes = {scenario: asyncio.run(_pool_outcome(scenario)) for scenario in cases};
     assert outcomes == cases , outcomes;
@@ -592,6 +604,106 @@ test "the client reuses a connection only after a complete keep-alive reply" {
             try {
                 stop();
             } except RuntimeError {}
+        }
+    }
+    assert not failures , "\n".join(failures);
+}
+
+
+glob _OK: bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+
+def _answer_then(action: str, listener: list[any]) -> any {
+    def handle(conn: any) {
+        if conn.recv(65536) and action != "drop fresh" {
+            conn.sendall(_OK);
+            if conn.recv(65536) and action == "stall" {
+                conn.recv(65536);
+            }
+        }
+        if action == "refuse" {
+            listener[0].close();
+        }
+        conn.close();
+    }
+    return handle;
+}
+
+
+async def _outcomes(port: int, methods: list[str]) -> list[any] {
+    outcomes: list[any] = [];
+    for method in methods {
+        try {
+            resp: any = await arequest(
+                method, f"http://127.0.0.1:{port}/x", timeout=1.0, keep_alive=True
+            );
+            outcomes.append(resp.body);
+        } except ClientConnectionError as e {
+            outcomes.append(type(e));
+        }
+    }
+    for conn in _idle_pool().pop(("http", "127.0.0.1", port), []) {
+        conn.writer.close();
+    }
+    return outcomes;
+}
+
+
+test "a dead pooled connection is retried only for safe methods" {
+    cases: list[tuple[str, list[str], str, list[any], int]] = [
+        ("GET is retried", ["GET", "GET"], "drop", [b"ok", b"ok"], 2),
+        (
+            "POST is not replayed",
+            ["GET", "POST"],
+            "drop",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        ("PUT is not replayed", ["GET", "PUT"], "drop", [b"ok", ClientRequestSent], 1),
+        (
+            "DELETE is not replayed",
+            ["GET", "DELETE"],
+            "drop",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        (
+            "GET whose retry cannot reconnect",
+            ["GET", "GET"],
+            "refuse",
+            [b"ok", ClientRequestSent],
+            1
+        ),
+        (
+            "GET dropped on a fresh connection",
+            ["GET"],
+            "drop fresh",
+            [ClientRequestSent],
+            1
+        ),
+        (
+            "pooled GET that times out",
+            ["GET", "GET"],
+            "stall",
+            [b"ok", ClientReadTimeout],
+            1
+        )
+    ];
+    failures: list[str] = [];
+    for (name, methods, action, expected, connections) in cases {
+        listener: list[any] = [];
+        (srv, held, port) = _start_server(_answer_then(action, listener));
+        listener.append(srv);
+        try {
+            outcomes = asyncio.run(_outcomes(port, methods));
+            if outcomes != expected or len(held) != connections {
+                failures.append(
+                    f"{name}: outcomes={outcomes!r} connections={len(held)}, "
+                    f"expected {expected!r} over {connections}"
+                );
+            }
+        } finally {
+            _stop_server(srv, held);
         }
     }
     assert not failures , "\n".join(failures);

@@ -8,8 +8,6 @@ def error_response(
 
 def service_unavailable(service: str, reason: str) -> JSONResponse;
 
-def identity_unresolvable(detail: str) -> JSONResponse;
-
 
 def gateway_timeout(service: str) -> JSONResponse;
 

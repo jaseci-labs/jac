@@ -186,6 +186,18 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         );
     }
     relayed = re.findall(r'__jacCallFunction\("relay",[^\n]+', js);
+    fed = [
+        c
+        for c in relayed
+        if '"app": "feed"' in c
+    ];
+    assert len(fed) == 2
+        and js.count('Item.__from_wire(await __jacCallFunction("relay"') == 2 , js;
+    relayed = [
+        c
+        for c in relayed
+        if c not in fed
+    ];
     assert len(relayed) >= 2 , js;
     assert '__jacCallFunction("relay_alias"' not in js , (
         "the entry's alias is a local name; the endpoint is the declared one"
@@ -224,7 +236,7 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
     );
     # One client name can't route to two server functions (#10756).
     (clash, _) = compile_fixture(fixture("web", "bad_name_clash.jac"));
-    assert "E2036" in codes(clash) , str(clash.errors_had);
+    assert codes(clash).count("E2036") == 2 , str(clash.errors_had);
 }
 
 test "NATIVE_BIND wins for a client import recorded as a client-native edge" {

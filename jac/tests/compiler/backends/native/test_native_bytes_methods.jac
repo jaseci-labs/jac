@@ -13,3 +13,8 @@ test "bytes methods match CPython" {
     out = assert_native_identity(source, profiles=["managed"]);
     assert out.splitlines()[0] == "007fff616263" , out;
 }
+
+test "kernel errors reach the caller's except under nogc" {
+    source = str(Path(__file__).resolve().parent / "fixtures" / "kernel_errors.jac");
+    assert_native_identity(source, profiles=["nogc"]);
+}
