@@ -63,6 +63,9 @@ impl EsastGenPass._in_identifier_slot(nd: uni.UniNode) -> bool {
     if isinstance(parent, uni.KWPair) {
         return parent.key is nd;
     }
+    if isinstance(parent, uni.KVPair) {
+        return (parent.key is nd) and isinstance(parent.parent, uni.DictVal);
+    }
     if isinstance(parent, uni.AtomTrailer) {
         return parent.is_attr and (parent.right is nd);
     }
@@ -138,7 +141,10 @@ impl EsastGenPass._primitive_type_ref(
 }
 
 impl EsastGenPass.exit_builtin_type with uni.BuiltinType exit {
-    if here.sym is not None and here.sym.sym_type != SymbolType.TYPE {
+    if (
+        self._in_identifier_slot(here)
+        or (here.sym is not None and here.sym.sym_type != SymbolType.TYPE)
+    ) {
         self._exit_name_impl(here);
         return;
     }
