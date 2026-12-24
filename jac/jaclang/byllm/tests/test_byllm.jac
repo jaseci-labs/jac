@@ -1312,22 +1312,34 @@ test "an async by llm() call runs end to end through its model" {
 }
 
 
-test "recover_tool_calls handles an object-shaped reply" {
+test "recover_tool_calls recovers a reply that is a tool call, not one that names a tool" {
+    # A reply that only names a tool must not call it, a tagged call wins over a
+    # tool named before it (#11009), and a recovered call must survive JSON
+    # encoding, or the next request drops it.
+    import json;
     import from jaclang.byllm.tool_protocol { recover_tool_calls }
     import from litellm { Message as ProviderMessage }
 
-    msg = ProviderMessage(
-        role="assistant",
-        content="<tool_call>{\"name\": \"get_count\", \"arguments\": {}}</tool_call>"
-    );
-    out = recover_tool_calls(msg, ["get_count", "finish_tool"]);
-    assert isinstance(out, dict) , "must return a dict the ReAct loop can read";
-    tcs = out.get("tool_calls");
-    assert tcs , "the text tool call must be recovered into tool_calls";
-    assert tcs[0].function.name == "get_count";
-    assert "<tool_call>" not in (out.get("content") or "") , (
-        "the consumed call text must be stripped from content"
-    );
+    call_json = "{\"name\": \"look\", \"arguments\": {\"page\": \"a\"}}";
+    for (content, is_call) in [
+        ("Not look(page=\"b\").\n<tool_call>" + call_json + "</tool_call>", True),
+        (call_json, True),
+        ("Use {.\n<tool_call>" + call_json + "</tool_call>", True),
+        ("look(page=\"a\")</tool_call>", True),
+        ("```json\n" + call_json + "\n```", True),
+        ("look(page=\"a\")", True),
+        ("<|tool_call>call:look{page:<|\"|>a<|\"|>}<tool_call|>", True),
+        ("You could also run look(page=\"a\") later.", False),
+        ("Example: " + call_json + " calls it.", False)
+    ] {
+        out = recover_tool_calls(
+            ProviderMessage(role="assistant", content=content), ["look"]
+        );
+        tcs = json.loads(json.dumps(out.get("tool_calls") or []));
+        calls = [json.loads(tc["function"]["arguments"]) for tc in tcs];
+        assert calls == ([{"page": "a"}] if is_call else []) , f"{content!r}: got {out}";
+        assert (out["content"] == content) != is_call , f"{content!r}: got {out}";
+    }
 }
 
 

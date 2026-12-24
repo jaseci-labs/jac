@@ -227,32 +227,43 @@ obj _RollbackOnlyStore {
 
 
 test "a persistent conflict retries a bounded number of times" {
-    import from jaclang.server.session { MAX_RETRIES }
-
-    sess = Session();
-    fake = _RollbackOnlyStore();
-    sess._store = _as_any(fake);
-    calls: list[int] = [];
-
-    def body {
-        calls.append(1);
-        raise Exception({'C': '40001'});
-    }
-
-    raised = False;
+    import from jaclang.project.config { JacConfig, get_explicit_config, set_config }
+    prior = get_explicit_config();
     try {
-        sess.run_request(body);
-    } except Exception {
-        raised = True;
+        for (serve, attempts) in [
+            ("", 5),
+            ("conflict_max_attempts = 3", 3),
+            ('on_conflict = "fail"', 1)
+        ] {
+            set_config(JacConfig.from_toml_str(f"[serve]\n{serve}\n"));
+            sess = Session();
+            fake = _RollbackOnlyStore();
+            sess._store = _as_any(fake);
+            calls: list[int] = [];
+
+            def body {
+                calls.append(1);
+                raise Exception({'C': '40001'});
+            }
+
+            raised = False;
+            try {
+                sess.run_request(body);
+            } except Exception {
+                raised = True;
+            }
+            assert raised , f"[serve] {serve}: a persistent conflict must still surface";
+            assert len(calls) == attempts , (
+                f"[serve] {serve}: request body ran {len(calls)} times; expected the "
+                f"{attempts} attempts the conflict policy allows"
+            );
+            assert fake.rollbacks == attempts , (
+                f"[serve] {serve}: abort() ran {fake.rollbacks} times; expected one per attempt"
+            );
+        }
+    } finally {
+        set_config(prior);
     }
-    assert raised , "a persistent conflict must still surface after retrying";
-    assert len(calls) == MAX_RETRIES + 1 , (
-        f"request body ran {len(calls)} times; expected "
-        f"{MAX_RETRIES + 1} (1 try + bounded retries)"
-    );
-    assert fake.rollbacks == MAX_RETRIES + 1 , (
-        f"abort() ran {fake.rollbacks} times; expected one per attempt"
-    );
 }
 
 

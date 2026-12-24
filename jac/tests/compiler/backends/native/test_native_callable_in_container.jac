@@ -122,7 +122,9 @@ test "callable-in-any: a class or instance raises TypeError through a typed Call
     out = native_run(out_bin);
     err = "TypeError: only a function stored in `any` can be called natively through a Callable\n";
     assert out.startswith(
-        err * 2 + "b\nTypeError: object is not callable\n1275\nTrue False False\n"
+        err * 2
+            + "b\nTypeError: object is not callable\n1275\nTrue False False\n"
+            + "8 7 5 True 7\n7 3\n"
     ) , out[:400];
     assert "RC LIVE OBJECTS at exit" in out , out[-400:];
     assert "<- LEAK" not in out , out[-1500:];

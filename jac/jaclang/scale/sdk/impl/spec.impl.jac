@@ -23,19 +23,6 @@ impl DeploySpec.from_config(
     return DeploySpec(**cfg);
 }
 
-impl DeploySpec.resolved_target -> str {
-    if self.target == 'auto' {
-        return 'kubernetes';
-    }
-    if self.target in ('kubernetes', 'kubernetes-microservice') {
-        return self.target;
-    }
-    raise ValueError(
-        f"DeploySpec.target must be 'auto', 'kubernetes' or "
-        f"'kubernetes-microservice', got {self.target!r}."
-    );
-}
-
 impl DeploySpec.resolve_entry -> tuple[str, str] {
     if not self.source {
         raise ValueError(

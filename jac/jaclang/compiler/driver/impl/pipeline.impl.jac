@@ -62,17 +62,18 @@ impl flow_passes(request: ProductRequest) -> PassSchedule {
 }
 
 impl analysis_passes(request: ProductRequest) -> PassSchedule {
-    return [
-        RegionInferPass,
-        VariantAgreementPass,
-        TypeCheckPass,
-        StaticAnalysisPass,
-        AccessCheckPass,
-        OwnershipCheckPass,
-        PlacementPass,
-        PortabilityWarnPass,
-        JacLintCheckPass
-    ];
+    passes: PassSchedule = [RegionInferPass, VariantAgreementPass, TypeCheckPass];
+    import from jaclang.compiler.passes.mtir_gen_pass { SemSitePass }
+    passes.append(SemSitePass);
+    return passes
+        + [
+            StaticAnalysisPass,
+            AccessCheckPass,
+            OwnershipCheckPass,
+            PlacementPass,
+            PortabilityWarnPass,
+            JacLintCheckPass
+        ];
 }
 
 impl declaration_passes(request: ProductRequest) -> PassSchedule {

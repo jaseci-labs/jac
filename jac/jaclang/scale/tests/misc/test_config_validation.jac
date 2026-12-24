@@ -124,6 +124,7 @@ glob _LOADER_DERIVED: set[str] = {
          "k8s_metrics_enabled",
          "prometheus_admin_password",
          "metrics_endpoint",
+         "metrics_namespace",
          "monitoring_storage_enabled",
          "monitoring_storage_class",
          "prometheus_storage",
@@ -136,6 +137,12 @@ glob _LOADER_DERIVED: set[str] = {
          "loki_memory_request",
          "tempo_cpu_request",
          "tempo_memory_request",
+         "monitoring_object_store",
+         "monitoring_object_store_bucket",
+         "monitoring_object_store_region",
+         "monitoring_object_store_endpoint_url",
+         "monitoring_object_store_prefix",
+         "monitoring_object_store_secret",
          "service_dependencies"
      },
      _DERIVED_DEFAULT: set[str] = {"app_name"};

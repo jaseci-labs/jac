@@ -3664,6 +3664,9 @@ impl Parser.parse_statement -> CodeBlockStmt | None {
     if self.check(TokenKind.KW_COMPTIME) {
         return self.parse_comptime_stmt();
     }
+    if self.check(TokenKind.KW_SEM) {
+        return self.parse_sem_def();
+    }
     if self.check_any(TokenKind.KW_IMPORT, TokenKind.KW_INCLUDE) {
         return self.parse_import_stmt();
     }
@@ -5533,6 +5536,10 @@ impl Parser.parse_archetype_member -> UniNode | None {
             self._attach_doc(impl_node, doc);
         }
         return impl_node;
+    }
+
+    if self.check(TokenKind.KW_SEM) {
+        return self.parse_sem_def();
     }
 
     if self.check(TokenKind.KW_WITH) {

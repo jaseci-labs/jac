@@ -609,7 +609,6 @@ impl KubernetesTarget._try_self_heal(
 impl KubernetesTarget._wait_for_fleet_rollout(
     bundle: dict[str, any], timeout: int = 1200, require_full: bool = False
 ) -> None {
-    import time;
     import sys;
     import from kubernetes { client }
 
@@ -1620,17 +1619,6 @@ impl KubernetesTarget._revision_entries(strict: bool = False) -> list[dict[str, 
     return revisions;
 }
 
-impl KubernetesTarget._assert_own_app(app_name: str) {
-    mine = str(self.k8s_config.app_name or "");
-    if app_name and mine and str(app_name) != mine {
-        detail = f"configured for '{mine}', asked about '{app_name}'";
-        raise ValueError(
-            "This target cannot report or revert another app's revisions "
-                + f"({detail}). Build a target for that app."
-        );
-    }
-}
-
 impl KubernetesTarget.list_revisions(app_name: str) -> list[dict[str, any]] {
     self._assert_own_app(app_name);
     return releases_from_revisions(self._revision_entries());
@@ -2423,18 +2411,25 @@ impl KubernetesTarget._monitoring_settings_refusal(
     }
     obs_config = self._build_observability_config();
     deployer = MonitoringDeployer(obs_config, self.logger);
-    problems: list[str] = deployer._request_problems();
+    deployer._warn_object_store_unused();
+    problems: list[str] = deployer._request_problems()
+        + deployer._object_store_problems();
     if not obs_config.monitoring_storage_enabled {
         return "; ".join(problems);
     }
     problems += deployer._storage_problems();
     if check_cluster {
-        problem: str = deployer._cluster_storage_problem(
-            app_name, obs_config.namespace, client.CoreV1Api(), client.StorageV1Api()
-        );
-        if problem {
-            problems.append(problem);
-        }
+        core_v1 = client.CoreV1Api();
+        problems += [
+            problem
+            for problem in [
+                deployer._cluster_storage_problem(
+                    app_name, obs_config.namespace, core_v1, client.StorageV1Api()
+                ),
+                deployer._object_store_secret_problem(obs_config.namespace, core_v1)
+            ]
+            if problem
+        ];
     }
     return "; ".join(problems);
 }

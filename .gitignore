@@ -75,7 +75,6 @@ zig-out/
 /reference/
 
 # Agent / IDE working notes (not repo artifacts)
-/AGENTS.md
 PLAN.md
 IMPLEMENTATION.md
 RUNTIME_SPLIT_PROGRESS.md

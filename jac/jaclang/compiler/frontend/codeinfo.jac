@@ -132,6 +132,8 @@ def native_display_text(text: str) -> str;
 
 def native_def_symbol(name: str) -> str;
 
+def native_body_symbol(symbol: str) -> str;
+
 def module_dotted_name(mod_path: str, mod_name: str = "") -> str;
 
 def native_unit_root(directory: str) -> (str | None);

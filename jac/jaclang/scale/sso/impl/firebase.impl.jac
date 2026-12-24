@@ -23,14 +23,6 @@ impl FirebaseSSOProvider.postinit {
     }
 }
 
-impl FirebaseSSOProvider.initiate_auth(state: str | None = None) -> Response {
-    raise RuntimeError(
-        "Firebase Auth does not use OAuth redirect flows. "
-        "Send the Firebase ID token directly to POST /sso/firebase/token "
-        "with a JSON body {\"id_token\": \"<token>\"}."
-    );
-}
-
 impl FirebaseSSOProvider.handle_id_token(id_token: str) -> SSOUserInfo {
     if not id_token {
         raise ValueError("Missing 'id_token'.");
@@ -66,19 +58,4 @@ impl FirebaseSSOProvider.handle_id_token(id_token: str) -> SSOUserInfo {
         display_name=str(display_name) if display_name else None,
         picture=str(picture) if picture else None
     );
-}
-
-impl FirebaseSSOProvider.handle_callback(request: Request) -> SSOUserInfo {
-    body_bytes = request.body;
-    try {
-        body = json.loads(body_bytes);
-    } except ValueError {
-        raise ValueError("Request body must be valid JSON with an 'id_token' field.");
-    }
-
-    id_token_raw = body.get("id_token") if isinstance(body, dict) else None;
-    if not id_token_raw {
-        raise ValueError("Missing 'id_token' in request body.");
-    }
-    return await self.handle_id_token(str(id_token_raw));
 }

@@ -149,7 +149,7 @@ GitHub sign-in asks for the public identity only. The one exception is `[serve.a
 
 ## 6. Adding New SSO Providers
 
-Jac Scale uses an abstract base class `SSOProvider` to enforce a consistent interface. To add a new provider (e.g., Microsoft), follow these steps:
+OAuth providers extend `OAuth2CodeProvider`, which exchanges the authorization code for tokens; `OAuthSession` runs the redirect and callback around it. To add a new provider (e.g., Microsoft), follow these steps:
 
 ### Step 1: Add the Platform to the Enum
 

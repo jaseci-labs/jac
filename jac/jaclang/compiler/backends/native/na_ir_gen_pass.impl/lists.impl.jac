@@ -269,6 +269,11 @@ impl NaIRGenPass._empty_list_dest_spec(nd: uni.ListVal) -> (str | None) {
             }
         }
     }
+    if isinstance(_dp, uni.FuncCall)
+        and any(arg is _child for arg in (_dp.params or []))
+        and self._get_name(_dp.target) in ("bytes", "bytearray") {
+        return "i64";
+    }
     if isinstance(_dp, uni.KWPair) and _dp.value is _child {
         _fc = _dp.parent;
         if isinstance(_fc, uni.FuncCall) {

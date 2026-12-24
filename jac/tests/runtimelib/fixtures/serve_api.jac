@@ -126,7 +126,9 @@ def:pub echo_defaults(
     limit: float = float("inf"),
     grid: dict[tuple[int, int], str] = {(1, 2): "x"},
     pairs: tuple[list[str]] = ([], ),
-    marker: object = _UNSET
+    marker: object = _UNSET,
+    *rest: any,
+    **extra: any
 ) -> dict[str, any] {
     tags.append("seen");
     box.hits += 1;

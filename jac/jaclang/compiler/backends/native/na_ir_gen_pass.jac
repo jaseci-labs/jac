@@ -1139,6 +1139,7 @@ walker NaIRGenPass(CompilerPass) {
         closure_name: str, fn: ir.Function, boxed_sig: str = ""
     ) -> ir.Value;
 
+    def _adapt_closure(val: ir.Value, src_name: str, dst_name: str) -> ir.Value;
     def _fn_identity_struct -> str;
     def _fn_identity_slot(fn: ir.Function) -> (str | None);
     def _fn_value_env(fn: ir.Function) -> (ir.Value | None);
@@ -1364,6 +1365,7 @@ walker NaIRGenPass(CompilerPass) {
         name: str, owner: (uni.Module | None) = None, is_pub: bool = False
     ) -> str;
 
+    def _exports_bare(owner: (uni.Module | None), is_pub: bool) -> bool;
     def _record_export(
         name: str, symbol: str, kind: str, is_pub: bool = False
     ) -> None;
@@ -1814,6 +1816,8 @@ walker NaIRGenPass(CompilerPass) {
         func: ir.Function, local_type: ir.FunctionType
     ) -> ir.Function;
 
+    def _carries_jac_str(fnty: ir.FunctionType) -> bool;
+    def _emit_c_string_entry(body: ir.Function, c_name: str) -> None;
     def _apply_ownership_param_attrs(
         func: ir.Function, params: list[uni.ParamVar], base: int
     ) -> None;
@@ -3602,7 +3606,8 @@ walker NaIRGenPass(CompilerPass) {
         right: ir.Value,
         is_float: bool,
         unsigned: bool = False,
-        key_ret: (TypeBase | None) = None
+        key_ret: (TypeBase | None) = None,
+        tuple_elems: (list[TypeBase] | None) = None
     ) -> (ir.Value | None);
 
     def _int_lt_gt_pair(
@@ -3676,6 +3681,11 @@ walker NaIRGenPass(CompilerPass) {
         left_node: uni.UniNode, right_node: uni.UniNode
     ) -> (TypeBase | None);
 
+    def _tuple_shared_elem_types(
+        left_node: uni.UniNode, right_node: uni.UniNode
+    ) -> (list[TypeBase] | None);
+
+    def _tuple_cmp_shape(ty: ir.Type) -> str;
     def _restore_erased_cmp_operands(
         left: ir.Value, right: ir.Value, ty: (TypeBase | None)
     ) -> tuple[ir.Value, ir.Value];

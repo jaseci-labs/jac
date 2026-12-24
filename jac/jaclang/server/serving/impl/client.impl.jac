@@ -137,11 +137,36 @@ impl _take_idle(origin: tuple[str, str, int]) -> (_PooledConn | None) {
 
 impl _release(conn: _PooledConn) {
     conn.idle_since = time.monotonic();
+    _sweep_idle(conn.idle_since);
     bucket = _idle_pool().setdefault(conn.origin, []);
     if _usable(conn, conn.idle_since) and len(bucket) < MAX_IDLE_PER_ORIGIN {
         bucket.append(conn);
     } else {
         conn.writer.close();
+    }
+}
+
+impl _sweep_idle(now: float) {
+    loop: any = asyncio.get_running_loop();
+    if now - getattr(loop, '_jac_idle_swept', 0.0) < IDLE_TIMEOUT {
+        return;
+    }
+    loop._jac_idle_swept = now;
+    pool = _idle_pool();
+    for origin in list(pool) {
+        kept: list[_PooledConn] = [];
+        for conn in pool[origin] {
+            if _usable(conn, now) {
+                kept.append(conn);
+            } else {
+                conn.writer.close();
+            }
+        }
+        if kept {
+            pool[origin] = kept;
+        } else {
+            pool.pop(origin);
+        }
     }
 }
 
@@ -228,6 +253,26 @@ impl _read_response_head(reader: any, timeout: float) -> tuple[str, int, str, He
     }
 }
 
+impl _exchange(
+    conn: _PooledConn, payload: bytes, timeout: float
+) -> tuple[str, int, str, Headers] {
+    try {
+        conn.writer.write(payload);
+        await conn.writer.drain();
+        return await _read_response_head(conn.reader, timeout);
+    } except ClientRequestSent {
+        try {
+            conn.writer.close();
+        } except Exception {}
+        raise;
+    } except (ConnectionError, OSError, asyncio.IncompleteReadError) as e {
+        try {
+            conn.writer.close();
+        } except Exception {}
+        raise ClientRequestSent(detail=f"connection lost during or after send: {e!r}");
+    }
+}
+
 impl arequest(
     method: str,
     url: str,
@@ -271,7 +316,6 @@ impl arequest(
     origin = (scheme, host, port);
     idle = _take_idle(origin) if keep_alive else None;
     conn: _PooledConn = idle if idle is not None else await _connect(origin, timeout);
-    (reader, writer) = (conn.reader, conn.writer);
     lines = [f"{method.upper()} {path} HTTP/1.1"];
     if 'host' not in seen {
         default_port = 443 if scheme == 'https' else 80;
@@ -287,22 +331,25 @@ impl arequest(
     }
     blob = ('\r\n'.join(lines) + '\r\n\r\n').encode('latin-1');
     try {
-        writer.write(blob + body);
-        await writer.drain();
-        (version, status, reason, resp_headers) = await _read_response_head(
-            reader, timeout
+        (version, status, reason, resp_headers) = await _exchange(
+            conn, blob + body, timeout
         );
-    } except ClientRequestSent {
+    } except ClientRequestSent as e {
+        if idle is None
+            or isinstance(e, ClientReadTimeout)
+            or method.upper() not in _SAFE_METHODS {
+            raise;
+        }
         try {
-            writer.close();
-        } except Exception {}
-        raise;
-    } except (ConnectionError, OSError, asyncio.IncompleteReadError) as e {
-        try {
-            writer.close();
-        } except Exception {}
-        raise ClientRequestSent(detail=f"connection lost during or after send: {e!r}");
+            conn = await _connect(origin, timeout);
+        } except ClientRequestNotSent as reconnect {
+            raise e from reconnect;
+        }
+        (version, status, reason, resp_headers) = await _exchange(
+            conn, blob + body, timeout
+        );
     }
+    (reader, writer) = (conn.reader, conn.writer);
     transfer = (resp_headers.get('Transfer-Encoding') or '').lower();
     chunked = 'chunked' in transfer;
     closing = any('close' in v.lower() for v in resp_headers.getlist('Connection'));

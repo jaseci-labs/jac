@@ -63,9 +63,7 @@ impl PgIdentityStorage.postinit -> None {
 }
 
 impl PgIdentityStorage.ensure_indexes -> None {
-    for stmt in _PG_IDENTITY_SCHEMA {
-        self.store.rows(stmt, {});
-    }
+    self.store.apply_ddl(_PG_IDENTITY_SCHEMA);
 }
 
 impl PgIdentityStorage._store_user(user_doc: dict[str, any]) -> None {

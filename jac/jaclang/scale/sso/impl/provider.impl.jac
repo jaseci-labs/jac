@@ -61,25 +61,6 @@ impl OAuth2CodeProvider.fetch_user(
     raise NotImplementedError();
 }
 
-impl OAuth2CodeProvider.initiate_auth(state: str | None = None) -> Response {
-    params: dict[str, str] = {
-        'client_id': self.client_id,
-        'redirect_uri': self.redirect_uri,
-        'response_type': 'code'
-    };
-    scope_value = self.scope();
-    if scope_value {
-        params['scope'] = scope_value;
-    }
-    if state {
-        params['state'] = state;
-    }
-    params.update(self.extra_authorize_params());
-    return RedirectResponse(
-        url=f"{self.authorize_url()}?{urlencode(params)}", status_code=303
-    );
-}
-
 impl OAuth2CodeProvider._exchange_code(
     code: str, code_verifier: str = ''
 ) -> dict[str, any] {
@@ -159,20 +140,4 @@ impl OAuth2CodeProvider._callback_param(request: Request, name: str) -> (str | N
     }
     values = request.form_fields.get(name, []);
     return values[0] if values else None;
-}
-
-impl OAuth2CodeProvider.handle_callback(request: Request) -> SSOUserInfo {
-    error = self._callback_param(request, 'error');
-    if error {
-        raise RuntimeError(f"{self._label()} returned error: {error}");
-    }
-    code = self._callback_param(request, 'code');
-    if not code {
-        raise RuntimeError(
-            f"{self._label()} callback is missing the authorization code"
-        );
-    }
-    payload = await self._exchange_code(code);
-    access_token = str(payload.get('access_token') or '');
-    return await self.fetch_user(access_token, payload);
 }

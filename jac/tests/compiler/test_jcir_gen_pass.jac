@@ -338,6 +338,9 @@ def stmts(n: int) -> list[int] {
     for j in range(2) {
         out.append(j * 10);
     }
+    if n < 0 {
+        sem stmts = "A block holding only a sem still lowers";
+    }
     for k = 0 while k < 2 with k += 1 {
         out.append(k + 100);
     }

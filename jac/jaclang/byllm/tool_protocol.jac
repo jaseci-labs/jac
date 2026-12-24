@@ -1,7 +1,6 @@
 import json;
 import re;
 import uuid;
-import from types { SimpleNamespace }
 
 glob _TOOL_PROTOCOL_HEADER = "# Calling tools";
 
@@ -54,6 +53,9 @@ def _extract_paren_call(content: str, tool_names: list[str]) -> dict[str, any] |
 def _extract_first_tool_call(
     content: str, tool_names: list[str]
 ) -> dict[str, any] | None;
+
+
+def _strip_special_tokens(text: str) -> str;
 
 
 def coerce_message_dict(message: object) -> dict[str, any];
