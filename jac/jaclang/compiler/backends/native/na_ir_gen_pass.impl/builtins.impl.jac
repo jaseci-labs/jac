@@ -169,7 +169,9 @@ impl NaIRGenPass._emit_print(nd: uni.FuncCall) -> (ir.Value | None) {
             fmt_parts.append("%s");
             args.append(self._emit_float_repr(val));
         } elif isinstance(val.type, ir.PointerType) {
-            obj_s = self._emit_obj_str(val);
+            obj_s = self._mark_owned(self._emit_bytes_repr(val))
+                if self._is_bytes_value(val)
+                else self._emit_obj_str(val);
             if obj_s is None {
                 obj_s = self._emit_container_repr(val, self._type_key_of(param));
             }
