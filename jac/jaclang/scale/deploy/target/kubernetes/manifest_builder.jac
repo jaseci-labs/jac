@@ -4,6 +4,7 @@ import from enum { StrEnum }
 
 
 glob CONFIG_REVISION_ANNOTATION: str = "jac-scale.config-revision",
+     GATEWAY_RELEASE_ANNOTATION: str = "jac-scale.gateway-release",
      _EXIT_CUSHION_S: int = 5,
      _CLIENT_BUILD_ATTEMPTS: int = 3,
      _CLIENT_BUILD_RETRY_PAUSE_S: int = 3,
@@ -84,6 +85,7 @@ obj ManifestBuilder {
         logger: any = None,
         project_dir: str = "",
         _bundle_object_key: str = "",
+        _gateway_object_key: str = "",
         _toolchain_object_key: str = "",
         _pod_binary_sha256: str = "",
         fleet: (FleetSpec | None) = None,
@@ -103,7 +105,7 @@ obj ManifestBuilder {
     def _project_config -> any;
     def _derive_fleet(app_config: AppConfig) -> FleetSpec;
     def _fleet(app_config: AppConfig) -> FleetSpec;
-    def _injector_object_key -> str;
+    def _injector_object_key(svc_name: str) -> str;
     def _prepare_injector(app_config: AppConfig) -> BinaryInjector;
     def _injector_from_build(
         app_config: AppConfig, pod_arch: (str | None) = None

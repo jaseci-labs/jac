@@ -1,6 +1,9 @@
+import io;
 import os;
 import json;
 import base64;
+import hashlib;
+import tarfile;
 import unittest.mock as mock;
 import from pathlib { Path }
 import from kubernetes.client.exceptions { ApiException }
@@ -537,6 +540,156 @@ test "the injector seals against the config the deploy emits pods for" {
         assert injector._fleet.routes() == {"svc": "/svc"};
         assert injector._fleet.root_app == "main";
     }
+}
+
+
+def _jab(files: dict[str, bytes], links: dict[str, str]) -> bytes {
+    buf = io.BytesIO();
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar {
+        for (name, data) in files.items() {
+            info = tarfile.TarInfo(name=name);
+            info.size = len(data);
+            tar.addfile(info, io.BytesIO(data));
+        }
+        for (name, target) in links.items() {
+            info = tarfile.TarInfo(name=name);
+            info.type = tarfile.SYMTYPE;
+            info.linkname = target;
+            tar.addfile(info);
+        }
+    }
+    return buf.getvalue();
+}
+
+
+def _deploy(project: str, state: dict[str, any]) -> tuple[str, dict[str, any]] {
+    shipped = [sorted(state["files"].items()), sorted(state["links"].items())];
+    digest = hashlib.sha256(repr(shipped).encode("utf-8")).hexdigest();
+    raw = _jab(state["files"], state["links"]);
+    injector = BinaryInjector(storage_class="standard");
+    injector._object_key = f"bundles/jac-shop/{digest}.jab";
+    injector._toolchain_object_key = "toolchain/jac-shop/bbb.tar.gz";
+    injector._bundle_bytes = b"" if state["legacy"] else raw;
+    builder = ManifestBuilder(
+        k8s_config=KubernetesConfig(app_name="jac-shop", namespace="ns"),
+        project_dir=project,
+        fleet=fleet_of({"svc": "/svc"}, root_app="main"),
+        dry_run=True,
+        injector=injector,
+        gateway_config={"memory_limit": state["memory"]}
+    );
+    builder.deploy_context = type(builder.deploy_context)(
+        env_list=[{"name": "MODE", "value": state["env"]}]
+    );
+    app_cfg = AppConfig(code_folder=project, app_name="jac-shop");
+    return (digest, builder.generate_manifests(app_cfg, "img")["deployments"]);
+}
+
+
+obj _ReplicaSets {
+    has history: dict[str, list[any]];
+
+    def list_namespaced_deployment(namespace: str, **kwargs: any) -> any {
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(metadata=SimpleNamespace(name=n))
+                for n in self.history.keys()
+            ]
+        );
+    }
+
+    def list_namespaced_replica_set(namespace: str, **kwargs: any) -> any {
+        items: list[any] = [];
+        for (name, templates) in self.history.items() {
+            for (index, template) in enumerate(templates) {
+                rev = str(index + 1);
+                items.append(
+                    SimpleNamespace(
+                        metadata=SimpleNamespace(
+                            name=f"{name}-{rev}",
+                            annotations={"deployment.kubernetes.io/revision": rev},
+                            owner_references=[SimpleNamespace(name=name)],
+                            creation_timestamp=None
+                        ),
+                        spec=SimpleNamespace(replicas=1, template=template)
+                    )
+                );
+            }
+        }
+        return SimpleNamespace(items=items);
+    }
+}
+
+
+test "a redeploy rolls the gateway only for its inputs and each release keeps its own" {
+    import tempfile;
+    files = [
+        "main.jac",
+        "_precompiled/MANIFEST.json",
+        ".jac/serve_manifest.json",
+        "jac.toml",
+        ".jac/client/dist/index.html",
+        "public/install.py",
+        "_vendor/dep.whl"
+    ];
+    state: dict[str, any] = {
+        "files": {name: b"v1" for name in files},
+        "links": {"public/now.svg": "logo.svg"},
+        "legacy": True,
+        "env": "a",
+        "memory": "8Gi"
+    };
+    history: dict[str, list[any]] = {};
+    expected: dict[str, dict[str, int]] = {};
+    with tempfile.TemporaryDirectory() as tmp {
+        project = _routed_project(tmp, ["svc.jac", "main.jac"]);
+        for (change, gateway_rolls, app_rolls) in [
+            ({}, True, True),
+            ({"legacy": False}, True, True),
+            ({"main.jac": b"v2"}, False, True),
+            ({"_precompiled/MANIFEST.json": b"v2"}, False, True),
+            ({".jac/serve_manifest.json": b"v2"}, False, True),
+            ({"jac.toml": b"v2"}, True, True),
+            ({".jac/client/dist/index.html": b"v2"}, True, True),
+            ({"public/install.py": b"v2"}, True, True),
+            ({"_vendor/dep.whl": b"v2"}, True, True),
+            ({"links": {"public/now.svg": "install.py"}}, True, True),
+            ({"main.jac": b"v3", "env": "b"}, True, True),
+            ({"memory": "9Gi"}, True, False)
+        ] {
+            for (key, value) in change.items() {
+                if key in state {
+                    state[key] = value;
+                } else {
+                    state["files"][key] = value;
+                }
+            }
+            (digest, deployments) = _deploy(project, state);
+            rolled: dict[str, bool] = {};
+            for (svc, dep) in deployments.items() {
+                template = dep["spec"]["template"];
+                revisions = history.setdefault(dep["metadata"]["name"], []);
+                rolled[svc] = not revisions or revisions[-1] != template;
+                if rolled[svc] {
+                    revisions.append(template);
+                }
+            }
+            assert rolled.pop(GATEWAY_NAME) == gateway_rolls , f"{change}: gateway rolled";
+            assert set(rolled.values()) == {app_rolls} , f"{change}: app pods rolled {rolled}";
+            expected[digest] = {name: len(revs) for (name, revs) in history.items()};
+        }
+    }
+    target = KubernetesTarget(
+        config=KubernetesConfig(app_name="jac-shop", namespace="ns")
+    );
+    with mock.patch.object(target, "_load_cluster_config") {
+        with mock.patch(
+            "kubernetes.client.AppsV1Api", return_value=_ReplicaSets(history=history)
+        ) {
+            releases = target.list_revisions("jac-shop");
+        }
+    }
+    assert {r["bundle_digest"]: r["deployments"] for r in releases} == expected , "each release rolls back to the revisions live after its last deploy";
 }
 
 
