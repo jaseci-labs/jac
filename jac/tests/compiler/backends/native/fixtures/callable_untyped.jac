@@ -22,10 +22,13 @@ def via_bare(f: Callable, x: int) -> int {
     return f(x);
 }
 
-def via_default(x: int, f: type = lambda (v: int) -> int {
-    y = v * 2;
-    return y + 1;
-}) -> int {
+def via_default(
+    x: int,
+    f: type = lambda (v: int) -> int {
+        y = v * 2;
+        return y + 1;
+    }
+) -> int {
     return f(x);
 }
 
@@ -90,7 +93,12 @@ def bad_arity -> int {
     return fails;
 }
 
-def nested_default(x: int, f: type = lambda (v: int, g: type = lambda (w: int) -> int { w + 100 }) -> int { g(v) }) -> int {
+def nested_default(
+    x: int,
+    f: type = lambda (v: int, g: type = lambda (w: int) -> int { w + 100 }) -> int { g(
+        v
+    ) }
+) -> int {
     return f(x);
 }
 
@@ -126,6 +134,31 @@ def outcome(f: any, args: list[int]) -> str {
     }
 }
 
+def count_arg(f: any) -> int {
+    return 1;
+}
+
+obj Holder {
+    has f: any = None;
+
+    def clear -> int {
+        self.f = None;
+        return 5;
+    }
+}
+
+def fn_args_and_cleared_target(cb: any) -> int {
+    n = 0;
+    for i in range(20) {
+        n += cb(add);
+        n += cb(lambda (v: int) -> int { v + 2 });
+        h = Holder();
+        h.f = adder(i);
+        n += h.f(h.clear());
+    }
+    return n;
+}
+
 def main {
     total = 0;
     for i in range(20) {
@@ -134,13 +167,31 @@ def main {
         total += len(t.key);
     }
     u: Thing = make_typed(Thing, "u", 5);
-    print(total, via_bare(lambda (v: int) -> int { v - 1 }, 5), via_ellipsis(lambda (v: int) -> int { v + 10 }, 1));
+    print(
+        total,
+        via_bare(lambda (v: int) -> int { v - 1 }, 5),
+        via_ellipsis(lambda (v: int) -> int { v + 10 }, 1)
+    );
     print(Formatter().apply("hi"), u.key, u.n);
     inc: any = lambda (v: int) -> int { v + 1 };
-    print(outcome(inc, [1]), outcome(inc, [1, 2]), outcome(None, [1]), outcome(5, [1]), outcome("Thing", [1]));
+    print(
+        outcome(inc, [1]),
+        outcome(inc, [1, 2]),
+        outcome(None, [1]),
+        outcome(5, [1]),
+        outcome("Thing", [1])
+    );
     seen: list[int] = [];
-    print(via_bare(add, 4), via_bare(grow, 1), call_int(1), call_none_arg(seen), seen, bad_arity());
+    print(
+        via_bare(add, 4),
+        via_bare(grow, 1),
+        call_int(1),
+        call_none_arg(seen),
+        seen,
+        bad_arity()
+    );
     print(nested_default(1), raising_default());
+    print(fn_args_and_cleared_target(count_arg));
 }
 
 with entry {

@@ -4792,6 +4792,11 @@ impl NaIRGenPass._codegen_boxed_call(
     i64 = ir.IntType(64);
     jv = self.jacval_type;
     held: list[str] = [];
+    if not self._is_owned(callee)
+        and self._elem_kind(callee.type) in ("rc_ptr", "str", "jacval") {
+        self._emit_take_ref(callee, op="bcall_target");
+        self._mark_owned(callee);
+    }
     target_held = self._hold_owned_temp(callee, "bcall.target");
     if target_held is not None {
         held.append(target_held);
@@ -4863,9 +4868,14 @@ impl NaIRGenPass._codegen_boxed_call(
         );
     }
     arr = self._entry_alloca(ir.ArrayType(jv, max(len(args), 1)), "bcall.args");
+    fresh: list[ir.Value] = [];
     for (i, a) in enumerate(args) {
+        boxed = self._box_to_jacval(a);
+        if boxed is not a and self._is_owned(boxed) and not self._is_owned(a) {
+            fresh.append(boxed);
+        }
         b.store(
-            self._box_to_jacval(a),
+            boxed,
             b.gep(arr, [ir.Constant(i32, 0), ir.Constant(i32, i)], name=f"bcall.a{i}")
         );
     }
@@ -4883,6 +4893,7 @@ impl NaIRGenPass._codegen_boxed_call(
         self._drop_held_temp(h);
     }
     self._release_owned_args(unheld, op="bcall_arg");
+    self._release_owned_args(fresh, op="bcall_box");
     if target_held is None and self._is_owned(callee) {
         self._release_owned_args([callee], op="bcall_target");
     }
