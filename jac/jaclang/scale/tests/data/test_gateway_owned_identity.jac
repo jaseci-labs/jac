@@ -18,7 +18,7 @@ import requests;
 import from datetime { UTC, datetime, timedelta }
 import from pathlib { Path }
 import from shutil { rmtree }
-import from tempfile { mkdtemp }
+import from tempfile { TemporaryFile, mkdtemp }
 
 glob _SV_ENV: str = "JAC_SV_NAME",
      _FLEET_DIR: Path = Path(__file__).parent.parent
@@ -259,36 +259,41 @@ def _start_fleet -> tuple[subprocess.Popen, str] {
     # relaxes the password floor; the fleet gets it the way start_server does.
     proc_env = dict(os.environ);
     apply_fixture_policy(proc_env);
-    proc = subprocess.Popen(
-        [jac_executable(), "run", "--fleet", "--port", str(port), "main"],
-        cwd=str(_FLEET_DIR),
-        env=proc_env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True
-    );
-    base = f"http://127.0.0.1:{port}";
-    deadline = time.monotonic() + 600.0;
-    while time.monotonic() < deadline {
-        if proc.poll() is not None {
-            (out, _) = proc.communicate();
-            raise RuntimeError(f"fleet exited before serving:\n{out}");
-        }
-        try {
-            # 401 means the call reached `orders` and its auth check ran.
-            if requests.post(f"{base}/orders/function/whoami", timeout=2).status_code
-                == 401 {
-                return (proc, base);
+    # A file, not a pipe: nothing reads the output while this polls, and a full
+    # pipe blocks the gateway.
+    with TemporaryFile("w+", errors="replace") as log {
+        proc = subprocess.Popen(
+            [jac_executable(), "run", "--fleet", "--port", str(port), "main"],
+            cwd=str(_FLEET_DIR),
+            env=proc_env,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True
+        );
+        base = f"http://127.0.0.1:{port}";
+        deadline = time.monotonic() + 600.0;
+        while time.monotonic() < deadline {
+            if proc.poll() is not None {
+                log.seek(0);
+                raise RuntimeError(f"fleet exited before serving:\n{log.read()}");
             }
-        } except Exception {}
-        time.sleep(1);
+            try {
+                # 401 means the call reached `orders` and its auth check ran.
+                if requests.post(
+                    f"{base}/orders/function/whoami", timeout=2
+                ).status_code
+                    == 401 {
+                    return (proc, base);
+                }
+            } except Exception {}
+            time.sleep(1);
+        }
+        stop_server(proc);
+        log.seek(0);
+        raise RuntimeError(
+            f"fleet never served /orders within 600s; last output:\n{log.read()[-4000:]}"
+        );
     }
-    stop_server(proc);
-    (out, _) = proc.communicate();
-    raise RuntimeError(
-        f"fleet never served /orders within 600s; last output:\n{str(out)[-4000:]}"
-    );
 }
 
 
