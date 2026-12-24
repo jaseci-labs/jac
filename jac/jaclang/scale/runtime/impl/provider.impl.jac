@@ -48,7 +48,6 @@ impl JacScaleRuntime.store(
 }
 
 impl JacScaleRuntime.get_sv_service_routes -> dict[str, any] {
-    import os;
     if "KUBERNETES_SERVICE_HOST" not in os.environ {
         return {};
     }
@@ -79,7 +78,6 @@ impl JacScaleRuntime.get_sv_service_routes -> dict[str, any] {
 }
 
 impl JacScaleRuntime.get_sv_registry -> dict[str, str] {
-    import os;
     import from jaclang.server { sv_client }
 
     if "KUBERNETES_SERVICE_HOST" not in os.environ {

@@ -567,7 +567,14 @@ impl TypeEvaluator._validate_call_type(
                             and isinstance(arg.value, Bool) {
                             is_contravariant = arg.value.lit_value;
                         } elif arg.key.value == "bound" {
-                            bound_type = self.get_type_of_expression(arg.value);
+                            if isinstance(arg.value, (String, MultiString)) {
+                                bound_type = self._try_resolve_forward_ref(arg.value);
+                                if bound_type is None {
+                                    bound_type = UnknownType();
+                                }
+                            } else {
+                                bound_type = self.get_type_of_expression(arg.value);
+                            }
                             if isinstance(bound_type, ClassType)
                                 and bound_type.is_instantiable() {
                                 bound_type = bound_type.clone_as_instance();
@@ -577,7 +584,14 @@ impl TypeEvaluator._validate_call_type(
                     continue;
                 }
 
-                constraint_type = self.get_type_of_expression(arg);
+                if isinstance(arg, (String, MultiString)) {
+                    constraint_type = self._try_resolve_forward_ref(arg);
+                    if constraint_type is None {
+                        constraint_type = UnknownType();
+                    }
+                } else {
+                    constraint_type = self.get_type_of_expression(arg);
+                }
                 if isinstance(constraint_type, ClassType)
                     and constraint_type.is_instantiable() {
                     constraint_type = constraint_type.clone_as_instance();

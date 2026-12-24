@@ -11,6 +11,8 @@ glob SYSTEM_PERSONA = """\
 
 def _media_entries(value: any, semstr: str) -> list[any];
 
+def _with_type_sems(semstr: str, type_info: any) -> str;
+
 
 impl MTRuntime.factory(mtir: MTIR) -> MTRuntime {
     caller = mtir.caller;
@@ -56,24 +58,25 @@ impl MTRuntime.factory(mtir: MTIR) -> MTRuntime {
     media_inputs: list[any] = [];
     if fn_info is not None and fn_info.params is not None {
         params = [param for param in fn_info.params];
+        params_by_name = {param.name: param for param in params};
         for (key, value) in args.items() {
-            idx = list(args.keys()).index(key);
-            media = _media_entries(value, params[idx].semstr or "");
+            param = params_by_name.get(key)
+                if isinstance(key, str)
+                else (params[key] if key < len(params) else None);
+            param_sem = _with_type_sems(param.semstr or "", param.type_info)
+                if param is not None
+                else "";
+            media = _media_entries(value, param_sem);
             if media {
                 media_inputs.extend(media);
                 continue;
             }
-
             if isinstance(key, str) {
-                inputs_detail.append(f"{key} = {(value, params[idx].semstr or "")}");
+                inputs_detail.append(f"{key} = {(value, param_sem)}");
+            } elif param is not None {
+                inputs_detail.append(f"{param.name} = {(value, param_sem)}");
             } else {
-                if key < len(params) {
-                    inputs_detail.append(
-                        f"{params[key].name} = {(value, params[idx].semstr or "")}"
-                    );
-                } else {
-                    inputs_detail.append(f"arg = {(value, params[idx].semstr or "")}");
-                }
+                inputs_detail.append(f"arg = {(value, param_sem)}");
             }
         }
     } else {
@@ -117,7 +120,7 @@ impl MTRuntime.factory(mtir: MTIR) -> MTRuntime {
         parent_info = fn_info.parent_class if isinstance(fn_info, MethodInfo) else None;
         if has_mtir {
             inputs_detail.insert(
-                0, f"self = {(bound_self, parent_info.semstr if parent_info else '')}"
+                0, f"self = {(bound_self, _with_type_sems('', parent_info))}"
             );
         } else {
             inputs_detail.insert(0, f"self = {bound_self}");
@@ -185,7 +188,14 @@ impl MTRuntime.factory(mtir: MTIR) -> MTRuntime {
     user_msg = Message(
         role=MessageRole.USER,
         content=[
-            Text(Tool.get_func_description(caller) + "\n\n" + "\n".join(inputs_detail)),
+            Text(
+                (
+                    (fn_info.semstr if fn_info else None)
+                    or Tool.get_func_description(caller)
+                )
+                    + "\n\n"
+                    + "\n".join(inputs_detail)
+            ),
             *media_inputs,
 
         ],
@@ -504,4 +514,21 @@ impl _results_after(msgs: list[any], start: int) -> set[str] {
 impl _media_entries(value: any, semstr: str) -> list[any] {
     media = as_media_list(value);
     return [] if media is None else [(media[0], semstr), *media[1:]];
+}
+
+impl _with_type_sems(semstr: str, type_info: any) -> str {
+    if not isinstance(type_info, ClassInfo) {
+        return semstr;
+    }
+    notes = [semstr, type_info.semstr or ""];
+    notes.extend(
+        f"{f.name}: {f.semstr}"
+        for f in type_info.fields
+        if f.semstr
+    );
+    return "; ".join(
+        note
+        for note in notes
+        if note
+    );
 }

@@ -48,7 +48,7 @@ import from jaclang.byllm.parallel {
 }
 import from jaclang.byllm.types { Message, MessageRole, Tool, MockToolCall }
 import from jaclang.byllm.llm { BaseLLM }
-import from jaclang.byllm.lib { Model }
+import from jaclang.byllm.lib { Model, current_tool_call_id }
 import from jaclang.byllm.config_loader { reset_byllm_config, get_byllm_config }
 import from support { mk_run }
 
@@ -761,42 +761,54 @@ glob _PROBE_VAR: contextvars.ContextVar = contextvars.ContextVar(
 
 
 def _ctx_probe -> str {
-    return _PROBE_VAR.get();
+    return f"{_PROBE_VAR.get()}|{current_tool_call_id()}";
+}
+
+
+async def _ctx_probe_async -> str {
+    return _ctx_probe();
+}
+
+
+def _ctx_probe_nested -> str {
+    list(dispatch_batch([_probe_call(_ctx_probe, "inner")]));
+    return _ctx_probe();
+}
+
+
+def _probe_call(func: any, call_id: str, timeout: float | None = None) -> any {
+    tc = MockToolCall(tool=func, args={}, call_id=call_id).to_tool_call();
+    tool: any = tc.tool;
+    tool.timeout_sec = timeout;
+    return tc;
 }
 
 
 test "tools observe the caller's contextvars on every dispatch path" {
-    # Three paths reach a tool: inline (1 call), the worker pool (2+ calls) and
-    # the _call_sync timeout thread. Only the first inherits context for free.
+    # Paths that reach a tool: inline (1 call), the worker pool (2+ calls), the
+    # _call_sync timeout thread and asyncio.run for async tools. Only inline
+    # inherits context for free; each tool must also see its own call id, and a
+    # nested dispatch must hand the outer id back.
+    cases: list[tuple[str, list[tuple[any, str, float | None]]]] = [
+        ("inline", [(_ctx_probe, "c1", None)]),
+        ("inline async", [(_ctx_probe_async, "c1", None)]),
+        ("pool", [(_ctx_probe, "c1", None), (_ctx_probe_async, "c2", None)]),
+        ("timeout thread", [(_ctx_probe, "c1", 5.0)]),
+        ("nested dispatch", [(_ctx_probe_nested, "outer", None)])
+    ];
     token = _PROBE_VAR.set("caller-value");
     try {
-        inline = list(
-            dispatch_batch([MockToolCall(tool=_ctx_probe, args={}).to_tool_call()])
-        );
-        assert "caller-value" in inline[0][1].content;
-
-        pooled = list(
-            dispatch_batch(
-                [
-                    MockToolCall(tool=_ctx_probe, args={}).to_tool_call(),
-                    MockToolCall(tool=_ctx_probe, args={}).to_tool_call()
-                ]
-            )
-        );
-        assert len(pooled) == 2;
-        for r in pooled {
-            assert "caller-value" in r[1].content , f"pool lost context: {r[
-                1
-            ].content}";
+        failures: list[str] = [];
+        for (label, calls) in cases {
+            batch = [_probe_call(f, cid, t) for (f, cid, t) in calls];
+            got = {r[0].call_id: r[1].content for r in dispatch_batch(batch)};
+            expected = {cid: f"caller-value|{cid}" for (_, cid, _) in calls};
+            if got != expected {
+                failures.append(f"{label}: got {got}, expected {expected}");
+            }
         }
-
-        timed = MockToolCall(tool=_ctx_probe, args={}).to_tool_call();
-        _timed_tool: any = timed.tool;
-        _timed_tool.timeout_sec = 5.0;
-        result = list(dispatch_batch([timed]));
-        assert "caller-value" in result[0][1].content , (
-            f"timeout thread lost context: {result[0][1].content}"
-        );
+        assert not failures , "\n".join(failures);
+        assert current_tool_call_id() == "";
     } finally {
         _PROBE_VAR.reset(token);
     }
@@ -809,7 +821,7 @@ test "concurrent callers do not observe each other's context" {
     # caller's.
     def _ctx_setter -> str {
         _PROBE_VAR.set("mutated-by-tool");
-        return _PROBE_VAR.get();
+        return _ctx_probe();
     }
     def _one_caller(tag: str) -> list[any] {
         token = _PROBE_VAR.set(tag);
@@ -832,7 +844,7 @@ test "concurrent callers do not observe each other's context" {
         futures = [pool.submit(_one_caller, f"tenant-{n}") for n in range(4)];
         for (n, fut) in enumerate(futures) {
             seen = fut.result();
-            allowed = {f"tenant-{n}", "mutated-by-tool"};
+            allowed = {f"tenant-{n}|", "mutated-by-tool|"};
             for content in seen {
                 assert content in allowed , f"tenant-{n} saw foreign context: {content}";
             }

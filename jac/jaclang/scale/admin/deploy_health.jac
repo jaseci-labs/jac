@@ -1,6 +1,3 @@
-obj JacAPIServerDeployHealth {
-    has server: (EndpointHost | None) = None;
-
-    def require_admin_json(Authorization: str | None) -> (JSONResponse | None) abst;
+obj JacAPIServerDeployHealth(JacAPIServerAdminEndpoint) {
     def register_deploy_health_endpoints -> None;
 }

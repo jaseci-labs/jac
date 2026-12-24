@@ -16,6 +16,12 @@ impl ModuleAnalysis.parse {
         self.module = existing;
         return;
     }
+    observed: (tuple[tuple[str, int, int, int], ...] | None) = None;
+    if self.source is None {
+        try {
+            observed = self.program.hub.signature(os.path.realpath(self.path));
+        } except OSError {}
+    }
     keep_str = self.source
         if self.source is not None
         else active_host().read_source(self.path);
@@ -23,6 +29,9 @@ impl ModuleAnalysis.parse {
     self.module = self.program.parse_source(
         keep_str, self.path, cancel_token=self.options.cancel_token
     );
+    if observed is not None {
+        self.program.hub.stamp(os.path.realpath(self.path), observed);
+    }
     self.parse_failed = len(self.program.errors_had) > errors_before;
     self.program.ingest_comptime_producers(self.module, self.path);
 }
@@ -46,10 +55,6 @@ impl ModuleAnalysis.ready(product: CompilationProduct) -> bool {
 impl ModuleAnalysis.has_full_ir -> bool {
     return not self.options.symtab_ir_only
         and self.program.analysis.provides(self.module, AnalysisFact.CFG_SUCC);
-}
-
-impl cancelled(options: CompileOptions) -> bool {
-    return options.cancel_token is not None and options.cancel_token.is_set();
 }
 
 impl always(task: ModuleAnalysis) -> bool {
@@ -114,7 +119,7 @@ impl run_analysis(task: ModuleAnalysis) {
         and not _is_decl_stub
         and not _annex_of_base
         and (candidate or _client or not _unasked);
-    task.placement_only = _analyze and _unasked and not task.native and not _client;
+    placement_only = _analyze and _unasked and not task.native and not _client;
     errors_mark = len(program.errors_had);
     blocked_before = task.blocked;
     if _analyze
@@ -122,10 +127,10 @@ impl run_analysis(task: ModuleAnalysis) {
         and not task.require(CompilationProduct.ANALYSIS) {
         task.blocked = True;
     }
-    if task.placement_only
+    if placement_only
         and not blocked_before
         and len(program.errors_had) > errors_mark
-        and not cancelled(task.options) {
+        and not cancelled(task.options.cancel_token) {
         import from jaclang.compiler.placement.placement_facts { settle_server }
         del program.errors_had[errors_mark:];
         settle_server(module);
@@ -161,7 +166,7 @@ impl run_boundaries(task: ModuleAnalysis) {
 impl run_plan(task: ModuleAnalysis, steps: tuple[PlanStep, ...]) {
     times = task.program.analysis.phase_time;
     for step in steps {
-        if cancelled(task.options) {
+        if cancelled(task.options.cancel_token) {
             break;
         }
         started = time.perf_counter();

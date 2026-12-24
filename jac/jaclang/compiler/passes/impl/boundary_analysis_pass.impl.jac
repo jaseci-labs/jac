@@ -562,8 +562,25 @@ impl BoundaryAnalysisPass._register_client_bridged_import(nd: Import) -> None {
             }
             continue;
         }
+        prior = manifest.bindings.get(local_name);
+        key = local_name;
+        if prior is not None
+            and prior.ast_node is not ability
+            and prior.provider_app != provider_app {
+            key = f"{local_name}@{provider_app}";
+            prior = manifest.bindings.get(key);
+        }
+        if prior is not None and prior.ast_node is not ability {
+            self.ctx.emit(
+                E2036,
+                node_override=item,
+                name=local_name,
+                prior=f"import of '{prior.source_module}.{prior.name}'"
+            );
+            continue;
+        }
         (ret_type, param_types, param_names) = self._signature_of_decl(ability);
-        manifest.bindings[local_name] = InteropBinding(
+        manifest.bindings[key] = InteropBinding(
             name=sym_name,
             source_context=InteropContext.SERVER,
             callers={InteropContext.CLIENT},
@@ -638,7 +655,7 @@ impl BoundaryAnalysisPass._record_app_edge(nd: Import) -> None {
     if provider_app is None {
         return;
     }
-    consumer_app = module_app(self.module) or '';
+    consumer_app = self.module.app or '';
     if provider_app == consumer_app {
         return;
     }
@@ -653,7 +670,7 @@ impl BoundaryAnalysisPass._record_app_edge(nd: Import) -> None {
 }
 
 impl BoundaryAnalysisPass._bridge_targets(mod: Module) -> list[tuple[(str, str)]] {
-    consumer_app = module_app(mod) or '';
+    consumer_app = mod.app or '';
     targets: list[tuple[(str, str)]] = [];
     for imp in mod.get_all_sub_nodes(Import) {
         provider_app = import_provider_app(imp);
@@ -722,7 +739,7 @@ impl BoundaryAnalysisPass._parsed_provider_of(nd: Import) -> (Module | None) {
 impl BoundaryAnalysisPass._reject_owned_type_import(
     nd: Import, item: ModuleItem, kind: str
 ) -> None {
-    consumer = module_app(self.module) or self.module.name;
+    consumer = self.module.app or self.module.name;
     self.ctx.emit(
         E5108,
         node_override=item,
@@ -742,7 +759,7 @@ impl BoundaryAnalysisPass._check_provider_pub(nd: Import, item: ModuleItem) -> N
         != ClientImportVerdict.DEAD {
         return;
     }
-    consumer = module_app(self.module) or self.module.name;
+    consumer = self.module.app or self.module.name;
     self.ctx.emit(
         E5106,
         node_override=item,

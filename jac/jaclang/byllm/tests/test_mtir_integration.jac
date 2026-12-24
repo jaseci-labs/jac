@@ -1010,3 +1010,84 @@ test "scope portable across paths" {
         assert "/" not in module_part and "\\" not in module_part , f"Module part '{module_part}' should not contain path separators";
     }
 }
+
+
+# =============================================================================
+# Use-site scoped `sem`
+# =============================================================================
+# The runner gives every test a fresh program but keeps imported modules, so a
+# fixture's MTIR is only visible to the test that first imports it: these checks
+# share one test.
+test "use-site sems reach the model" {
+    import asyncio;
+    need_outside_jaclang(fixture_path("sem_scope_calls.jac"));
+    fx = load_fixture("sem_scope_calls");
+    p = fx.Patient(name="Ada", age=36);
+    child = fx.Patient(name="Bo", age=7);
+    fx.mock.outputs = [
+        "er",
+        "desk",
+        "kw",
+        "async-er",
+        p,
+        child,
+        "fine",
+        "filed",
+        "flagged",
+        "hi"
+    ];
+
+    # Each call site sends the sems lexically in scope where it calls.
+    assert fx.triage_at_er(p) == "er";
+    assert fx.triage_at_desk(p) == "desk";
+    (er_prompt, desk_prompt) = (fx.mock.seen_prompts[0], fx.mock.seen_prompts[1]);
+    assert "Triage an emergency arrival" in er_prompt , er_prompt;
+    assert "Paramedic handover note" in er_prompt , er_prompt;
+    assert "Free-form intake note" not in er_prompt , er_prompt;
+    assert "Triage the visitor" in desk_prompt , desk_prompt;
+    assert "Free-form intake note" in desk_prompt , desk_prompt;
+    assert "Paramedic" not in desk_prompt , desk_prompt;
+    # An object input carries its class and field sems.
+    assert "Someone visiting the clinic" in desk_prompt , desk_prompt;
+    assert "age: Age in whole years" in desk_prompt , desk_prompt;
+
+    # Keyword arguments carry their own parameter's sem, whatever their order.
+    assert fx.triage(note="walk-in", who=p) == "kw";
+    kw_prompt = fx.mock.seen_prompts[2];
+    assert "('walk-in', 'Free-form intake note')" in kw_prompt , kw_prompt;
+
+    # An async call keeps its call-site sems across the await.
+    assert asyncio.run(fx.atriage_at_er(p)) == "async-er";
+    assert "Async paramedic note" in fx.mock.seen_prompts[3] , fx.mock.seen_prompts[3];
+
+    # An object schema describes the class and its fields with MTIR sems.
+    fx.admit("Ada");
+    fx.admit_child("Bo");
+    formats = fx.mock.sent("response_format");
+    (adult_fmt, child_fmt) = (str(formats[4]), str(formats[5]));
+    assert "Someone visiting the clinic" in adult_fmt , adult_fmt;
+    assert "Age in whole years" in adult_fmt , adult_fmt;
+    assert "A child visiting the paediatric ward" in child_fmt , child_fmt;
+
+    # A tool schema takes its descriptions from MTIR, use-site sems included.
+    fx.review(p);
+    fx.review_at_records(p);
+    (desk_tools, records_tools) = (
+        str(fx.mock.sent("tools")[6]),
+        str(fx.mock.sent("tools")[7])
+    );
+    assert "Fetch a patient's chart" in desk_tools , desk_tools;
+    assert "Hospital chart number" in desk_tools , desk_tools;
+    assert "Records-office filing code" in records_tools , records_tools;
+    assert "Hospital chart number" not in records_tools , records_tools;
+
+    # A use-site field sem reaches the prompt; a sem in a sibling block does not apply.
+    assert fx.triage_flagged(p, True) == "flagged";
+    flagged_prompt = fx.mock.seen_prompts[8];
+    assert "name: Legal full name, as on the chart" in flagged_prompt , flagged_prompt;
+    assert "Triage a flagged arrival" not in flagged_prompt , flagged_prompt;
+
+    # A method call through a typed receiver gets its call-site sems.
+    assert fx.greet_at_er(fx.Desk(), p) == "hi";
+    assert "Arrival brought in by ambulance" in fx.mock.seen_prompts[9];
+}

@@ -899,7 +899,7 @@ impl JacScalePluginConfig.get_config_schema -> dict[str, any] {
                     "logs": {
                         "type": "dict",
                         "default": {},
-                        "description": "Centralised log aggregation via Loki + Grafana Alloy (M-14). Off by default. When enabled, deploys the full monitoring stack (Prometheus + Grafana + Loki + Alloy) into the app namespace; Alloy tails the stdout/stderr of every pod in the app namespace from `/var/log/pods` and ships to Loki, queried via Grafana's `Pod Logs` dashboard. v0 uses ephemeral `emptyDir` for Loki storage (suitable for dev/staging); persistent backends land in M-14.c.",
+                        "description": "Centralised log aggregation via Loki + Grafana Alloy (M-14). Off by default. When enabled, deploys the full monitoring stack (Prometheus + Grafana + Loki + Alloy) into the app namespace; Alloy tails the stdout/stderr of every pod in the app namespace from `/var/log/pods` and ships to Loki, queried via Grafana's `Pod Logs` dashboard. Loki keeps its data on `emptyDir` unless `[scale.monitoring] storage_enabled` is set.",
                         "nested": {
                             "enabled": {
                                 "type": "bool",
@@ -1126,6 +1126,96 @@ impl JacScalePluginConfig.get_config_schema -> dict[str, any] {
                         "type": "bool",
                         "default": True,
                         "description": "Deploy the Kubernetes monitoring stack (Prometheus + Grafana) alongside the app"
+                    },
+                    "storage_enabled": {
+                        "type": "bool",
+                        "default": False,
+                        "description": "Keep Prometheus, Loki and Tempo data on PersistentVolumeClaims instead of `emptyDir`, so a replaced pod keeps its history. Off by default: on `emptyDir` every pod replacement (node drain, lost node, rollout) starts the component empty. Turning it on replaces each pod once, and `jac scale destroy` deletes the claims"
+                    },
+                    "storage_class": {
+                        "type": "string",
+                        "default": "",
+                        "description": "StorageClass for the monitoring data claims. Empty uses the cluster's default class. Use a block-storage class (ReadWriteOnce), not the ReadWriteMany class used for bundles. Cannot be changed on a claim that already exists"
+                    },
+                    "prometheus_storage": {
+                        "type": "string",
+                        "default": "10Gi",
+                        "description": "Size of the Prometheus data claim when storage_enabled is set. A whole-number Kubernetes quantity of at least 1Gi, e.g. 30Gi. Prometheus is capped at 80% of the size the claim really has, so it cannot fill the volume. Can be raised later, not lowered"
+                    },
+                    "loki_storage": {
+                        "type": "string",
+                        "default": "10Gi",
+                        "description": "Size of the Loki data claim when storage_enabled is set. Loki drops data by age only (loki_retention), so size it for the busiest stretch of that length. Can be raised later, not lowered"
+                    },
+                    "tempo_storage": {
+                        "type": "string",
+                        "default": "5Gi",
+                        "description": "Size of the Tempo data claim when storage_enabled is set. Tempo keeps traces for 48h. Can be raised later, not lowered"
+                    },
+                    "loki_retention": {
+                        "type": "string",
+                        "default": "168h",
+                        "description": "How long Loki keeps logs when storage_enabled is set, as hours, days or weeks (e.g. 168h, 7d, 1w). At least 24h"
+                    },
+                    "prometheus_cpu_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "CPU request for the Prometheus container, e.g. '100m' or '0.5'. Unset by default: no request is sent, and one put on by another tool is left as it is. Setting or changing it replaces the pod once"
+                    },
+                    "prometheus_memory_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "Memory request for the Prometheus container, a whole number with a unit, e.g. '768Mi'. Unset by default. A pod with no memory request is among the first evicted when a node runs short of memory"
+                    },
+                    "loki_cpu_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "CPU request for the Loki container, e.g. '100m' or '0.5'. Unset by default: no request is sent, and one put on by another tool is left as it is. Setting or changing it replaces the pod once"
+                    },
+                    "loki_memory_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "Memory request for the Loki container, a whole number with a unit, e.g. '768Mi'. Unset by default. A pod with no memory request is among the first evicted when a node runs short of memory"
+                    },
+                    "tempo_cpu_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "CPU request for the Tempo container, e.g. '100m' or '0.5'. Unset by default: no request is sent, and one put on by another tool is left as it is. Setting or changing it replaces the pod once"
+                    },
+                    "tempo_memory_request": {
+                        "type": "string",
+                        "default": None,
+                        "description": "Memory request for the Tempo container, a whole number with a unit, e.g. '768Mi'. Unset by default. A pod with no memory request is among the first evicted when a node runs short of memory"
+                    },
+                    "object_store": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Where Tempo keeps its trace blocks: empty (the default) for files on its volume, or 's3' for an S3-compatible bucket. Needs storage_enabled, since what has not been written to the bucket yet is kept on the volume. Loki is not moved by this key"
+                    },
+                    "object_store_bucket": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Name of the bucket, when object_store is set. It has to exist already: it is not created, and destroy does not empty or delete it"
+                    },
+                    "object_store_region": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Region of the bucket, e.g. 'us-east-2'. Needed for AWS; optional when object_store_endpoint_url is set"
+                    },
+                    "object_store_endpoint_url": {
+                        "type": "string",
+                        "default": "",
+                        "description": "URL of an S3-compatible store that is not AWS, with its scheme and no path, e.g. 'http://store.svc:9000'. Empty means AWS"
+                    },
+                    "object_store_prefix": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Folder in the bucket to write under. Empty means the namespace and the app's name, so apps and environments in one cluster can share a bucket. Deployments in different clusters with the same namespace and app name need their own. Do not change it once data is written"
+                    },
+                    "object_store_secret": {
+                        "type": "string",
+                        "default": "",
+                        "description": "Name of an existing Secret in the monitoring namespace that holds AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. It is only read, never created, changed or deleted. Empty means the pod's own AWS identity"
                     }
                 }
             },

@@ -1,13 +1,18 @@
 import logging;
 
 glob _logger = logging.getLogger(__name__),
-     _HOP_BY_HOP: set[str] = {
-         "host",
-         "transfer-encoding",
+     HOP_BY_HOP: set[str] = {
          "connection",
          "keep-alive",
-         "content-length"
-     };
+         "proxy-authenticate",
+         "proxy-authorization",
+         "proxy-connection",
+         "te",
+         "trailer",
+         "transfer-encoding",
+         "upgrade"
+     },
+     _HOP_BY_HOP: set[str] = HOP_BY_HOP | {"host", "content-length"};
 
 
 def _filtered_headers(resp: any) -> dict[str, str];

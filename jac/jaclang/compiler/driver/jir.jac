@@ -4,6 +4,7 @@ import os;
 import struct;
 import sys;
 import zlib;
+import from collections.abc { Callable }
 import from contextvars { ContextVar }
 import from pathlib { Path }
 
@@ -152,8 +153,6 @@ def py_emitter_digest -> str;
 
 def require_exact_compiler_products;
 
-def _handoff -> dict[str, object];
-
 def dev_source -> str;
 
 def dev_carry_enabled -> bool;
@@ -209,13 +208,11 @@ def unit_source_digest(path: str) -> str;
 
 def _compute_module_key_uncached(source_path: str) -> str;
 
+def _section_table(data: bytes) -> dict[int, bytes];
+
 def read_section_bytes(data: bytes, sec_type: int) -> (bytes | None);
 
 def _read_key_section(data: bytes, sec_type: int) -> (str | None);
-
-def read_modkey(data: bytes) -> (str | None);
-
-def read_envkey(data: bytes) -> (str | None);
 
 def _ct_dep_rows(text: str) -> list[tuple[(str, str, str)]];
 
@@ -261,8 +258,6 @@ def definition_digest(path: str, qualname: str) -> str;
 
 def _compute_definition_digest(files: list[str], qualname: str) -> str;
 
-def rebase_placement_section(raw: bytes, base: str) -> bytes;
-
 def rebase_ct_deps_section(raw: bytes, base: str) -> bytes;
 
 def _stale_ct_rows(
@@ -287,16 +282,12 @@ def deps_section(rows: list[DepRow]) -> bytes;
 
 def read_dep_rows(data: bytes, base_dir: str = "") -> list[DepRow];
 
-def read_dep_hashes(data: bytes, base_dir: str = "") -> list[tuple[str, str]];
-
 def native_deps_section(dep_digests: dict[str, str]) -> bytes;
 
 def parse_native_dep_rows(raw: bytes, anchor: str = "") -> list[tuple[str, str]];
 
-def _dep_row_path(stored: str, base_dir: str) -> str;
-
 def read_native_dep_hashes(
-    data: bytes, stamp: NativeStamp, base_dir: str = "", anchor: str = ""
+    data: bytes, stamp: NativeStamp, anchor: str = ""
 ) -> list[tuple[str, str]];
 
 def compute_stub_module_key(source_path: str) -> str;
@@ -398,7 +389,8 @@ def write_module_cache(
     source_path: str,
     bytecode: (bytes | None),
     extra_sections: (dict[int, bytes] | None) = None,
-    flags: int = 0
+    flags: int = 0,
+    unchanged: (Callable[[], bool] | None) = None
 ) -> bool;
 
 def drop_python_lane_products(source_path: str) -> None;

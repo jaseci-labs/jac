@@ -252,10 +252,11 @@ The `@restspec` decorator customizes how walkers and functions are exposed as RE
 | `path` | `str` | `""` (auto-generated) | Custom URL path for the endpoint |
 | `protocol` | `APIProtocol` | `APIProtocol.HTTP` | Protocol for the endpoint (`HTTP`, `WEBHOOK`, or `WEBSOCKET`) |
 | `broadcast` | `bool` | `False` | Broadcast responses to all connected WebSocket clients (only valid with `WEBSOCKET` protocol) |
+| `params` | `dict[str, str]` | `{}` | Request key for a field or parameter, as `{"field_name": "request_key"}`. See [Request Keys](#request-keys) |
 | `produces` | `str` | `""` (`text/plain`) | `Content-Type` of the response body. Only meaningful with `envelope=False` |
 | `envelope` | `bool` | `True` | When `False`, the function's return value becomes the response body verbatim instead of being wrapped in the JSON envelope. **Functions only** |
 
-The first four options shape the **request** (how the endpoint is reached);
+The first five options shape the **request** (how the endpoint is reached);
 `produces` and `envelope` shape the **response** (what comes back).
 
 > **Note:** `APIProtocol` and `restspec` are builtins and do not require an import statement. `HTTPMethod` must be imported with `import from http { HTTPMethod }`.
@@ -314,6 +315,24 @@ walker :pub get_user_orders {
 ```
 
 Parameters are classified as: **path** (matches `{name}` in path) → **file** (`UploadFile` type) → **query** (GET) → **body** (other methods).
+
+### Request Keys
+
+A request key binds the field or parameter of the same name. For a key that
+cannot be a Jac name, such as a Python reserved word (`from`, `class`; error
+E0067) or a dotted key (`hub.mode`), rename the field and map it back:
+
+```jac
+@restspec(method=HTTPMethod.GET, path="/api/reports/{from}",
+          params={"from_date": "from", "hub_mode": "hub.mode"})
+walker :pub payments_report {
+    has from_date: str, hub_mode: str = "";
+}
+```
+
+The request key applies to path, query, form, body, upload, webhook and
+WebSocket keys, and is what OpenAPI and validation errors show. A request that
+sends the field name still binds, so Jac client code keeps working.
 
 ### Functions
 
@@ -754,6 +773,8 @@ curl -X POST http://localhost:8000/user/logout-all \
 ```
 
 An open WebSocket rechecks its session at each heartbeat and before the messages it runs, reusing a successful check for up to 5 seconds, and closes with reason `revoked` once the session has ended or the check fails. A request that was already authorized when the session ended still finishes. A fleet app provisions the users of a gateway's tokens (`provision_unknown_users`) only when its own env sets `JAC_DB_URL`, so it holds an identity store of its own; an app on the fleet's database, the default, checks the account and its epoch itself, and refuses a deleted or invented account rather than recreating it. On a provisioning app the epoch is the gateway's to enforce. The gateway checks forwarded HTTP credentials and removes both the bearer and session cookie when the bearer is refused, preserving credential precedence. For proxied WebSockets it checks query tokens before connecting, checks first-message and refresh tokens before forwarding them, and rechecks active sessions in both directions and while idle, reusing successful checks for up to 5 seconds. A refused session or a failed check closes the relay with reason `revoked`. A token for an account the gateway does not hold passes through unchanged, for the service that holds the account to check. A provisioning app does not renew gateway tokens, and `/user/logout-all` there answers `409 NOT_SUPPORTED`; call it on the gateway. Direct access to a provisioning app bypasses the gateway's epoch enforcement and must be restricted by the deployment. An app on the fleet's database renews sessions, ends them with `/user/logout-all`, and enforces the epoch itself, like the gateway.
+
+Until #10738 was fixed, an app on the fleet's database also provisioned, so a token for a deleted account made it write a blank record (no identities, credentials or SSO link) into the gateway's store; while that record exists, the deleted account's old token validates and renews again. The gateway logs the number of such records at start-up. `GET /admin/provisioned-users` lists them, with `holds_data` marking a record whose root has data under it, and `DELETE /admin/provisioned-users` deletes those without data and returns the others in `kept_with_data`, for an operator to review and delete one by one with `DELETE /admin/users/{user_id}`. Each record is checked again as it is deleted, so one that gained an identity or data since the listing is left alone and appears in neither list. Both are admin-only, and answer `409 NOT_SUPPORTED` on a provisioning app, where blank records are expected.
 
 Returns HTTP 400 if the current password is incorrect or the new password is empty.
 

@@ -124,6 +124,7 @@ walker:pub WalkerStream {
 }
 
 import from typing { Generator }
+import from jaclang.scale.runtime.context.auth_ctx { get_current_auth }
 # Streaming function test
 def:pub FunctionStream(count: int = 3) {
     import time;
@@ -269,7 +270,7 @@ walker:protect UploadDocsOrText {
 # ============================================================================
 """Test 1: Webhook walker with multiple fields using @restspec(protocol=APIProtocol.WEBHOOK).
 This walker should be accessible ONLY via /webhook/PaymentReceived endpoint."""
-@restspec(protocol=APIProtocol.WEBHOOK)
+@restspec(protocol=APIProtocol.WEBHOOK, params={"currency": "currency.code"})
 walker:protect PaymentReceived {
     has payment_id: str,
         order_id: str,
@@ -329,7 +330,7 @@ walker:protect MinimalWebhook {
 # ============================================================================
 """Test 1: Async WebSocket walker with fields using @restspec(protocol=APIProtocol.WEBSOCKET).
 This walker should be accessible ONLY via ws://host/ws/EchoMessage endpoint."""
-@restspec(protocol=APIProtocol.WEBSOCKET)
+@restspec(protocol=APIProtocol.WEBSOCKET, params={"client_id": "client.id"})
 async walker:pub EchoMessage {
     has message: str,
         client_id: str = "anonymous";
@@ -419,7 +420,8 @@ def:pub ws_echo(message: str, client_id: str = "anonymous") -> dict[str, any] {
         "status": "success",
         "echo": message,
         "client_id": client_id,
-        "protocol": "websocket"
+        "protocol": "websocket",
+        "authorization": get_current_auth()
     };
 }
 
@@ -437,7 +439,23 @@ def:pub ws_stream(count: int = 3) {
 """Private WebSocket function (requires JWT auth); no `: pub` modifier."""
 @restspec(protocol=APIProtocol.WEBSOCKET)
 def:protect ws_private_echo(message: str = "") -> dict[str, any] {
-    return {"status": "success", "message": message, "authenticated": True};
+    return {
+        "status": "success",
+        "message": message,
+        "authenticated": True,
+        "authorization": get_current_auth()
+    };
+}
+
+"""Private streaming WebSocket function; each chunk is the caller's bearer."""
+@restspec(protocol=APIProtocol.WEBSOCKET)
+def:protect ws_private_stream(count: int = 2) {
+    def stream -> Generator {
+        for _ in range(count) {
+            yield get_current_auth();
+        }
+    }
+    report stream();
 }
 
 # ============================================================================

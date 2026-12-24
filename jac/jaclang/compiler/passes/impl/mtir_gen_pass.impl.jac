@@ -2,8 +2,12 @@ import from pathlib { Path }
 
 impl MTIRGenPass._run_impl(ir_in: Module) -> Module {
     self._owned = [];
+    self._overlay = {};
     for nd in ir_in.get_all_sub_nodes(Ability) {
         self._process_ability(nd);
+    }
+    for call in ir_in.get_all_sub_nodes(FuncCall) {
+        self._process_sem_site(call);
     }
     for arch in self._collect_routing_archetypes(ir_in) {
         self._register_archetype_light(arch);
@@ -155,10 +159,7 @@ impl MTIRGenPass._extract_enum_info(symbol: Symbol) -> EnumInfo {
                             }
                         }
 
-                        semstr_val = None;
-                        if target?.sym and target.sym {
-                            semstr_val = target.sym.semstr;
-                        }
+                        semstr_val = self._sem(target.sym);
                         field_info = FieldInfo(
                             name=member_name, semstr=semstr_val, type_info=type_info
                         );
@@ -167,10 +168,7 @@ impl MTIRGenPass._extract_enum_info(symbol: Symbol) -> EnumInfo {
                 }
             } elif isinstance(enum_stmt, Name) and enum_stmt.is_enum_stmt {
                 member_name = enum_stmt.value;
-                semstr_val = None;
-                if enum_stmt?.sym and enum_stmt.sym {
-                    semstr_val = enum_stmt.sym.semstr;
-                }
+                semstr_val = self._sem(enum_stmt.sym);
                 field_info = FieldInfo(
                     name=member_name, semstr=semstr_val, type_info=None
                 );
@@ -180,9 +178,7 @@ impl MTIRGenPass._extract_enum_info(symbol: Symbol) -> EnumInfo {
     }
     return EnumInfo(
         name=enum_node.name.value,
-        semstr=symbol.semstr or self._doc_text(enum_node.doc)
-            if enum_node.doc
-            else None,
+        semstr=self._sem(symbol) or self._doc_text(enum_node.doc),
         members=members
     );
 }
@@ -200,9 +196,7 @@ impl MTIRGenPass._extract_class_info(symbol: Symbol) -> ClassInfo | None {
     class_name = arch_node.name.value;
     placeholder = ClassInfo(
         name=class_name,
-        semstr=symbol.semstr or self._doc_text(arch_node.doc)
-            if arch_node.doc
-            else None,
+        semstr=self._sem(symbol) or self._doc_text(arch_node.doc),
         fields=[],
         base_classes=[],
         methods=[]
@@ -239,15 +233,7 @@ impl MTIRGenPass._extract_class_info(symbol: Symbol) -> ClassInfo | None {
         parsed_type: (ClassInfo | EnumInfo | TypeForm | str | None) = self._parse_type_expr(
             type_annotation, arch_node
         );
-        parsed_expr = parsed_type;
-        type_symbol_obj: (Symbol | None) = None;
-        if isinstance(parsed_expr, Expr) {
-            type_symbol_obj = self._extract_type_symbol(parsed_expr, arch_node);
-        }
-        var_sym = var.sym;
-        semstr_val = type_symbol_obj.semstr
-            if type_symbol_obj
-            else (var_sym.semstr if var_sym else None);
+        semstr_val = self._sem(var.sym);
         field_info = FieldInfo(
             name=var.name.value, semstr=semstr_val, type_info=parsed_type
         );
@@ -272,12 +258,7 @@ impl MTIRGenPass._extract_function_info(nd: Ability) -> FunctionInfo {
             type_annotation = param.type_tag.tag if param.type_tag else None;
             parsed_type = self._parse_type_expr(type_annotation, nd);
             type_symbol_obj = self._extract_type_symbol(type_annotation, nd);
-            semstr_val = None;
-            if type_symbol_obj {
-                semstr_val = type_symbol_obj.semstr;
-            } elif param.name?.sym and param.name.sym {
-                semstr_val = param.name.sym.semstr;
-            }
+            semstr_val = self._sem(param.name.sym) or self._sem(type_symbol_obj);
 
             param_info = ParamInfo(
                 name=param.name.value, semstr=semstr_val, type_info=parsed_type
@@ -300,7 +281,7 @@ impl MTIRGenPass._extract_function_info(nd: Ability) -> FunctionInfo {
     }
     return FunctionInfo(
         name=function_name,
-        semstr=nd.sym.semstr if nd?.sym and nd.sym else None,
+        semstr=self._sem(nd.sym) or self._doc_text(nd.doc),
         params=parameters,
         return_type=return_type,
         tools=tools
@@ -319,7 +300,7 @@ impl MTIRGenPass._extract_method_info(
     } elif parent_sym is not None {
         parent_class_info = ClassInfo(
             name=parent_sym.sym_name,
-            semstr=parent_sym.semstr,
+            semstr=self._sem(parent_sym),
             fields=[],
             base_classes=[],
             methods=[]
@@ -418,10 +399,57 @@ impl MTIRGenPass._extract_tools_from_expr(
     return tools;
 }
 
+impl MTIRGenPass._sem(sym: Symbol | None) -> str | None {
+    if sym is None {
+        return None;
+    }
+    if id(sym) in self._overlay {
+        return self._overlay[id(sym)];
+    }
+    return sym.semstr or None;
+}
+
 impl MTIRGenPass._process_ability(nd: Ability) -> None {
     if not nd.is_genai_ability {
         return;
     }
+    scope = self._get_scope_str(nd);
+    self.prog.mtir_map[scope] = self._ability_info(nd);
+    self._owned.append(scope);
+}
+
+impl MTIRGenPass._process_sem_site(call: FuncCall) -> None {
+    callee = genai_callee(call);
+    if callee is None {
+        return;
+    }
+    overlay: dict[int, str] = {};
+    for semdef in lexical_sem_defs(call) {
+        target = resolve_sem_target(semdef);
+        value = semdef.value.lit_value;
+        if target is not None and isinstance(value, str) {
+            overlay[id(target)] = value;
+        }
+    }
+    if not overlay {
+        return;
+    }
+    saved_overlay = self._overlay;
+    saved_cache = self._class_info_cache;
+    self._overlay = overlay;
+    self._class_info_cache = {};
+    try {
+        info = self._ability_info(callee);
+    } finally {
+        self._overlay = saved_overlay;
+        self._class_info_cache = saved_cache;
+    }
+    scope = f"{self._get_scope_str(callee)}@{sem_site_key(call)}";
+    self.prog.mtir_map[scope] = info;
+    self._owned.append(scope);
+}
+
+impl MTIRGenPass._ability_info(nd: Ability) -> FunctionInfo {
     func_info: FunctionInfo = (
         self._extract_method_info(nd=nd, by_call=True)
             if nd.is_method
@@ -435,13 +463,9 @@ impl MTIRGenPass._process_ability(nd: Ability) -> None {
             and (func_info.return_type == parent_class.name)
         ) {
             func_info.return_type = parent_class;
-            parent_name = parent_class.name;
-            ret_str = type_to_str(func_info.return_type);
         }
     }
-    scope = self._get_scope_str(nd);
-    self.prog.mtir_map[scope] = func_info;
-    self._owned.append(scope);
+    return func_info;
 }
 
 impl MTIRGenPass._collect_routing_archetypes(ir_in: Module) -> list[Archetype] {
@@ -568,19 +592,19 @@ impl MTIRGenPass._register_archetype_light(nd: Archetype) -> None {
 
     fields: list[FieldInfo] = [];
     for var in nd.get_has_vars() {
-        fsem = var.sym.semstr if (var?.sym and var.sym) else None;
+        fsem = self._sem(var.sym);
         fields.append(
             FieldInfo(name=var.name.value, semstr=fsem or None, type_info=None)
         );
     }
     methods: list[MethodInfo] = [];
     for method in nd.get_methods() {
-        msem = method.sym.semstr if (method?.sym and method.sym) else None;
+        msem = self._sem(method.sym);
         methods.append(MethodInfo(name=method.py_resolve_name(), semstr=msem or None));
     }
     class_info = ClassInfo(
         name=nd.name.value,
-        semstr=class_sym.semstr or (self._doc_text(nd.doc) if nd?.doc else None),
+        semstr=self._sem(class_sym) or self._doc_text(nd.doc),
         fields=fields,
         base_classes=[],
         methods=methods
@@ -592,4 +616,22 @@ impl MTIRGenPass._register_archetype_light(nd: Archetype) -> None {
 
 impl MTIRGenPass.run_walk with Module entry {
     self.module = self._run_impl(here);
+}
+
+impl SemSitePass._run_impl(ir_in: Module) -> Module {
+    owned = self.prog.analysis.mtir_owned.get(ir_in.loc.mod_path);
+    if owned is None {
+        return ir_in;
+    }
+    self._owned = [];
+    for call in ir_in.get_all_sub_nodes(FuncCall) {
+        if call.sem_site is None {
+            call.sem_site = sem_site_for_call(call);
+            if call.sem_site is not None {
+                self._process_sem_site(call);
+            }
+        }
+    }
+    owned.extend(self._owned);
+    return ir_in;
 }

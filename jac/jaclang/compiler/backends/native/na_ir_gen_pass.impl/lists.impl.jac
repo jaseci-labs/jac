@@ -269,6 +269,11 @@ impl NaIRGenPass._empty_list_dest_spec(nd: uni.ListVal) -> (str | None) {
             }
         }
     }
+    if isinstance(_dp, uni.FuncCall)
+        and any(arg is _child for arg in (_dp.params or []))
+        and self._get_name(_dp.target) in ("bytes", "bytearray") {
+        return "i64";
+    }
     if isinstance(_dp, uni.KWPair) and _dp.value is _child {
         _fc = _dp.parent;
         if isinstance(_fc, uni.FuncCall) {
@@ -1096,8 +1101,7 @@ impl NaIRGenPass._tbaa_list_field(
 }
 
 impl NaIRGenPass._apply_list_tbaa -> None {
-    import os;
-    if os.environ.get("JAC_NO_TBAA") or not self.list_types {
+    if not self.list_types {
         return;
     }
     list_tys: set[int] = set();
@@ -1379,9 +1383,7 @@ impl NaIRGenPass._anchor_builtin_call(nd: uni.FuncCall) -> bool {
 }
 
 impl NaIRGenPass._emit_list_anchors(body: list[uni.UniNode]) -> None {
-    import os;
-    if os.environ.get("JAC_NO_LIST_ANCHORS")
-        or not self._body_keeps_list_headers(body) {
+    if not self._body_keeps_list_headers(body) {
         return;
     }
     list_tys: set[int] = set();

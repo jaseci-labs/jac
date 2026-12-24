@@ -130,7 +130,11 @@ def native_str_func(eng: any, name: str, restype: type | None, *argtypes: type) 
     # slots, so str args pass as (root, data, len) built via
     # jac_str_new, and str returns read back as a two-pointer pair with
     # the payload NUL-bounded at data
-    addr = native_address(eng, name);
+    import from jaclang.compiler.frontend.codeinfo { native_body_symbol }
+    symbol = native_symbol(eng, name);
+    # a function with a C entry keeps its Jac body under native_body_symbol
+    addr = eng.get_function_address(native_body_symbol(symbol))
+        or eng.get_function_address(symbol);
     assert addr != 0 , f"Function '{name}' not found in JIT engine";
     real_res: any = JacStrABI if restype == ctypes.c_char_p else restype;
     str_slots: list[bool] = [];
@@ -713,7 +717,7 @@ def same_lines(sv_text: str, na_text: str, what: str) {
 """A module's source together with its impl annexes, the unit the compiler
 weaves, so a source-contract check reads a body wherever it lives."""
 def unit_source(path: Path | str) -> str {
-    import from jaclang.compiler.driver.bccache { discover_annex_files }
+    import from jaclang.compiler.driver.annex_discovery { discover_annex_files }
 
     files = [str(path)] + discover_annex_files(str(path), ".impl.jac");
     return "\n".join(Path(f).read_text() for f in files);

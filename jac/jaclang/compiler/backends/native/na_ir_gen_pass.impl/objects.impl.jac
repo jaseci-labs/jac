@@ -2015,6 +2015,10 @@ impl NaIRGenPass._codegen_instantiation(
         );
         return None;
     }
+    if isinstance(nd, uni.FuncCall) and self._has_kw_spread(nd) {
+        self._emit_kw_spread_refusal(nd);
+        return None;
+    }
     struct_type = self.struct_types[type_name];
     struct_ptr_type = struct_type.as_pointer();
 
@@ -4099,9 +4103,6 @@ impl NaIRGenPass._narrow_receiver_ptr(
     }
 
     if isinstance(obj_val.type, ir.PointerType) {
-        if type_name in self.clib_struct_names and self._unchecked_views_on() {
-            return obj_val;
-        }
         null_ptr = ir.Constant(obj_val.type, None);
         is_null = self.builder.icmp_unsigned(
             "==", obj_val, null_ptr, name="null.field.chk"
