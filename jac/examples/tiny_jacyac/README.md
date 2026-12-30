@@ -133,6 +133,16 @@ services execute on the server. No standalone LLVM scoring executable is include
 To work on the compiler itself, add `[dev].jaclang_source` pointing to an existing
 Jac source directory. Ordinary application use does not require a source checkout.
 
+## Closed architecture
+
+`archwire.jac` closes this example's module boundary. It supplies project
+imports and limits each dependency to the layer and names declared by its rules.
+Standard library and external imports stay in the modules; test files can import
+normally.
+
+To add a module, write the module, add its wire in `archwire.jac`, and add or
+extend a rule for the allowed flow. Run `jac check .` to check the boundary.
+
 ## Validate
 
 ```bash
