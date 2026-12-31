@@ -400,9 +400,21 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
             package_init = base / '__init__.jac';
             package_init.write_text('');
             models = base / 'models.jac';
-            models.write_text("node Stored { has value: str = 'kept'; }\n");
+            models.write_text(
+                "node Stored { has value: str = 'kept'; }\n"
+                    + "def describe(item: str) -> str by llm();\n"
+                    + "sem describe.item = 'the stored item';\n"
+            );
             service = base / 'service.jac';
-            service.write_text('import from models { Stored }\n');
+            service.write_text(
+                'import from models { Stored }\n'
+                    + 'def rate(item: str) -> str by llm();\n'
+                    + "sem rate.item = 'the rated item';\n"
+            );
+            (base / 'jac.toml').write_text(
+                f'[apps.main]\nkind="service"\nentry-point="{package_name}"\n'
+                    + '[apps.svc]\nkind="service"\nentry-point="service"\n'
+            );
             path.write_text(
                 "import from models { Stored }\ndef:pub hello -> str { return 'sealed'; }\nnode Record { has value: str = 'stored'; }\n"
             );
@@ -418,7 +430,8 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                 import from jaclang.data.type_identity { resolution_scope }
                 import from jaclang.runtime.prepared {
                     load_prepared_module,
-                    application_namespace
+                    application_namespace,
+                    semantic_for_scope
                 }
                 source_module: any = initialize_application(first);
                 payload: any = Serializer.serialize(
@@ -563,6 +576,16 @@ test "sealed preparation consumes baked artifacts without compiling retained sou
                 with resolution_scope(service_app) {
                     kept = Serializer.deserialize(stored_payload);
                     assert type(kept.archetype) is service_module.Stored;
+                }
+                for (scope, text) in [
+                    (f'{module.Stored.__module__}.describe', 'the stored item'),
+                    (f'{service_module.Stored.__module__}.describe', 'the stored item'),
+                    (f'{service_module.__name__}.rate', 'the rated item')
+                ] {
+                    described: any = semantic_for_scope(scope);
+                    assert described and described.params[0].semstr == text , (
+                        f'sealed {scope} lost its sem'
+                    );
                 }
                 assert sealed.image_for_bundle_dir(bundle) is not None;
                 assert prepared.client_compiler is None;
