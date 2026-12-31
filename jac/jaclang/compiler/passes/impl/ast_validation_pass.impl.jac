@@ -86,7 +86,7 @@ impl ASTValidationPass._bound_name(item: (ModuleItem | ModulePath)) -> (Name | N
     return name if isinstance(name, Name) else None;
 }
 
-impl ASTValidationPass._import_target(item: (ModuleItem | ModulePath)) -> str {
+impl import_target(item: (ModuleItem | ModulePath)) -> str {
     if isinstance(item, ModuleItem) {
         return item.from_mod_path.dot_path_str + "." + item.name.value;
     }
@@ -443,8 +443,7 @@ impl ASTValidationPass.enter_import with Import entry {
             continue;
         }
         prior = self._import_scopes[id(scope)].get(name.value);
-        if prior is not None
-            and self._import_target(prior[1]) != self._import_target(item) {
+        if prior is not None and import_target(prior[1]) != import_target(item) {
             self.ctx.emit(
                 E2036,
                 node_override=name,

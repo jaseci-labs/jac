@@ -2221,6 +2221,14 @@ glob E0001 = _err("E0001", Category.SYNTAX, "Expected '{expected}', got '{got}'"
          " dotted stem such as a platform variant), never in the module itself or"
          " beside it. `jac fmt --lintfix` moves the impls and relocates the annex."
      ),
+     W3057 = _warn(
+         "W3057",
+         Category.LINT,
+         "Import of '{name}' repeats the {prior} [remove-redundant-import]",
+         help="An impl or test annex sees its module's imports, and a second import"
+         " of the same name from the same place binds nothing new."
+         " `jac fmt --lintfix` removes the repeat."
+     ),
      LINT_ALIASES: dict[str, str] = {
          "staticmethod-to-static": "W3001",
          "combine-has": "W3002",
@@ -2255,7 +2263,8 @@ glob E0001 = _err("E0001", Category.SYNTAX, "Expected '{expected}', got '{got}'"
          "remove-wired-import": "W3053",
          "remove-dead-import": "W3054",
          "separate-impls": "W3055",
-         "impls-in-annex": "W3056"
+         "impls-in-annex": "W3056",
+         "remove-redundant-import": "W3057"
      },
      E5001 = _err(
          "E5001",

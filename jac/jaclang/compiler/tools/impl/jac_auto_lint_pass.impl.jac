@@ -1336,28 +1336,28 @@ impl JacAutoLintPass._impl_owner_archetype(
     return arch_node;
 }
 
-impl JacAutoLintPass._base_decl_archetypes(annex_path: str) -> list[uni.Archetype] {
-    if self._base_decls_loaded {
-        return self._base_decl_cache;
+impl JacAutoLintPass._base_module(annex_path: str) -> (uni.Module | None) {
+    if not self._base_mod_loaded {
+        self._base_mod_loaded = True;
+        base_path = active_host().base_file(annex_path);
+        if base_path is not None {
+            try {
+                (self._base_mod, _had_error) = rd_parse(
+                    active_host().read_source(base_path), base_path
+                );
+            } except Exception {}
+        }
     }
-    self._base_decls_loaded = True;
+    return self._base_mod;
+}
 
-    base_path = active_host().base_file(annex_path);
-    if base_path is None {
-        return self._base_decl_cache;
-    }
-    try {
-        source_str = active_host().read_source(base_path);
-        (base_mod, _had_error) = rd_parse(source_str, base_path);
-    } except Exception {
-        return self._base_decl_cache;
-    }
-    self._base_decl_cache = [
+impl JacAutoLintPass._base_decl_archetypes(annex_path: str) -> list[uni.Archetype] {
+    base_mod = self._base_module(annex_path);
+    return [
         stmt
-        for stmt in base_mod.body
+        for stmt in (base_mod.body if base_mod else [])
         if isinstance(stmt, uni.Archetype)
     ];
-    return self._base_decl_cache;
 }
 
 impl JacAutoLintPass._signatures_match(
@@ -2408,31 +2408,15 @@ impl JacAutoLintPass._strip_wired_imports(nd: uni.Module) -> None {
         }
         return held;
     }
-    removed: set[int] = set();
-    new_body: list[uni.UniNode] = [];
-    changed = False;
+    doomed: set[int] = set();
     for stmt in nd.body {
-        if (
-            not isinstance(stmt, uni.Import)
-            or not (
+        if isinstance(stmt, uni.Import)
+            and (
                 stmt.loc.mod_path == own_path
                 or stmt.loc.mod_path.endswith((".impl.jac", ".test.jac"))
-            )
-        ) {
-            new_body.append(stmt);
-            continue;
+            ) {
+            doomed |= self._wired_items(stmt, spec, provided, reads, "");
         }
-        doomed = self._wired_items(stmt, spec, provided, reads, "");
-        if not doomed {
-            new_body.append(stmt);
-            continue;
-        }
-        changed = True;
-        if stmt.prune_items(doomed) {
-            removed.add(id(stmt));
-            continue;
-        }
-        new_body.append(stmt);
     }
     for imp in nd.get_all_sub_nodes(typ=uni.Import) {
         if imp.parent is nd or imp.loc.mod_path == spec.path {
@@ -2467,16 +2451,90 @@ impl JacAutoLintPass._strip_wired_imports(nd: uni.Module) -> None {
         }
         owner._invalidate_sub_node_tab();
     }
-    if not changed {
+    self._drop_import_items(nd, doomed);
+}
+
+impl JacAutoLintPass._strip_redundant_imports(nd: uni.Module) -> None {
+    own_path = nd.loc.mod_path;
+    if self.ctx._is_suppressed(W3057) or self._is_file_excluded(own_path) {
         return;
     }
-    nd._role_set(BodyRole, new_body);
-    if removed {
+    def imports_of(
+        mod: uni.Module, path: str
+    ) -> list[tuple[tuple[bool, bool, str, str], uni.UniNode]] {
+        found: list[tuple[tuple[bool, bool, str, str], uni.UniNode]] = [];
+        for stmt in mod.body {
+            if not isinstance(stmt, uni.Import)
+                or stmt.is_absorb
+                or stmt.loc.mod_path != path {
+                continue;
+            }
+            for item in stmt.items {
+                name = import_bound_name(item);
+                if name is None {
+                    continue;
+                }
+                target = item.dot_path_str
+                    if isinstance(item, uni.ModulePath)
+                    else import_target(item);
+                found.append(((stmt.is_typed, stmt.is_comptime, name, target), item));
+            }
+        }
+        return found;
+    }
+    seen: dict[tuple[bool, bool, str, str], uni.UniNode] = {};
+    base = self._base_module(own_path);
+    if base is not None and base.loc.mod_path != own_path {
+        for (key, item) in imports_of(base, base.loc.mod_path) {
+            seen.setdefault(key, item);
+        }
+    }
+    doomed: set[int] = set();
+    for (key, item) in imports_of(nd, own_path) {
+        prior = seen.setdefault(key, item);
+        if prior is item {
+            continue;
+        }
+        where = f"import on line {prior.loc.first_line}";
+        if prior.loc.mod_path != own_path {
+            where += f" of {os.path.basename(prior.loc.mod_path)}";
+        }
+        if self.ctx.emit(W3057, node_override=item, name=key[2], prior=where)
+            and not self.report_only {
+            doomed.add(id(item));
+        }
+    }
+    self._drop_import_items(nd, doomed);
+}
+
+impl JacAutoLintPass._drop_import_items(nd: uni.Module, doomed: set[int]) -> None {
+    hit = [
+        s
+        for s in nd.body
+        if isinstance(s, uni.Import) and any([id(i) in doomed for i in s.items])
+    ];
+    if not hit {
+        return;
+    }
+    emptied = {
+        id(s)
+        for s in hit
+        if s.prune_items(doomed)
+    };
+    nd._role_set(
+        BodyRole,
+        [
+            s
+            for s in nd.body
+            if id(s) not in emptied
+        ]
+    );
+    if emptied {
         nd.set_kids(
             nodes=[
                 k
                 for k in [nd->:Kid:->]
-                if id(k) not in removed
+                if id(k) not in emptied
             ]
                 or [uni.EmptyToken()]
         );
@@ -2533,6 +2591,7 @@ impl JacAutoLintPass._wired_items(
 impl JacAutoLintPass.exit_module with uni.Module exit {
     self._strip_usestate_imports(here);
     self._strip_wired_imports(here);
+    self._strip_redundant_imports(here);
     self._strip_redundant_semis(here);
     self._strip_noise(here);
 }
