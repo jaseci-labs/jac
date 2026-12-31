@@ -435,14 +435,20 @@ test "seeding prunes unreferenced bundles, and a failed seed removes its loader 
     import from jaclang.scale.deploy.target.kubernetes.utils.kubernetes_utils {
         KubectlCluster
     }
-    live = ["bundles/orders/live.jab", "toolchain/orders/live.tar.gz"];
+    live = [
+        "bundles/orders/live.jab",
+        "gateway/orders/live.jab",
+        "toolchain/orders/live.tar.gz"
+    ];
     stale = [
         "bundles/orders/old.jab",
+        "gateway/orders/old.jab",
         "toolchain/orders/old.tar.gz",
         "bundles/orders/new.jab.41.part"
     ];
     untouched = live + [".cache/pip/wheel", "bundles/billing/old.jab"];
     kept = untouched + stale;
+    seeded = ["bundles/orders/new.jab", "gateway/orders/new.jab"];
     utils = "jaclang.scale.deploy.target.kubernetes.utils.kubernetes_utils";
     for (label, retained, fail_prune, survivors, wait_error, copy_error) in [
         ("retained revisions", set(live), False, untouched, None, None),
@@ -464,6 +470,7 @@ test "seeding prunes unreferenced bundles, and a failed seed removes its loader 
             );
             injector = PvcInjector();
             injector._object_key = "bundles/orders/new.jab";
+            injector._gateway_object_key = "gateway/orders/new.jab";
             injector._bundle_bytes = b"jab";
             raised = wait_error or copy_error;
             surfaced: (BaseException | None) = None;
@@ -493,7 +500,7 @@ test "seeding prunes unreferenced bundles, and a failed seed removes its loader 
                 for p in Path(volume_dir).rglob("*")
                 if p.is_file()
             );
-            written = [] if raised else ["bundles/orders/new.jab"];
+            written = [] if raised else seeded;
             assert on_volume == sorted(survivors + written) , f"{label}: {on_volume}";
         }
     }

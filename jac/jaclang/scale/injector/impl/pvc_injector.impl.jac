@@ -195,7 +195,8 @@ impl prune_unreferenced_script(app_name: str, keep: set[str]) -> str {
     kept = shlex.quote(" " + " ".join(sorted(keep)) + " ");
     return (
         f"cd {BUNDLE_MOUNT_PATH} && keep={kept} && "
-        f"for f in bundles/{app_name}/* toolchain/{app_name}/*; do "
+        f"for f in bundles/{app_name}/* gateway/{app_name}/* "
+        f"toolchain/{app_name}/*; do "
         'case "$keep" in *" $f "*) ;; '
         '*) [ ! -f "$f" ] || { rm -f "$f" && echo "pruned $f"; };; esac; done'
     );
@@ -235,7 +236,11 @@ impl _ensure_volume(pod_spec: dict[str, any], volume: dict[str, any]) -> None {
 }
 
 impl PvcInjector._seed_artifacts -> list[tuple[str, bytes]] {
-    return [(self._object_key, self._bundle_bytes)];
+    artifacts = [(self._object_key, self._bundle_bytes)];
+    if self._gateway_object_key {
+        artifacts.append((self._gateway_object_key, self._bundle_bytes));
+    }
+    return artifacts;
 }
 
 impl PvcInjector._unpack_bundle_paths -> list[str] {

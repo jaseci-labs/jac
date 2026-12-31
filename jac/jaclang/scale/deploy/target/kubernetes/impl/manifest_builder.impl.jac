@@ -289,7 +289,10 @@ impl ManifestBuilder._fleet(app_config: AppConfig) -> FleetSpec {
     return self.fleet;
 }
 
-impl ManifestBuilder._injector_object_key -> str {
+impl ManifestBuilder._injector_object_key(svc_name: str) -> str {
+    if svc_name == GATEWAY_NAME and self._gateway_object_key {
+        return self._gateway_object_key;
+    }
     return self._bundle_object_key;
 }
 
@@ -724,6 +727,13 @@ impl ManifestBuilder.generate_manifests(
         injector = self._prepare_injector(app_config);
     }
     self._bundle_object_key = injector._object_key;
+    if injector._bundle_bytes {
+        injector._gateway_object_key = gateway_object_key(
+            k8s_safe_name(self.k8s_config.app_name),
+            gateway_input_digest(injector._bundle_bytes)
+        );
+        self._gateway_object_key = injector._gateway_object_key;
+    }
     self._toolchain_object_key = injector._toolchain_object_key;
     self._pod_binary_sha256 = injector._pod_binary_sha256;
 
@@ -745,6 +755,25 @@ impl ManifestBuilder.generate_manifests(
         pdb = self._build_pdb_manifest(svc_name, scaling[svc_name].get("mode"));
         if pdb is not None {
             pdbs[svc_name] = pdb;
+        }
+    }
+    if self._gateway_object_key {
+        import hashlib;
+        import json;
+        release_inputs = [
+            self._gateway_object_key,
+            image,
+            self._toolchain_object_key,
+            self._pod_binary_sha256,
+            self.deploy_context.env_list
+        ];
+        fingerprint = hashlib.sha256(
+            json.dumps(release_inputs, sort_keys=True).encode("utf-8")
+        ).hexdigest();
+        for deployment in deployments.values() {
+            deployment["spec"]["template"]["metadata"].setdefault("annotations", {})[
+                GATEWAY_RELEASE_ANNOTATION
+            ] = fingerprint;
         }
     }
     self._validate_http_activation_rules(scaling);
@@ -2033,7 +2062,7 @@ impl ManifestBuilder._build_pod_spec(svc_name: str, image: str) -> dict[str, any
     );
     injector._toolchain_object_key = self._toolchain_object_key;
     injector._pod_binary_sha256 = self._pod_binary_sha256;
-    injector._object_key = self._injector_object_key();
+    injector._object_key = self._injector_object_key(svc_name);
     spec["_jac_meta"] = {
         "app_name": k8s_safe_name(self.k8s_config.app_name),
         "namespace": self.k8s_config.namespace
