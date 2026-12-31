@@ -1,22 +1,3 @@
-impl Span.from_loc(loc: CodeLocInfo) -> Span {
-    code = loc.orig_src.code;
-    (win, win_off, win_line) = Span._capture_window(
-        code, loc.first_line, loc.pos_start
-    );
-    return Span(
-        mod_path=loc.mod_path,
-        first_line=loc.first_line,
-        last_line=loc.last_line,
-        col_start=loc.col_start,
-        col_end=loc.col_end,
-        pos_start=loc.pos_start,
-        pos_end=loc.pos_end,
-        src_window=win,
-        window_offset=win_off,
-        window_line=win_line
-    );
-}
-
 impl Span.make(
     mod_path: str,
     code: str,
@@ -81,49 +62,4 @@ impl Span._capture_window(
 
 impl Span.__str__ -> str {
     return f"{self.first_line}:{self.col_start} - {self.last_line}:{self.col_end}";
-}
-
-impl CodeLocInfo.update_token_range(first_tok: Token, last_tok: Token) {
-    self.first_tok = first_tok;
-    self.last_tok = last_tok;
-}
-
-impl CodeLocInfo.__str__ -> str {
-    return f"{self.first_line}:{self.col_start} - {self.last_line}:{self.col_end}";
-}
-
-impl CodeLocInfo.span -> Span {
-    return Span.from_loc(self);
-}
-
-impl CodeLocInfo.orig_src.getter -> Source {
-    return self.first_tok.orig_src;
-}
-
-impl CodeLocInfo.mod_path.getter -> str {
-    return self.first_tok.orig_src.file_path;
-}
-
-impl CodeLocInfo.first_line.getter -> int {
-    return self.first_tok.line_no;
-}
-
-impl CodeLocInfo.last_line.getter -> int {
-    return self.last_tok.end_line;
-}
-
-impl CodeLocInfo.col_start.getter -> int {
-    return self.first_tok.c_start;
-}
-
-impl CodeLocInfo.col_end.getter -> int {
-    return self.last_tok.c_end;
-}
-
-impl CodeLocInfo.pos_start.getter -> int {
-    return self.first_tok.pos_start;
-}
-
-impl CodeLocInfo.pos_end.getter -> int {
-    return self.last_tok.pos_end;
 }

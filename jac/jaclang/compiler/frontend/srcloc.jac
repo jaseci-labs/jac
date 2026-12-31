@@ -10,7 +10,6 @@ obj Span {
         window_offset: int = 0,
         window_line: int = 0;
 
-    static def from_loc(loc: CodeLocInfo) -> Span;
     static def make(
         mod_path: str,
         code: str,
@@ -24,23 +23,4 @@ obj Span {
     ) -> tuple[str, int, int];
 
     def __str__ -> str;
-}
-
-obj CodeLocInfo {
-    has first_tok: Token,
-        last_tok: Token;
-
-    static has __slots__: tuple[str, ...] = ("first_tok", "last_tok");
-    has orig_src: Source { getter; }
-    has mod_path: str { getter; }
-    has first_line: int { getter; }
-    has last_line: int { getter; }
-    has col_start: int { getter; }
-    has col_end: int { getter; }
-    has pos_start: int { getter; }
-    has pos_end: int { getter; }
-
-    def update_token_range(first_tok: Token, last_tok: Token);
-    def __str__ -> str;
-    def span -> Span;
 }

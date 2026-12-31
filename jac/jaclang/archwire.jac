@@ -1083,7 +1083,7 @@ graph import {
         project.compiler_host.ProjectHost.path_facts { path_facts_of },
     ]
     compiler.frontend.srcloc ++> [
-        lsp.server.utils { CodeLocInfo, Span },
+        lsp.server.utils { Span },
         project.textio.span_for_file { Span as SrcSpan },
     ]
     type compiler.frontend.srcloc ++> project.source | project.textio { Span }
@@ -1100,7 +1100,7 @@ graph import {
         },
         dist.publish.jsdoc { Ability, FuncSignature, Module, ParamVar, UniNode },
         lsp.server.engine { UniScopeNode },
-        lsp.server.utils { Symbol, UniScopeNode },
+        lsp.server.utils { CodeLocInfo, Symbol, UniScopeNode },
         packages.api { HasVar, Module, Symbol },
     ]
     compiler.frontend.unitree --> cli.commands.analysis._check_file_job
@@ -6834,10 +6834,7 @@ graph import compiler {
         backends.es.scoped_styles | driver.jir._related_files { style_annex_of },
         driver.annex_discovery { LayoutTables, annex_files_of, base_file_of },
     ]
-    frontend.srcloc ++> [
-        driver.ifacecache._span_from_record { Span },
-        passes.context { CodeLocInfo, Span },
-    ]
+    frontend.srcloc ++> driver.ifacecache._span_from_record | passes.context { Span }
     frontend.unitree ++> [
         backends.native.na_ir_gen_pass.NaIRGenPass._binds_variable {
             ability_of_symbol
@@ -7335,7 +7332,7 @@ graph import compiler {
             TypeParam,
             UniNode
         },
-        passes.context { ImplDef, Module, Source, TreeWalker, UniNode },
+        passes.context { CodeLocInfo, ImplDef, Module, Source, TreeWalker, UniNode },
         passes.dataflow { AstElseBodyNode, UniCFGNode },
         passes.decl_impl_match_pass {
             Ability,
@@ -10743,10 +10740,7 @@ graph import compiler.frontend {
             VarsRole
         },
     ]
-    srcloc ++> [
-        parser.frontend { Span },
-        unitree { CodeLocInfo },
-    ]
+    srcloc ++> parser.frontend | unitree { Span }
     unitree ++> [
         const_fold {
             AtomUnit,
@@ -11051,7 +11045,6 @@ graph import compiler.frontend {
             WireItem,
             WireTarget
         },
-        srcloc { Source, Token },
     ]
 }
 
