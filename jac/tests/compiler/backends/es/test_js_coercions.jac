@@ -7,6 +7,8 @@ import from jaclang.compiler.driver.compile_options { CompileOptions }
 import from jaclang.compiler.driver.program { JacProgram }
 import from jaclang.compiler.driver.pass_driver { run_pass }
 import from jaclang.compiler.passes.type_checker_pass { TypeCheckPass }
+import from tests.compiler.backends.es.codegen_helpers { run_js_module }
+import json;
 import shutil;
 import subprocess;
 
@@ -131,4 +133,91 @@ def paren -> u64 { return (18446744073709551615); }
             "assert.equal(top(), 18446744073709551615n);\nassert.equal(paren(), 18446744073709551615n);"
         );
     }
+}
+
+"""Client f-string format specs follow Python's format-spec mini-language
+(#11113): fill, sign, `#`, zero padding and grouping were dropped, so
+f"{hour:02d}" showed " 9" in the browser."""
+test "client f-string format specs match Python" {
+    cases = [
+        (9, "02d"),
+        (5, "03d"),
+        (-3, "05d"),
+        (42, "+d"),
+        (42, " d"),
+        (5, "x<4"),
+        (255, "#x"),
+        (255, "#X"),
+        (5, "#b"),
+        (1234567, ",d"),
+        (1234567, "_d"),
+        (5, "08,d"),
+        (255, "#010x"),
+        (65, "c"),
+        (3.14159, "06.2f"),
+        (1234567.891, ",.2f"),
+        (-2.5, "+.3f"),
+        (2.5, ".0f"),
+        (0.125, ".2f"),
+        (1234567.891, "*>14,.2f"),
+        (0.000123456, ".2e"),
+        (3.14159, ".3g"),
+        (100.0, "#.3g"),
+        (12.0, ".3"),
+        (0.5, ".1%"),
+        (-0.0, ".1f"),
+        ("ab", "5"),
+        ("ab", ">5"),
+        ("ab", "*^6"),
+        ("hello", ".2"),
+        ("ab", "05"),
+        (1234.5, "n"),
+        (1234, "n"),
+        (1.0, "#.0f"),
+        (1.0, "#.0e"),
+        (1.0, "#.0%"),
+        (5, "=08,d"),
+        (5, "0=8,d"),
+        (-5, "0=8,d"),
+        (5, "0>8,d"),
+        (1.5e-10, ".2g"),
+        (1e-05, ">8"),
+        (1.25e+22, ",.0f"),
+        ("😀", ".1s"),
+        ("😀", "5"),
+        ("a", "😀>4"),
+        (1e+307, "%"),
+        (1e+307, ".17g"),
+        (1e+23, ".17g"),
+        (0.1, ".120f"),
+        (5e-324, ".3e"),
+        (True, ">5"),
+        (False, ".1f"),
+        (-0.001, "z.1f"),
+        (-0.001, "z.1e")
+    ];
+    calls = [
+        "format(" + repr(value) + ", " + repr(spec) + ")" for (value, spec) in cases
+    ];
+    (hour, minute, price) = (9, 0, 1234.5);
+    if not shutil.which("node") {
+        testskip("node not on PATH");
+    }
+    js = compile_client(
+        "def probe -> list[str] { return ["
+            + ", ".join(calls)
+            + "]; }\n"
+            + 'def clock -> str { (hour, minute, price) = (9, 0, 1234.5); '
+            + 'return f"{hour:02d}:{minute:02d} {price:,.2f}"; }'
+    );
+    result = run_js_module(
+        'import assert from "node:assert/strict";\n'
+            + js
+            + "\nassert.deepEqual(probe(), "
+            + json.dumps([format(value, spec) for (value, spec) in cases])
+            + ");\nassert.equal(clock(), "
+            + json.dumps(f"{hour:02d}:{minute:02d} {price:,.2f}")
+            + ");"
+    );
+    assert result.returncode == 0 , result.stderr;
 }
