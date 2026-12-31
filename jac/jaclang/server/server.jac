@@ -193,6 +193,7 @@ obj JacAPIServer(EndpointHost) {
         emailer: any = None,
         _endpoints: list[JEndPoint] = [],
         _hmr_pending: bool = False,
+        _extension_middleware: tuple[int, int] = (0, 0),
         _hot_reloader: any = None,
         _context_base_path: (str | None) = None,
         _context_target_path: (str | None) = None;
