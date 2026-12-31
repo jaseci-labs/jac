@@ -772,17 +772,31 @@ impl NativeStrEmitter._emit_affix(
     b = get_builder(p);
     i8p = ir.IntType(8).as_pointer();
     candidates: list[ir.Value] = [];
-    if isinstance(args[0].type, ir.LiteralStructType) {
-        for (index, typ) in enumerate(args[0].type.members()) {
+    affixes = args[0];
+    if isinstance(affixes.type, ir.PointerType)
+        and isinstance(affixes.type.pointee, ir.LiteralStructType) {
+        affixes = b.load(affixes, name="affix.tuple");
+    }
+    seq_helpers: (dict[str, any] | None) = None;
+    if isinstance(affixes.type, ir.LiteralStructType) {
+        for (index, typ) in enumerate(affixes.type.members()) {
             if typ != i8p {
                 return None;
             }
-            candidates.append(b.extract_value(args[0], index, name="affix.item"));
+            candidates.append(b.extract_value(affixes, index, name="affix.item"));
         }
-    } elif args[0].type == i8p {
-        candidates.append(args[0]);
+    } elif affixes.type == i8p {
+        candidates.append(affixes);
     } else {
-        return None;
+        for (lk, lt) in p.list_types.items() {
+            if affixes.type == lt.as_pointer() {
+                seq_helpers = p.list_helpers.get(lk);
+                break;
+            }
+        }
+        if seq_helpers is None or seq_helpers["get"].function_type.return_type != i8p {
+            return None;
+        }
     }
     for bound in args[1:] {
         if not isinstance(bound.type, ir.IntType) {
@@ -790,6 +804,48 @@ impl NativeStrEmitter._emit_affix(
         }
     }
     (_, _, _, _, lo_off, hi_off, inverted) = _str_cp_region(p, b, target, args[1:]);
+    if seq_helpers is not None {
+        i64 = ir.IntType(64);
+        i1 = ir.IntType(1);
+        count = b.call(seq_helpers["len"], [affixes], name="affix.count");
+        func = b.basic_block.function;
+        entry_bb = b.basic_block;
+        loop_bb = func.append_basic_block(name="affix.seq.loop");
+        body_bb = func.append_basic_block(name="affix.seq.body");
+        found_bb = func.append_basic_block(name="affix.seq.found");
+        done_bb = func.append_basic_block(name="affix.seq.done");
+        b.branch(loop_bb);
+        b.position_at_start(loop_bb);
+        idx = b.phi(i64, name="affix.seq.idx");
+        idx.add_incoming(ir.Constant(i64, 0), entry_bb);
+        b.cbranch(
+            b.icmp_unsigned(">=", idx, count, name="affix.seq.atend"), done_bb, body_bb
+        );
+        b.position_at_start(body_bb);
+        item = b.call(seq_helpers["get"], [affixes, idx], name="affix.seq.item");
+        hit = _emit_affix_window_match(
+            p,
+            b,
+            target,
+            lo_off,
+            hi_off,
+            [(item, p._call_str_len(b, item, name="affix.size"))],
+            suffix
+        );
+        idx.add_incoming(
+            b.add(idx, ir.Constant(i64, 1), name="affix.seq.next"), b.basic_block
+        );
+        b.cbranch(hit, found_bb, loop_bb);
+        b.position_at_start(found_bb);
+        b.branch(done_bb);
+        b.position_at_start(done_bb);
+        any_hit = b.phi(i1, name="affix.seq.result");
+        any_hit.add_incoming(ir.Constant(i1, 0), loop_bb);
+        any_hit.add_incoming(ir.Constant(i1, 1), found_bb);
+        return b.and_(
+            any_hit, b.not_(inverted, name="affix.ninv"), name="affix.region"
+        );
+    }
     matched = _emit_affix_window_match(
         p,
         b,
