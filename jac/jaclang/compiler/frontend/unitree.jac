@@ -4,6 +4,25 @@ import type from collections.abc { Sequence }
 
 walker TreeWalker {}
 
+obj CodeLocInfo {
+    has first_tok: Token,
+        last_tok: Token;
+
+    static has __slots__: tuple[str, ...] = ("first_tok", "last_tok");
+    has orig_src: Source { getter; }
+    has mod_path: str { getter; }
+    has first_line: int { getter; }
+    has last_line: int { getter; }
+    has col_start: int { getter; }
+    has col_end: int { getter; }
+    has pos_start: int { getter; }
+    has pos_end: int { getter; }
+
+    def update_token_range(first_tok: Token, last_tok: Token);
+    def __str__ -> str;
+    def span -> Span;
+}
+
 node UniNode {
     has _ctx_parent: (UniNode | None) = None,
         _struct_frozen: bool = False,

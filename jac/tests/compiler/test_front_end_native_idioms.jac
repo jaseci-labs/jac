@@ -199,12 +199,7 @@ test "source helpers lower when a native unit reaches them" {
     rec = coverage.get(os.path.realpath(helpers_path));
     assert rec is not None , "the coverage recorded nothing for project/source.jac";
     seams = [str(s) for s in (rec["seams"] or [])];
-    own_seams = [
-        s
-        for s in seams
-        if os.path.join("project", "source.jac") in s
-    ];
-    assert not own_seams , f"project/source.jac demoted its own helpers: {own_seams}";
+    assert not seams , f"the project/source.jac unit erased or demoted: {seams}";
 }
 
 test "helpers no longer exports the moved symbols" {
