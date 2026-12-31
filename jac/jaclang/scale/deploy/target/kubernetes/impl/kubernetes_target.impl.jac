@@ -227,6 +227,20 @@ impl KubernetesTargetBase._assert_own_app(app_name: str) {
     }
 }
 
+impl KubernetesTargetBase._fleet_deployments(
+    apps_v1: any, namespace: str, app_name: str
+) -> list[any] {
+    legacy = f"managed=jac-scale,app={k8s_safe_name(app_name)},!jac-scale.role";
+    deployments: list[any] = [];
+    for selector in [FLEET_SELECTOR, legacy] {
+        listed = apps_v1.list_namespaced_deployment(
+            namespace=namespace, label_selector=selector
+        );
+        deployments.extend(listed.items);
+    }
+    return deployments;
+}
+
 impl KubernetesTargetBase.get_status(app_name: str) -> ResourceStatusInfo {
     try {
         self._assert_own_app(app_name);
@@ -246,30 +260,48 @@ impl KubernetesTargetBase.get_status(app_name: str) -> ResourceStatusInfo {
     }
 }
 
-impl KubernetesTargetBase.scale(app_name: str, replicas: int) {
+impl KubernetesTargetBase.scale(app_name: str, replicas: int, service: str = "") {
     self._assert_own_app(app_name);
     if self.logger {
         self.logger.info(f"Scaling application '{app_name}' to {replicas} replicas");
     }
 
     try {
+        member: str = k8s_safe_name(service or app_name);
         self._load_cluster_config();
         apps_v1 = client.AppsV1Api();
         namespace = self.k8s_config.namespace;
 
-        deployment = apps_v1.read_namespaced_deployment(
-            name=app_name, namespace=namespace
-        );
-        deployment.spec.replicas = replicas;
-
+        fleet = self._fleet_deployments(apps_v1, namespace, app_name);
+        labels: list[str] = [
+            str((d.metadata.labels or {}).get("app", "")) for d in fleet
+        ];
+        matches: list[any] = [
+            d
+            for d in fleet
+            if (d.metadata.labels or {}).get("app") == member
+        ];
+        if not matches {
+            raise ValueError(
+                f"'{app_name}' has no fleet member '{member}' in namespace "
+                f"'{namespace}'; pass service as one of {sorted(labels)}"
+            );
+        }
+        if len(matches) > 1 {
+            names = sorted([str(d.metadata.name) for d in matches]);
+            raise ValueError(
+                f"'{member}' labels more than one Deployment in '{namespace}': "
+                f"{names}. Another app may own one of them, so none was scaled"
+            );
+        }
         apps_v1.patch_namespaced_deployment(
-            name=app_name, namespace=namespace, body=deployment
+            name=matches[0].metadata.name,
+            namespace=namespace,
+            body={"spec": {"replicas": replicas}}
         );
 
         if self.logger {
-            self.logger.info(
-                f"Successfully scaled '{app_name}' to {replicas} replicas"
-            );
+            self.logger.info(f"Successfully scaled '{member}' to {replicas} replicas");
         }
     } except Exception as e {
         if self.logger {
