@@ -831,6 +831,20 @@ test "parser core emits flat diag records without prog" {
     assert d.is_error;
     assert d.loc.line >= 1;
     assert not hasattr(parser, "prog");
+    for (opener, closer, depth, codes) in [
+        ("(", ")", 199, []),
+        ("(", ")", 200, ["E0112"]),
+        ("(", ")", 5000, ["E0112"]),
+        ("[", "]", 5000, ["E0112"]),
+        ("-", "", 5000, [])
+    ] {
+        src = f"with entry {{\n    x = {opener * depth}1{closer * depth};\n}}\n";
+        (tokens, comments, ldiags, lex_errs) = tokenize_full(src, "<probe>");
+        parser = Parser(tokens=tokens, file_path="<probe>", source_code=src);
+        parser.parse();
+        got = [(d.code_str, d.loc.line) for d in parser.diags];
+        assert got == [(code, 2) for code in codes] , f"{opener!r} x{depth}: {got}";
+    }
 }
 
 test "parser core sources are foreign-free" {
