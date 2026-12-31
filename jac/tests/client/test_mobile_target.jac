@@ -1612,9 +1612,13 @@ test "node tooling runs installs and tools on the bundled bun only" {
 
     def _fake_run(cmd: list[str], **kwargs: dict[str, any]) -> object {
         class _Res {
-            has returncode: int = 0,
-                stdout: str = "",
-                stderr: str = "";
+            has returncode: int = 0;
+
+            def communicate(
+                self: _Res, timeout: (float | None) = None
+            ) -> tuple[str, str] {
+                return ("", "");
+            }
         }
         calls.append(cmd);
         return _Res();
@@ -1627,7 +1631,7 @@ test "node tooling runs installs and tools on the bundled bun only" {
     with tempfile.TemporaryDirectory() as tmp {
         project_dir = Path(tmp);
         `entry = _stub_node_tool(project_dir, "expo", "expo");
-        with unittest.mock.patch("subprocess.run", side_effect=_fake_run) {
+        with unittest.mock.patch("subprocess.Popen", side_effect=_fake_run) {
             with unittest.mock.patch(
                 "jaclang.client.targets.node_tooling_common.js_runtime_path",
                 side_effect=_fake_get_bun
@@ -1665,9 +1669,13 @@ test "run_manifest_install skips bun install while the stamp is current" {
 
     def _fake_run(cmd: list[str], **kwargs: dict[str, any]) -> object {
         class _Res {
-            has returncode: int = 0,
-                stdout: str = "",
-                stderr: str = "";
+            has returncode: int = 0;
+
+            def communicate(
+                self: _Res, timeout: (float | None) = None
+            ) -> tuple[str, str] {
+                return ("", "");
+            }
         }
         calls.append(cmd);
         return _Res();
@@ -1682,7 +1690,7 @@ test "run_manifest_install skips bun install while the stamp is current" {
         (project_dir / "package.json").write_text(
             '{"dependencies": {"expo": "1.0.0"}}\n', encoding="utf-8"
         );
-        with unittest.mock.patch("subprocess.run", side_effect=_fake_run), unittest.mock.patch(
+        with unittest.mock.patch("subprocess.Popen", side_effect=_fake_run), unittest.mock.patch(
             "jaclang.client.targets.node_tooling_common.js_runtime_path",
             side_effect=_fake_get_bun
         ), unittest.mock.patch(

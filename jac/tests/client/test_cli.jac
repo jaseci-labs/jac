@@ -1107,15 +1107,18 @@ test "vite build injects core deps without prompting" {
             with unittest.mock.patch(
                 "jaclang.client.js_runtime.js_runtime_path", return_value="bun"
             ) {
-                with unittest.mock.patch("subprocess.run") as mock_subprocess {
+                with unittest.mock.patch("subprocess.Popen") as mock_install {
                     # bun install returns success, vite build returns failure
-                    mock_subprocess.side_effect = [
-                        type("Result", (), {"returncode": 0})(),  # bun install
-                        type("Result", (), {"returncode": 1})(),  # vite build
+                    mock_install.return_value.returncode = 0;
+                    mock_install.return_value.communicate.return_value = ("", "");
+                    with unittest.mock.patch("subprocess.run") as mock_subprocess {
+                        mock_subprocess.side_effect = [
+                            type("Result", (), {"returncode": 1})(),  # vite build
 
-                    ];
-                    with contextlib.suppress(Exception) {
-                        bundler.build();  # vite build failure is expected
+                        ];
+                        with contextlib.suppress(Exception) {
+                            bundler.build();  # vite build failure is expected
+                        }
                     }
                 }
             }

@@ -184,6 +184,7 @@ graph import {
             | client.config_loader
             | client.desktop_config
             | client.jac_client_compiler
+            | client.js_runtime.run_pm
             | client.plugin_config._load_template
             | client.targets.client_dev_common
             | client.targets.desktop.cef_shell
