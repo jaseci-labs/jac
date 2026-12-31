@@ -190,6 +190,11 @@ Failures keep the same shape with `"ok": false` and an `error` object:
 { "ok": false, "error": { "code": "EXECUTION_ERROR", "message": "..." } }
 ```
 
+When a walker or function raises, the caller gets `Walker execution failed` or
+`Function execution failed` and the exception's text goes to the server log. To
+send a reason, call `respond(status=409)` (or another error status) before
+raising. A stream that raises after it starts still sends the text.
+
 Generated client stubs unwrap this for you. When calling from outside Jac,
 read `data.reports` for walkers and `data.result` for functions.
 

@@ -154,7 +154,7 @@ impl serve_ws_connection(
                         await websocket.send_json(
                             ws_error_frame(
                                 'EXECUTION_ERROR',
-                                result.get('error', f"{label} execution failed")
+                                failure_message(result, f"{label} execution failed")
                             )
                         );
                     } else {

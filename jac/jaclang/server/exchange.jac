@@ -71,6 +71,9 @@ def forget_response_choice;
 def refusal_status -> (int | None);
 
 
+def failure_message(result: dict[str, any], fallback: str) -> str;
+
+
 def has_response_choice -> bool;
 
 
