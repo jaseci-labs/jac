@@ -409,14 +409,18 @@ impl JacAutoLintPass.create_entry_block(
     stmts: list[uni.CodeBlockStmt]
 ) -> uni.ModuleCode {
     entry_block = uni.ModuleCode(name=None, body=stmts, kid=stmts, doc=None);
-    new_kid: list[uni.UniNode] = [];
-    new_kid.append(entry_block.gen_token(Tok.KW_WITH));
-    new_kid.append(entry_block.gen_token(Tok.KW_ENTRY));
-    new_kid.append(entry_block.gen_token(Tok.LBRACE));
-    for stmt in stmts {
-        new_kid.append(stmt);
+    opening = max(1, entry_block.loc.first_line - 1);
+    head = [
+        entry_block.gen_token(name) for name in (Tok.KW_WITH, Tok.KW_ENTRY, Tok.LBRACE)
+    ];
+    for tok in head {
+        tok.line_no = opening;
+        tok.end_line = opening;
     }
-    new_kid.append(entry_block.gen_token(Tok.RBRACE));
+    tail = entry_block.gen_token(Tok.RBRACE);
+    tail.line_no = entry_block.loc.last_line + 1;
+    tail.end_line = tail.line_no;
+    new_kid: list[uni.UniNode] = [*head, *stmts, tail];
     entry_block.set_kids(nodes=new_kid);
     return entry_block;
 }
@@ -501,12 +505,35 @@ impl JacAutoLintPass.entry_written_names(module: uni.Module) -> set[str] {
     written: set[str] = set();
     for stmt in module.body {
         if isinstance(stmt, uni.ModuleCode) and stmt.name is None {
+            binders: list[uni.UniNode] = [];
             for assign in stmt.get_all_sub_nodes(uni.Assignment) {
-                for target in assign.target {
-                    if isinstance(target, uni.Name) {
-                        written.add(target.value);
-                    }
+                binders.extend(assign.target);
+            }
+            binders.extend(
+                loop.target for loop in stmt.get_all_sub_nodes(uni.InForStmt)
+            );
+            binders.extend(
+                item.alias
+                for item in stmt.get_all_sub_nodes(uni.ExprAsItem)
+                if item.alias is not None
+            );
+            binders.extend(
+                handler.name
+                for handler in stmt.get_all_sub_nodes(uni.Except)
+                if handler.name is not None
+            );
+            binders.extend(
+                expr.left
+                for expr in stmt.get_all_sub_nodes(uni.BinaryExpr)
+                if uni.is_walrus(expr)
+            );
+            binders.extend(stmt.get_all_sub_nodes(uni.MatchAs));
+            binders.extend(stmt.get_all_sub_nodes(uni.MatchStar));
+            for binder in binders {
+                if isinstance(binder, uni.Name) {
+                    written.add(binder.value);
                 }
+                written.update(nm.value for nm in binder.get_all_sub_nodes(uni.Name));
             }
         }
     }
