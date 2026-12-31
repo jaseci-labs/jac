@@ -146,6 +146,8 @@ with entry {
     print(b"abc".startswith(b"ab"), b"abc".endswith((b"x", b"bc")), 98 in b"abc");
     # str shares the affix kernel; its result is a real bool, not 1/0.
     print("abc".startswith("ab"), "abc".endswith(("x", "bc")), "abc".startswith("b"));
+    held = b"hi\x00\xff";
+    print(held, b"", b"it's", b"ab" + held, len(held));
     for byte in [-1, 256, 1000] {
         print(out_of_range(b"abc", byte), out_of_range_in(b"abc", byte));
     }

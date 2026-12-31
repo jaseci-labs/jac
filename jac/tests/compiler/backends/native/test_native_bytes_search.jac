@@ -18,6 +18,7 @@ test "native bytes search methods agree with Python" {
     assert "2 -1 4 1\n" in out;
     assert "True True True\n" in out;
     assert "True True False\n" in out;
+    assert "b'hi\\x00\\xff' b'' b\"it's\" b'abhi\\x00\\xff' 4\n" in out;
     assert "find: byte must be in range(0, 256) in: byte must be in range(0, 256)"
         in out;
     assert "index: subsection not found" in out;
