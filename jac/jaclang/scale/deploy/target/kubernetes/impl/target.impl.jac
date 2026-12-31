@@ -1476,9 +1476,7 @@ impl KubernetesTarget.reap_superseded_deployments(
         if current is None or current == name {
             continue;
         }
-        delete_if_exists(
-            apps_v1.delete_namespaced_deployment, name, namespace, "Deployment"
-        );
+        delete_if_exists(apps_v1.delete_namespaced_deployment, name, namespace);
         self._emit(
             "apply",
             "ok",
@@ -1854,8 +1852,7 @@ impl KubernetesTarget._apply_or_replace_pvc(
             delete_if_exists(
                 core_v1.delete_namespaced_pod,
                 bundle_loader_pod_name(k8s_safe_name(self.k8s_config.app_name)),
-                namespace,
-                'Pod'
+                namespace
             );
             wait_until_deleted(
                 lambda { core_v1.read_namespaced_persistent_volume_claim(
@@ -1901,15 +1898,9 @@ impl KubernetesTarget._destroy_fleet_workloads(
         );
     }
 
-    try {
-        apps_v1.delete_collection_namespaced_deployment(
-            namespace=namespace, label_selector=FLEET_SELECTOR
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        apps_v1.delete_collection_namespaced_deployment, namespace, FLEET_SELECTOR
+    );
 
     try {
         AutoscalerFactory.create(
@@ -1940,42 +1931,27 @@ impl KubernetesTarget._destroy_fleet_workloads(
         }
     }
 
-    try {
-        networking_v1.delete_collection_namespaced_ingress(
-            namespace=namespace, label_selector=FLEET_SELECTOR
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        networking_v1.delete_collection_namespaced_ingress, namespace, FLEET_SELECTOR
+    );
 
     self._sweep_budgets_and_services(namespace, core_v1, policy_v1, FLEET_SELECTOR);
 
-    try {
-        core_v1.delete_collection_namespaced_config_map(
-            namespace=namespace,
-            label_selector="managed=jac-scale,jac-scale.role=source"
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        core_v1.delete_collection_namespaced_config_map,
+        namespace,
+        "managed=jac-scale,jac-scale.role=source"
+    );
 }
 
 impl KubernetesTarget._sweep_budgets_and_services(
     namespace: str, core_v1: any, policy_v1: any, selector: str
 ) {
-    try {
-        policy_v1.delete_collection_namespaced_pod_disruption_budget(
-            namespace=namespace, label_selector=selector
-        );
-    } except ApiException as e {
-        if e.status != 404 {
-            raise;
-        }
-    }
+    delete_collection_if_exists(
+        policy_v1.delete_collection_namespaced_pod_disruption_budget,
+        namespace,
+        selector
+    );
 
     try {
         services = core_v1.list_namespaced_service(
@@ -2039,10 +2015,7 @@ impl KubernetesTarget._destroy_pvcs(
 ) {
     for pvc_name in pvc_names {
         delete_if_exists(
-            core_v1.delete_namespaced_persistent_volume_claim,
-            pvc_name,
-            namespace,
-            'PersistentVolumeClaim'
+            core_v1.delete_namespaced_persistent_volume_claim, pvc_name, namespace
         );
     }
 }
@@ -2051,8 +2024,7 @@ impl KubernetesTarget._destroy_app_pvcs(app_name: str, namespace: str, core_v1: 
     delete_if_exists(
         core_v1.delete_namespaced_pod,
         bundle_loader_pod_name(k8s_safe_name(app_name)),
-        namespace,
-        'Pod'
+        namespace
     );
     self._destroy_pvcs(self._app_pvc_names(app_name), namespace, core_v1);
 }
@@ -2092,15 +2064,11 @@ impl KubernetesTarget._destroy_shared_volume_pvcs(
         self._report_unowned_shared_volumes(namespace, core_v1);
     }
     for selector in selectors {
-        try {
-            core_v1.delete_collection_namespaced_persistent_volume_claim(
-                namespace=namespace, label_selector=selector
-            );
-        } except ApiException as e {
-            if e.status != 404 {
-                raise;
-            }
-        }
+        delete_collection_if_exists(
+            core_v1.delete_collection_namespaced_persistent_volume_claim,
+            namespace,
+            selector
+        );
     }
 }
 
@@ -2191,13 +2159,7 @@ impl KubernetesTarget._destroy_ops_rbac(app_name: str, namespace: str) {
         rbac_v1.delete_collection_namespaced_role_binding,
         rbac_v1.delete_collection_namespaced_role
     ] {
-        try {
-            delete_collection(namespace=namespace, label_selector=ms_selector);
-        } except ApiException as e {
-            if e.status != 404 {
-                raise;
-            }
-        }
+        delete_collection_if_exists(delete_collection, namespace, ms_selector);
     }
 
     core_v1 = client.CoreV1Api();
@@ -2271,19 +2233,14 @@ impl KubernetesTarget._destroy_app_database(
     app_name: str, namespace: str, apps_v1: any, core_v1: any
 ) {
     pg_name: str = f"{app_name}-postgres";
+    delete_if_exists(apps_v1.delete_namespaced_stateful_set, pg_name, namespace);
     delete_if_exists(
-        apps_v1.delete_namespaced_stateful_set, pg_name, namespace, 'StatefulSet'
-    );
-    delete_if_exists(
-        core_v1.delete_namespaced_service, f"{pg_name}-service", namespace, 'Service'
+        core_v1.delete_namespaced_service, f"{pg_name}-service", namespace
     );
     delete_k8s_secret(core_v1, namespace, f"{pg_name}-secret");
     delete_k8s_secret(core_v1, namespace, f"{app_name}-external-db");
     delete_if_exists(
-        core_v1.delete_namespaced_service_account,
-        f"{pg_name}-sa",
-        namespace,
-        'ServiceAccount'
+        core_v1.delete_namespaced_service_account, f"{pg_name}-sa", namespace
     );
 }
 

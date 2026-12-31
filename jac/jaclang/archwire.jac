@@ -14871,6 +14871,7 @@ graph import scale.deploy.target.kubernetes {
         },
         monitoring {
             FLEET_SELECTOR,
+            delete_cluster_scoped_if_exists,
             delete_if_exists,
             delete_k8s_secret,
             parse_storage_quantity,
@@ -14883,6 +14884,7 @@ graph import scale.deploy.target.kubernetes {
             _refresh_rs_hashes,
             _resolve_current_rs_hashes,
             create_k8s_secret,
+            delete_collection_if_exists,
             delete_if_exists,
             delete_k8s_secret,
             delete_namespace,
