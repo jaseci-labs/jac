@@ -1,9 +1,3 @@
-impl _fail(code: str, message: str, status: int) -> TransportResponse {
-    return TransportResponse.fail(
-        code=code, message=message, meta=Meta(extra={'http_status': status})
-    );
-}
-
 impl walker_scheme(server: JacAPIServer, walker_name: str) -> str {
     spec = server.introspector.route_spec(walker_name);
     return str(getattr(spec, 'scheme', '') or '');

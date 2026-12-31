@@ -8,9 +8,6 @@ glob logger: logging.Logger = logging.getLogger(__name__),
      GITHUB_DELIVERY_HEADER: str = 'X-GitHub-Delivery';
 
 
-def _fail(code: str, message: str, status: int) -> TransportResponse;
-
-
 def walker_scheme(server: JacAPIServer, walker_name: str) -> str;
 
 

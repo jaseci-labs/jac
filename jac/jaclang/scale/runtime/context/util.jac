@@ -31,6 +31,9 @@ def in_cluster_namespace -> str;
 def http_forward_timeout(app_name: str | None = None) -> float;
 
 
+def _gateway_float(key: str, fallback: float) -> float;
+
+
 def route_refresh_seconds -> float;
 
 
