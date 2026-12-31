@@ -1032,7 +1032,12 @@ impl JacAPIServer.build_app -> ServingApp {
             allow_origins=list(settings.cors_origins),
             allow_credentials=settings.cors_credentials,
             allow_methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-            allow_headers=['Content-Type', 'Authorization', 'X-Request-Id']
+            allow_headers=[
+                'Content-Type',
+                'Authorization',
+                'X-Request-Id',
+                'X-Jac-Endpoint'
+            ]
         )
     );
     config = JacConfig.discover(Path(self.base_path) if self.base_path else None);

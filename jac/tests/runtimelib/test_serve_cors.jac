@@ -19,13 +19,17 @@ glob APP_ORIGIN: str = "https://app.example",
 
 
 """The Access-Control-* and Vary headers a real app answers `method path` from
-`origin` with, names lowercased. `serve_table` is the app's `[serve]` section."""
+`origin` with, names lowercased. `serve_table` is the app's `[serve]` section;
+`wanted_headers` is a preflight's Access-Control-Request-Headers."""
 def _cors_headers(
-    serve_table: str, method: str, path: str, origin: str
+    serve_table: str, method: str, path: str, origin: str, wanted_headers: str = ""
 ) -> dict[str, str] {
     request_headers = {"Origin": origin};
     if method == "OPTIONS" {
         request_headers["Access-Control-Request-Method"] = "POST";
+    }
+    if wanted_headers {
+        request_headers["Access-Control-Request-Headers"] = wanted_headers;
     }
     with TemporaryDirectory() as tmp {
         project = Path(tmp).resolve();
@@ -245,6 +249,31 @@ test "a * in the gateway's allow_methods and allow_headers passes any preflight"
             "Access-Control-Request-Headers"
         ] {
             assert _varies_on(seen, echoed) , f"{label}: the echo of {echoed} is not in Vary: {seen}";
+        }
+    }
+}
+
+
+test "a preflight allows the X-Jac-Endpoint header every client call sends" {
+    # The client runtime sends these on function calls and walker spawns
+    # (client_runtime_core.impl.jac); a page on another origin is blocked if any is
+    # missing. The middleware answers a preflight before routing, so one path covers both.
+    client_headers = ["Content-Type", "Authorization", "X-Jac-Endpoint"];
+    credentialed = f'[serve]\ncors_origins = ["{APP_ORIGIN}"]\ncors_credentials = true\n';
+    for (label, serve_table) in [("default", ""), ("listed origin", credentialed)] {
+        seen = _cors_headers(
+            serve_table,
+            "OPTIONS",
+            "/function/ping",
+            APP_ORIGIN,
+            ", ".join(client_headers)
+        );
+        credentials = seen.get("access-control-allow-credentials") == "true";
+        allowed = seen.get("access-control-allow-headers", "");
+        for wanted in client_headers {
+            assert _preflight_allows(allowed, wanted, credentials) , (
+                f"{label}: a browser refuses {wanted} after Allow-Headers {allowed!r}"
+            );
         }
     }
 }
