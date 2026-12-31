@@ -68,6 +68,25 @@ def to_bytes_roundtrip -> int {
     return int.from_bytes(e, "little");
 }
 
+def ord_low_byte -> int {
+    return ord((65).to_bytes(1, "big"));
+}
+
+def ord_high_byte -> int {
+    return ord((255).to_bytes(1, "big"));
+}
+
+def ord_wrong_length -> int {
+    try {
+        ord(b"ab");
+    } except TypeError as err {
+        return 1
+            if str(err) == "ord() expected a character, but string of length 2 found"
+            else 2;
+    }
+    return 0;
+}
+
 def empty_len -> int {
     b = b"";
     return len(b);
