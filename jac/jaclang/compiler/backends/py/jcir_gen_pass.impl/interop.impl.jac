@@ -254,6 +254,7 @@ impl JcirGenPass._gen_py_sv_func_stub(
         + repr(effects)
         + ", contract="
         + repr(binding.endpoint_id)
+        + (", route=" + repr(binding.route) if binding.route else "")
         + ")"
     );
     if (ret_type in boundary_types and boundary_types[ret_type].kind != "enum") {

@@ -100,7 +100,7 @@ test "mixed module generates rpc bridges in js" {
     mod = compile_fixture("infer_three_spaces.jac", cgen=True);
     js = mod.gen.js;
     assert js.strip() , "client side of mixed module should generate JS";
-    assert '__jacCallFunction("server_stats"' in js , "client call to def:pub becomes RPC";
+    assert '__jacCallFunction("infer_three_spaces.server_stats"' in js , "client call to def:pub becomes RPC";
     assert '__jacSpawn("list_items"' in js , "client spawn of walker becomes RPC spawn";
     assert 'fast_add' not in js , "native block must not leak into JS";
 }
@@ -133,7 +133,7 @@ test "service-cut import placement is inferred while boundary fact stays" {
     assert stamp_of(mod, "app") == 'client';
     assert stamp_of(mod, "local_report") == 'server' , "using a service-imported name must not pull the caller client";
     js = mod.gen.js;
-    assert '__jacCallFunction("fetch_items"' in js , "service import in client placement generates RPC stub";
+    assert '__jacCallFunction("codespace_backend.fetch_items"' in js , "service import in client placement generates RPC stub";
 }
 
 test "plain client import of a server endpoint bridges over rpc" {
@@ -142,7 +142,7 @@ test "plain client import of a server endpoint bridges over rpc" {
     assert 'from "./infer_import_bridge_service.js"' not in js , (
         "plain import of a server module must not emit a dead ES import; got:\n" + js
     );
-    assert '__jacCallFunction("fetch_msg"' in js , (
+    assert '__jacCallFunction("infer_import_bridge_service.fetch_msg"' in js , (
         "client call to an imported def:pub becomes RPC; got:\n" + js
     );
 }
@@ -156,7 +156,7 @@ test "mixed plain import keeps client symbols and bridges endpoints" {
     assert 'import { count_items' not in js and 'count_items } from' not in js , (
         "bridged endpoint must not appear in the ES import; got:\n" + js
     );
-    assert '__jacCallFunction("count_items"' in js , (
+    assert '__jacCallFunction("infer_import_mixed_service.count_items"' in js , (
         "endpoint from the same import must bridge over RPC; got:\n" + js
     );
     assert any(
@@ -627,13 +627,13 @@ test "client import pulls a pure markerless module cross-module" {
         mod = prog.compile(os.path.join(FIXTURE_DIR, app), no_cgen=False);
         assert not prog.errors_had , f"{[str(e) for e in prog.errors_had]}";
         js = mod.gen.js;
-        assert '__jacCallFunction("register"' not in js , (
+        assert not re.search(r'__jacCallFunction\("[\w.]*\bregister"', js) , (
             "accessless helper from a pure module must not bridge over RPC"
         );
-        assert '__jacCallFunction("tag_count"' not in js , (
+        assert not re.search(r'__jacCallFunction\("[\w.]*\btag_count"', js) , (
             "accessless helper from a pure module must not bridge over RPC"
         );
-        assert '__jacCallFunction("server_ping"' not in js , (
+        assert not re.search(r'__jacCallFunction\("[\w.]*\bserver_ping"', js) , (
             "def:pub in an unanchored module is an export, not an endpoint --"
             " it pulls into the importing codespace instead of bridging"
         );

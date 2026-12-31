@@ -99,6 +99,16 @@ test "custom path func" {
         data = extract_data(response.json());
         assert data["result"]["message"] == "custom_path_func executed";
         assert data["result"]["path"] == "/custom/func";
+
+        for (name, result) in [
+            ("named_path_func", "named_path_func"),
+            ("restspec_fixtures.named_path_func", "named_path_func"),
+            ("restspec_fixtures.post_func", "z_module_path_func")
+        ] {
+            response = client.post(f"/function/{name}");
+            assert response.status_code == 200 , f"{name}: {response.text}";
+            assert extract_data(response.json())["result"] == result , name;
+        }
     } finally {
         client.close();
     }

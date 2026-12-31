@@ -159,11 +159,12 @@ impl _mount_provider(
         for rec in intro.served('walker')
         if not intro.is_scheduled(rec.name)
     ];
-    functions = [
-        rec.name
+    served_functions = [
+        rec
         for rec in intro.served('function')
         if not intro.is_scheduled(rec.name)
     ];
+    functions = [rec.name for rec in served_functions];
     server.add_endpoint(
         JEndPoint(
             method=HTTPMethod.GET,
@@ -219,23 +220,26 @@ impl _mount_provider(
             )
         );
     }
-    for func_name in functions {
+    for rec in served_functions {
+        func_name = rec.name;
         func_auth = intro.is_auth_required_for_function(func_name);
-        server.add_endpoint(
-            JEndPoint(
-                method=HTTPMethod.POST,
-                path=f"{route}/function/{func_name}",
-                callback=_function_callback(
-                    server, provider_app, func_name, intro, func_auth
-                ),
-                parameters=[],
-                tags=['Colocated'],
-                summary=f"{provider_app}.{func_name}",
-                description=f"Call {func_name} in the colocated app {provider_app}.",
-                requires_auth=func_auth,
-                forward_undeclared_query_params=False
-            )
-        );
+        for name in sorted({func_name, rec.qualified or func_name}) {
+            server.add_endpoint(
+                JEndPoint(
+                    method=HTTPMethod.POST,
+                    path=f"{route}/function/{name}",
+                    callback=_function_callback(
+                        server, provider_app, func_name, intro, func_auth
+                    ),
+                    parameters=[],
+                    tags=['Colocated'],
+                    summary=f"{provider_app}.{func_name}",
+                    description=f"Call {func_name} in the colocated app {provider_app}.",
+                    requires_auth=func_auth,
+                    forward_undeclared_query_params=False
+                )
+            );
+        }
     }
 }
 

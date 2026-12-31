@@ -133,6 +133,12 @@ test "SERVICE_BRIDGE stubs are typed-async and keyed by the owner app" {
     py = generated_python(mod.gen);
     assert "async def greet(" in py , py;
     assert "await __jac_sv_client.call('social', 'greet'" in py , py;
+    for (name, route) in [
+        ("greet", "social_app.greet"),
+        ("relay", "social_ops.relay")
+    ] {
+        assert re.search(rf"call\('social', '{name}'.*route='{route}'\)", py) , py;
+    }
     assert "__jac_provider_app__ = 'social'" in py , py;
     assert "spawn_walker('social', 'Greet', kwargs, cls)" in py , py;
     assert "def _deferred(cls, **kwargs)" in py , py;
@@ -160,7 +166,7 @@ test "client-context import of server-placed elements is CLIENT_BRIDGE" {
     assert is_client_boundary_import(imp);
     assert not imp.is_service_import;
     js = mod.gen.js;
-    assert '__jacCallFunction("greet"' in js , js;
+    assert '__jacCallFunction("social_app.greet"' in js , js;
     assert '"route": "/api/social"' in js or "route: \"/api/social\"" in js , (
         "cross-app client stubs carry the provider route; got:\n" + js
     );
@@ -176,7 +182,7 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
     );
     assert not prog.errors_had , str(prog.errors_had);
     js = mod.gen.js;
-    calls = re.findall(r'__jacCallFunction\("greet",[^\n]+', js);
+    calls = re.findall(r'__jacCallFunction\("social_app\.greet",[^\n]+', js);
     assert len(calls) == 4 , js;
     for name in ["relay", "relay_alias"] {
         assert js.count(f"async function {name}(") == 1 , (
@@ -185,21 +191,22 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
             + js
         );
     }
-    relayed = re.findall(r'__jacCallFunction\("relay",[^\n]+', js);
+    relayed = re.findall(r'__jacCallFunction\("\w+\.relay",[^\n]+', js);
     fed = [
         c
         for c in relayed
         if '"app": "feed"' in c
     ];
     assert len(fed) == 2
-        and js.count('Item.__from_wire(await __jacCallFunction("relay"') == 2 , js;
+        and js.count('Item.__from_wire(await __jacCallFunction("feed_app.relay"')
+            == 2 , js;
     relayed = [
         c
         for c in relayed
         if c not in fed
     ];
     assert len(relayed) >= 2 , js;
-    assert '__jacCallFunction("relay_alias"' not in js , (
+    assert 'relay_alias"' not in js , (
         "the entry's alias is a local name; the endpoint is the declared one"
     );
     for call in relayed {
@@ -213,7 +220,7 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         assert '"route": "/api/social"' in call , call;
         assert '"contract":' in call , call;
     }
-    assert '__jacCallFunction("hello"' not in js;
+    assert not re.search(r'__jacCallFunction\("[\w.]*\bhello"', js);
     spawns = re.findall(r'__jacSpawn\("Relay(?:Alias)?",[^\n]+', js);
     assert len(spawns) == 2 , js;
     for call in spawns {
@@ -234,9 +241,22 @@ test "direct, aliased and re-imported client RPC calls retain the service route"
         "bridged names never become runtime imports of the provider entry; got "
         + str(mod.gen.client_manifest.runtime_imports)
     );
-    # One client name can't route to two server functions (#10756).
-    (clash, _) = compile_fixture(fixture("web", "bad_name_clash.jac"));
-    assert codes(clash).count("E2036") == 2 , str(clash.errors_had);
+    # One client name reused for other server functions in inner scopes (#10756).
+    (reuse, reuse_mod) = compile_fixture(
+        fixture("web", "name_reuse.jac"),
+        cgen=True,
+        app="web",
+        provider=fixture("social_app.jac")
+    );
+    assert "E2036" not in codes(reuse) , str(reuse.errors_had);
+    for (arg, target) in [
+        ("x", "social_ops.relay"),
+        ("y", "social_app.greet"),
+        ("z", "social_ops.relay")
+    ] {
+        assert f'__jacCallFunction("{target}", {{"name": "{arg}"}}'
+            in reuse_mod.gen.js , (f"{arg} must call {target}:\n" + reuse_mod.gen.js);
+    }
 }
 
 test "NATIVE_BIND wins for a client import recorded as a client-native edge" {

@@ -93,6 +93,8 @@ curl -X POST http://localhost:8002/function/dot_product \
   -H "Content-Type: application/json" -d '{"a": [1,2,3], "b": [4,5,6]}'
 ```
 
+Every function without its own `@restspec` path is also served at a path that names its module, `/function/<module>.<name>` (for `books.jac`, `/function/books.get`). In a project with a `jac.toml`, that is the path Jac client code and calls from one service to another use, also for a function the entry re-exports from another module. When two modules of one app define the same name, only the module paths are served for it, and the server warns at start.
+
 To split apps across hosts, point each consumer at its providers with `JAC_APP_<APP>_URL` environment variables -- no source change. `jac scale deploy` always deploys a fleet and injects those URLs for you. The boundary is structural, the topology is profile: see [Workspaces & Apps](../reference/apps.md).
 
 ## Your learning path
